@@ -1,23 +1,54 @@
 //! Torznab indexer client (Prowlarr, Jackett): one feed URL plus an API key.
 use anyhow::{Context, bail};
+use quick_xml::{Reader, events::Event};
 use std::time::Duration;
 
-/// Fetches `?t=caps` to check the URL and API key; Torznab reports errors as `<error description="..."/>`, often with HTTP 200.
-pub async fn test(url: &str, api_key: &str) -> anyhow::Result<()> {
+/// One search result from the indexer feed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Release {
+    pub title: String,
+    /// Download URL of the .torrent, or a magnet link.
+    pub link: String,
+    pub size: i64,
+    pub seeders: Option<i32>,
+    pub indexer: Option<String>,
+}
+
+/// GET on the feed with the API key; returns HTTP status and body.
+async fn get(url: &str, api_key: &str, params: &[(&str, &str)]) -> anyhow::Result<(u16, String)> {
     let url = url.trim().trim_end_matches('/');
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         bail!("The URL must start with http:// or https://");
     }
     let res = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(30))
         .build()?
         .get(url)
-        .query(&[("t", "caps"), ("apikey", api_key)])
+        .query(&[("apikey", api_key)])
+        .query(params)
         .send()
         .await
         .with_context(|| format!("Could not reach the indexer at {url}"))?;
-    let status = res.status();
-    check_caps(status.as_u16(), &res.text().await.unwrap_or_default())
+    let status = res.status().as_u16();
+    Ok((status, res.text().await.unwrap_or_default()))
+}
+
+/// Fetches `?t=caps` to check the URL and API key; Torznab reports errors as `<error description="..."/>`, often with HTTP 200.
+pub async fn test(url: &str, api_key: &str) -> anyhow::Result<()> {
+    let (status, body) = get(url, api_key, &[("t", "caps")]).await?;
+    check_caps(status, &body)
+}
+
+/// Free-text search in the Audio category (3000), e.g. "Artist Album".
+pub async fn search(url: &str, api_key: &str, query: &str) -> anyhow::Result<Vec<Release>> {
+    let (status, body) = get(url, api_key, &[("t", "search"), ("cat", "3000"), ("q", query)]).await?;
+    if let Some(desc) = error_description(&body) {
+        bail!("The indexer answered: {desc}");
+    }
+    if status != 200 {
+        bail!("The indexer answered HTTP {status}");
+    }
+    parse_results(&body)
 }
 
 fn check_caps(status: u16, body: &str) -> anyhow::Result<()> {
@@ -32,11 +63,75 @@ fn check_caps(status: u16, body: &str) -> anyhow::Result<()> {
     }
 }
 
-// shortcut: string search instead of an XML parser; enough for caps, add quick-xml for search results.
+// shortcut: string search, fine for the one-attribute error element; parse_results uses quick-xml.
 fn error_description(body: &str) -> Option<&str> {
     let rest = &body[body.find("<error")?..];
     let rest = &rest[rest.find("description=\"")? + 13..];
     Some(&rest[..rest.find('"')?])
+}
+
+/// Reads RSS `<item>`s: title, link (or enclosure url, or magneturl attr), size, seeders and indexer name.
+/// Items without a title or link are skipped.
+fn parse_results(body: &str) -> anyhow::Result<Vec<Release>> {
+    let mut reader = Reader::from_str(body);
+    let mut out = Vec::new();
+    let mut item: Option<Release> = None;
+    let mut text = String::new();
+    loop {
+        match reader.read_event().context("The indexer sent invalid XML")? {
+            Event::Eof => break,
+            Event::Start(e) => {
+                if e.local_name().as_ref() == "item" {
+                    item = Some(Release { title: String::new(), link: String::new(), size: 0, seeders: None, indexer: None });
+                }
+                text.clear();
+            }
+            Event::Empty(e) => {
+                let Some(it) = item.as_mut() else { continue };
+                let attr = |key: &str| {
+                    e.attributes().flatten().find(|a| a.key.local_name().as_ref() == key).and_then(|a| a.normalized_value(quick_xml::XmlVersion::Implicit1_0).ok()).map(|v| v.into_owned())
+                };
+                match e.local_name().as_ref() {
+                    "enclosure" if it.link.is_empty() => it.link = attr("url").unwrap_or_default(),
+                    "attr" => match (attr("name").as_deref(), attr("value")) {
+                        (Some("seeders"), Some(v)) => it.seeders = v.parse().ok(),
+                        (Some("size"), Some(v)) if it.size == 0 => it.size = v.parse().unwrap_or(0),
+                        (Some("magneturl"), Some(v)) if it.link.is_empty() => it.link = v,
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            }
+            Event::Text(e) => text.push_str(&e.into_inner()),
+            Event::CData(e) => text.push_str(&e.into_inner()),
+            Event::GeneralRef(e) => {
+                if let Ok(Some(c)) = e.resolve_char_ref() {
+                    text.push(c);
+                } else if let Some(s) = quick_xml::escape::resolve_predefined_entity(&e.into_inner()) {
+                    text.push_str(s);
+                }
+            }
+            Event::End(e) => {
+                let name = e.local_name();
+                match (name.as_ref(), item.as_mut()) {
+                    ("item", Some(_)) => {
+                        let it = item.take().unwrap();
+                        if !it.title.is_empty() && !it.link.is_empty() {
+                            out.push(it);
+                        }
+                    }
+                    ("title", Some(it)) => it.title = text.trim().to_string(),
+                    ("link", Some(it)) => it.link = text.trim().to_string(),
+                    ("size", Some(it)) => it.size = text.trim().parse().unwrap_or(0),
+                    ("jackettindexer" | "prowlarrindexer", Some(it)) => it.indexer = Some(text.trim().to_string()),
+                    _ => {}
+                }
+                text.clear();
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -48,5 +143,35 @@ mod tests {
         assert_eq!(e.to_string(), "The indexer answered: Invalid API Key");
         assert!(super::check_caps(200, "<html>login</html>").unwrap_err().to_string().contains("not a Torznab"));
         assert!(super::check_caps(401, "").unwrap_err().to_string().contains("API key"));
+    }
+
+    #[test]
+    fn parse_results_reads_items() {
+        let body = r#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed">
+<channel><title>Prowlarr</title>
+<item>
+  <title>Artist &amp; Band - Album (2020) [FLAC]</title>
+  <prowlarrindexer id="1">Some Tracker</prowlarrindexer>
+  <size>312456789</size>
+  <link>http://prowlarr:9696/1/download?link=abc&amp;file=x</link>
+  <enclosure url="http://ignored" length="1" type="application/x-bittorrent"/>
+  <torznab:attr name="seeders" value="42"/>
+</item>
+<item>
+  <title><![CDATA[Other - Album MP3 320]]></title>
+  <torznab:attr name="size" value="99"/>
+  <torznab:attr name="magneturl" value="magnet:?xt=urn:btih:ABC"/>
+</item>
+<item><title>No link</title></item>
+</channel></rss>"#;
+        let r = super::parse_results(body).unwrap();
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].title, "Artist & Band - Album (2020) [FLAC]");
+        assert_eq!(r[0].link, "http://prowlarr:9696/1/download?link=abc&file=x");
+        assert_eq!((r[0].size, r[0].seeders), (312456789, Some(42)));
+        assert_eq!(r[0].indexer.as_deref(), Some("Some Tracker"));
+        assert_eq!(r[1].title, "Other - Album MP3 320");
+        assert_eq!((r[1].link.as_str(), r[1].size, r[1].seeders), ("magnet:?xt=urn:btih:ABC", 99, None));
     }
 }
