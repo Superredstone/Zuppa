@@ -1,0 +1,147 @@
+# Zuppa
+
+Self-hosted music organizer, like Lidarr but better. Zuppa finds music, downloads it through torrents (qBittorrent for now, more sources later), and then sorts, renames and tags your library, either automatically or with your help when a match is uncertain.
+
+> Status: planning.
+
+## Features (planned)
+
+- Add artists from MusicBrainz and monitor albums
+- Search indexers via Torznab (Prowlarr/Jackett) and send to qBittorrent
+- Auto-import: AcoustID fingerprinting → MusicBrainz match → tag → rename → hardlink (keeps seeding)
+- Review queue for low-confidence matches
+- Rename templates with live preview, dry-run before any file change
+- Quality profiles (FLAC preferred, MP3 320 fallback)
+- Scan and fix an existing library
+
+## Deployment
+
+Mount downloads and library under one `/data` volume so hardlinks work:
+
+```yaml
+services:
+  zuppa:
+    image: zuppa
+    environment:
+      DATABASE_URL: postgres://zuppa:zuppa@db/zuppa
+      DATA_DIR: /data
+    volumes:
+      - /path/to/data:/data
+    ports: ["8080:8080"]
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: zuppa
+      POSTGRES_PASSWORD: zuppa
+```
+
+(Compose file not yet in the repo; this shows the intended setup.)
+
+## Stack
+
+| Layer | Pick | Why |
+|---|---|---|
+| Web framework | **Axum** (Tokio) | Most widely used async Rust framework, tower middleware, fits server-rendered HTML |
+| Templates | **Askama** | Compile-time checked templates; partials work well with htmx |
+| DB access | **SQLx** + migrations | Compile-time checked SQL, no ORM |
+| Background jobs | Postgres queue (`FOR UPDATE SKIP LOCKED`) | No Redis; one jobs table |
+| Tagging | **lofty** | ID3, Vorbis, FLAC, MP4, Opus |
+| Metadata | **MusicBrainz** + Cover Art Archive | Same source Lidarr uses |
+| Fingerprinting | **AcoustID** via `fpcalc` (Chromaprint) | Identifies files with bad or missing tags |
+| qBittorrent | `reqwest` against Web API v2 | ~6 endpoints, no client crate needed |
+| Indexers | **Torznab** via Prowlarr/Jackett | One protocol, many trackers |
+| File watching | `notify` | Finished downloads and manual drops |
+| Auth | `argon2` + `tower-sessions` (Postgres store) | Login even when self-hosted |
+| Frontend | htmx + Bootstrap 6, no build step | Static files served by Axum |
+| Database | PostgreSQL | |
+| Deployment | Docker / Docker Compose | |
+
+## Architecture
+
+```
+Browser ──htmx──▶ Axum (HTML handlers)
+                     │
+                     ├── Postgres (library, wanted, jobs, settings)
+                     └── Worker tasks (same binary, tokio)
+                          ├── Indexer search (Torznab)
+                          ├── qBittorrent: add/poll
+                          ├── Importer: fingerprint → match → tag → rename → hardlink/move
+                          └── Library scanner (notify + periodic)
+```
+
+One binary and one container, plus Postgres. Workers run as tokio tasks; no microservices.
+
+## Data model (core tables)
+
+- `artists`, `release_groups`, `releases`, `tracks`: MusicBrainz IDs + local status
+- `files`: path, format, bitrate, fingerprint, `track_id` (nullable), `match_confidence`
+- `wanted`: what to fetch, with a quality profile
+- `downloads`: torrent hash, qBit state, linked `wanted` row
+- `jobs`: type, payload (jsonb), state, attempts, `run_at`
+- `review_queue`: imports below the confidence threshold, waiting for the user
+- `settings`, `users`
+
+## Core flows
+
+1. **Add artist** → search MusicBrainz → pick artist → choose albums to monitor → rows go into `wanted`.
+2. **Search** → query Torznab → score results (format, seeders, size, title match) → send best to qBit with category `zuppa`.
+3. **Download done** → poll job sees completion → enqueue import job.
+4. **Import** → read existing tags → AcoustID fingerprint → match MusicBrainz release → confidence score:
+   - **High:** write tags, add cover art, rename via template, **hardlink** into library (keeps seeding).
+   - **Low:** add to `review_queue`; UI shows candidate matches side by side and the user picks one.
+5. **Existing library** → scan, match the same way, show proposed changes before writing. Never touch user files without asking.
+
+## UI pages (htmx partials)
+
+Dashboard · Artists · Artist detail (album monitor toggles) · Wanted · Downloads (live status via `hx-trigger="every 3s"`) · **Review queue** · Settings (paths, qBit, indexers, rename template, quality) · Logs.
+
+## Recommendations
+
+- **Hardlinks instead of moves** by default so torrents keep seeding. Needs downloads and library on the same filesystem: document a single `/data` mount.
+- **Dry-run/preview for every rename or tag write.**
+- **Rename template language**, e.g. `{albumartist}/{year} - {album}/{disc}{track:02} {title}`, with live preview in settings.
+- **Quality profiles**: prefer FLAC, fall back to MP3 320, upgrade path later.
+- **`trait DownloadSource` from day one**, since more sources are planned.
+- **Respect MusicBrainz rate limits** (1 req/s, proper User-Agent). Cache responses in Postgres; optional self-hosted MB mirror later.
+- **Healthcheck endpoint** + docker compose healthchecks.
+- **Prometheus `/metrics`** (optional, later).
+- Later: Navidrome/Jellyfin refresh after import, notifications (ntfy/webhooks), Soulseek as second source, ReplayGain.
+
+## Repo layout
+
+```
+zuppa/
+  Cargo.toml
+  migrations/
+  src/
+    main.rs        # config, router, spawn workers
+    web/           # handlers per page
+    db/            # queries
+    jobs/          # queue + workers
+    sources/       # torznab, qbittorrent
+    metadata/      # musicbrainz, acoustid
+    library/       # tagging, renaming, scanning
+  templates/       # askama, partials/
+  static/          # htmx.min.js, bootstrap
+  Dockerfile       # multi-stage: rust:slim build → debian:slim + chromaprint-tools
+  docker-compose.yml  # zuppa, postgres, (qbittorrent, prowlarr for dev)
+```
+
+Config from env vars (`DATABASE_URL`, `DATA_DIR`, ...); everything else in the DB settings table, edited from the UI.
+
+## Milestones
+
+1. **Skeleton:** Axum, Askama, SQLx migrations, auth, Docker Compose with Postgres, Bootstrap 6 base layout.
+2. **Library:** MusicBrainz artist search/add, album monitoring, scanner for existing files.
+3. **Tagging engine:** lofty read/write, AcoustID matching, rename templates with preview. Tests with fixture audio files.
+4. **Review queue UI** for low-confidence matches.
+5. **Fetching:** Torznab search, result scoring, send to qBittorrent, download polling.
+6. **Auto-import:** finished download → match → tag → hardlink. Full loop end to end.
+7. **Polish:** quality profiles, upgrades, notifications, media-server hooks.
+
+Milestones 2–4 already make Zuppa useful as a tagger/organizer without downloading.
+
+## Notes
+
+- Verify current crate versions and Bootstrap 6 release state when scaffolding.
+- Torrent fetching legal risk is the user's responsibility.
