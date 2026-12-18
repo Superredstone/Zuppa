@@ -134,8 +134,70 @@ fn parse_results(body: &str) -> anyhow::Result<Vec<Release>> {
     Ok(out)
 }
 
+/// Lowercase words joined by single spaces, padded so `contains(" word ")` matches whole words.
+// shortcut: no accent folding ("Beyoncé" ≠ "Beyonce"); add it if real searches miss.
+fn words(s: &str) -> String {
+    let s: String = s.chars().map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { ' ' }).collect();
+    format!(" {} ", s.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// Score of a result for one album, higher is better; None if the title doesn't name both
+/// artist and album, or nobody seeds it. Format dominates, seeders (capped at 100) break ties.
+pub fn score(r: &Release, artist: &str, album: &str) -> Option<i32> {
+    let t = words(&r.title);
+    if !t.contains(&words(artist)) || !t.contains(&words(album)) || r.seeders == Some(0) {
+        return None;
+    }
+    let format = if t.contains(" flac ") || t.contains(" lossless ") {
+        300
+    } else if t.contains(" 320 ") {
+        200
+    } else if t.contains(" v0 ") {
+        150
+    } else if t.contains(" mp3 ") {
+        100
+    } else {
+        0
+    };
+    Some(format + r.seeders.unwrap_or(0).min(100))
+}
+
+/// Matching results, best first.
+pub fn rank(results: Vec<Release>, artist: &str, album: &str) -> Vec<(i32, Release)> {
+    let mut out: Vec<_> = results.into_iter().filter_map(|r| Some((score(&r, artist, album)?, r))).collect();
+    out.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
+    out
+}
+
 #[cfg(test)]
 mod tests {
+    fn rel(title: &str, seeders: Option<i32>) -> super::Release {
+        super::Release { title: title.into(), link: "x".into(), size: 0, seeders, indexer: None }
+    }
+
+    #[test]
+    fn rank_prefers_format_then_seeders_and_drops_misses() {
+        let results = vec![
+            rel("Daft Punk - Discovery (2001) [MP3 320]", Some(90)),
+            rel("Daft.Punk-Discovery-2001-FLAC", Some(5)),
+            rel("Daft Punk - Discovery [FLAC 24bit]", Some(50)),
+            rel("Daft Punk - Homework [FLAC]", Some(500)),   // wrong album
+            rel("Daft Punk - Discovery MP3", Some(0)),       // no seeders
+            rel("Daft Punk - Discovery Deluxe", None),       // unknown format
+            rel("Daft Punkers - Discovery FLAC", Some(9)),   // artist only as part of a word
+        ];
+        let titles: Vec<_> = super::rank(results, "Daft Punk", "Discovery").into_iter().map(|(s, r)| (s, r.title)).collect();
+        assert_eq!(
+            titles,
+            [
+                (350, "Daft Punk - Discovery [FLAC 24bit]".to_string()),
+                (305, "Daft.Punk-Discovery-2001-FLAC".to_string()),
+                (290, "Daft Punk - Discovery (2001) [MP3 320]".to_string()),
+                (0, "Daft Punk - Discovery Deluxe".to_string()),
+            ]
+        );
+    }
+
     #[test]
     fn check_caps_reads_errors_and_feeds() {
         assert!(super::check_caps(200, r#"<?xml version="1.0"?><caps><server title="Prowlarr"/></caps>"#).is_ok());
