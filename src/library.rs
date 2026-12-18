@@ -24,6 +24,7 @@ pub fn routes() -> Router<AppState> {
         .route("/albums/{id}/monitor", post(toggle_monitor))
         .route("/library", get(library).post(scan_library))
         .route("/library/preview", get(preview).post(save_template))
+        .route("/library/apply", post(apply))
 }
 
 #[derive(sqlx::FromRow)]
@@ -460,19 +461,28 @@ struct PreviewPage {
     template: String,
     matched: usize,
     rows: Vec<PreviewRow>,
+    last_apply: String,
 }
 
 /// Read-only: shows what renaming and retagging matched files would do; nothing is written.
 async fn preview(user: User, State(s): State<AppState>) -> Result<Response, AppError> {
-    let root = library_path(&s.db).await?;
-    let template = setting(&s.db, "library.rename_template").await?.unwrap_or_else(|| DEFAULT_TEMPLATE.into());
+    let (template, matched, rows) = plan(&s.db).await?;
+    let last_apply = setting(&s.db, "library.last_apply").await?.unwrap_or_default();
+    render(PreviewPage { user: Some(user), template, matched, rows, last_apply })
+}
+
+/// Computes the preview: (template, matched file count, files that would change).
+async fn plan(db: &PgPool) -> Result<(String, usize, Vec<PreviewRow>), sqlx::Error> {
+    let s = db;
+    let root = library_path(s).await?;
+    let template = setting(s, "library.rename_template").await?.unwrap_or_else(|| DEFAULT_TEMPLATE.into());
     let files: Vec<PreviewFile> = sqlx::query_as(
         "SELECT f.path, f.format, f.title, f.track, f.disc, coalesce(f.album_artist, f.artist) AS file_artist,
                 f.album AS file_album, a.name AS artist, r.title AS album, r.first_release_date, f.match_confidence
          FROM files f JOIN release_groups r ON r.id = f.release_group_id JOIN artists a ON a.id = r.artist_id
          ORDER BY a.sort_name, r.first_release_date, f.disc, f.track, f.path",
     )
-    .fetch_all(&s.db)
+    .fetch_all(s)
     .await?;
     let matched = files.len();
     let rows = files
@@ -503,7 +513,81 @@ async fn preview(user: User, State(s): State<AppState>) -> Result<Response, AppE
             (to.is_some() || !tags.is_empty()).then_some(PreviewRow { from: f.path, to, tags, confidence: f.match_confidence })
         })
         .collect();
-    render(PreviewPage { user: Some(user), template, matched, rows })
+    Ok((template, matched, rows))
+}
+
+/// Applies the preview the user just saw, recomputed server-side: writes tags, then moves the file
+/// within the library. Never overwrites an existing file; failures are reported and skipped.
+async fn apply(_: User, State(s): State<AppState>) -> Result<Response, AppError> {
+    let (_, _, rows) = plan(&s.db).await?;
+    let results = tokio::task::spawn_blocking(move || {
+        let mut taken = std::collections::HashSet::new();
+        rows.into_iter()
+            .map(|r| {
+                let res = match &r.to {
+                    Some(to) if !taken.insert(to.clone()) => Err(anyhow::anyhow!("another file already goes to {to}")),
+                    _ => apply_one(&r),
+                };
+                (r, res)
+            })
+            .collect::<Vec<_>>()
+    })
+    .await?;
+    let (mut ok, mut failed) = (0, Vec::new());
+    for (r, res) in results {
+        match res {
+            Ok(()) => {
+                ok += 1;
+                let tag = |k: &str| r.tags.iter().find(|t| t.0 == k).map(|t| t.2.clone());
+                sqlx::query(
+                    "UPDATE files SET path = $2, album_artist = coalesce($3, album_artist), album = coalesce($4, album) WHERE path = $1",
+                )
+                .bind(&r.from)
+                .bind(r.to.as_ref().unwrap_or(&r.from))
+                .bind(tag("Album artist"))
+                .bind(tag("Album"))
+                .execute(&s.db)
+                .await?;
+            }
+            Err(e) => {
+                tracing::warn!("applying {}: {e:#}", r.from);
+                failed.push(format!("{}: {e:#}", r.from));
+            }
+        }
+    }
+    let mut msg = format!("{ok} files updated at {}.", chrono::Local::now().format("%Y-%m-%d %H:%M"));
+    if !failed.is_empty() {
+        msg += &format!(" {} failed: {}", failed.len(), failed.join("; "));
+    }
+    set_setting(&s.db, "library.last_apply", &msg).await?;
+    Ok(Redirect::to("/library/preview").into_response())
+}
+
+fn apply_one(r: &PreviewRow) -> anyhow::Result<()> {
+    use lofty::{config::WriteOptions, prelude::*, tag::Tag};
+    let from = std::path::Path::new(&r.from);
+    if let Some(to) = &r.to {
+        anyhow::ensure!(!std::path::Path::new(to).exists(), "{to} already exists");
+    }
+    if !r.tags.is_empty() {
+        let mut tf = lofty::read_from_path(from).context("reading tags")?;
+        if tf.primary_tag().is_none() {
+            tf.insert_tag(Tag::new(tf.primary_tag_type()));
+        }
+        let tag = tf.primary_tag_mut().context("no tag")?;
+        for (k, _, new) in &r.tags {
+            let key = if *k == "Album" { ItemKey::AlbumTitle } else { ItemKey::AlbumArtist };
+            tag.insert_text(key, new.clone());
+        }
+        tag.save_to_path(from, WriteOptions::default()).context("writing tags")?;
+    }
+    if let Some(to) = &r.to {
+        let to = std::path::Path::new(to);
+        std::fs::create_dir_all(to.parent().context("no parent folder")?).context("creating folder")?;
+        // shortcut: rename fails across filesystems; add copy+delete if libraries ever span mounts.
+        std::fs::rename(from, to).context("moving")?;
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -547,21 +631,7 @@ mod tests {
     fn read_tags_from_wav() {
         use lofty::{config::WriteOptions, prelude::*, tag::{Tag, TagType}};
         let p = std::env::temp_dir().join(format!("zuppa-tags-{}.wav", std::process::id()));
-        let data = [0u8; 8];
-        let mut wav = b"RIFF".to_vec();
-        wav.extend((36 + data.len() as u32).to_le_bytes());
-        wav.extend(b"WAVEfmt ");
-        wav.extend(16u32.to_le_bytes());
-        wav.extend(1u16.to_le_bytes()); // PCM
-        wav.extend(1u16.to_le_bytes()); // mono
-        wav.extend(8000u32.to_le_bytes());
-        wav.extend(16000u32.to_le_bytes());
-        wav.extend(2u16.to_le_bytes());
-        wav.extend(16u16.to_le_bytes());
-        wav.extend(b"data");
-        wav.extend((data.len() as u32).to_le_bytes());
-        wav.extend(data);
-        std::fs::write(&p, wav).unwrap();
+        write_wav(&p);
 
         let mut tag = Tag::new(TagType::Id3v2);
         tag.insert_text(ItemKey::TrackArtist, "Artist".into());
@@ -579,5 +649,47 @@ mod tests {
         assert_eq!(t.year.as_deref(), Some("1999"));
         assert_eq!(t.track, Some(3));
         assert_eq!(t.album_artist, None);
+    }
+
+    #[test]
+    fn apply_one_retags_and_moves() {
+        let dir = std::env::temp_dir().join(format!("zuppa-apply-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let from = dir.join("x.wav");
+        write_wav(&from);
+        let to = dir.join("A/B/01 x.wav");
+        let row = super::PreviewRow {
+            from: from.to_str().unwrap().into(),
+            to: Some(to.to_str().unwrap().into()),
+            tags: vec![("Album", String::new(), "B".into()), ("Album artist", String::new(), "A".into())],
+            confidence: 1.0,
+        };
+        super::apply_one(&row).unwrap();
+        assert!(!from.exists());
+        let t = super::read_tags(&to);
+        // existing target is never overwritten
+        write_wav(&from);
+        assert!(super::apply_one(&row).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(t.album.as_deref(), Some("B"));
+        assert_eq!(t.album_artist.as_deref(), Some("A"));
+    }
+
+    fn write_wav(p: &std::path::Path) {
+        let data = [0u8; 8];
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + data.len() as u32).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend(1u16.to_le_bytes()); // PCM
+        wav.extend(1u16.to_le_bytes()); // mono
+        wav.extend(8000u32.to_le_bytes());
+        wav.extend(16000u32.to_le_bytes());
+        wav.extend(2u16.to_le_bytes());
+        wav.extend(16u16.to_le_bytes());
+        wav.extend(b"data");
+        wav.extend((data.len() as u32).to_le_bytes());
+        wav.extend(data);
+        std::fs::write(p, wav).unwrap();
     }
 }

@@ -7,12 +7,26 @@
     <a class="btn-outline theme-secondary ms-auto" href="/library"><i class="fas fa-arrow-left"></i> Library</a>
   </div>
   <div class="card-body">
-    <p class="fg-3">Preview only: nothing is renamed or retagged yet. Placeholders: <code>{artist}</code> <code>{album}</code> <code>{year}</code> <code>{disc}</code> <code>{track}</code> <code>{title}</code>; the extension is added.</p>
+    <p class="fg-3">Nothing changes until you apply. Placeholders: <code>{artist}</code> <code>{album}</code> <code>{year}</code> <code>{disc}</code> <code>{track}</code> <code>{title}</code>; the extension is added.</p>
     <form method="post" action="/library/preview" class="d-flex gap-2 mb-3">
       <input class="form-control" name="template" value="{{ template }}" aria-label="Rename template">
       <button class="btn-solid theme-success"><i class="fas fa-check"></i> Save template</button>
     </form>
-    <p>{{ matched }} matched files · {{ rows.len() }} would change</p>
+    {% if !last_apply.is_empty() %}<p>{{ last_apply }}</p>{% endif %}
+    <div class="d-flex align-items-center gap-2 mb-3">
+      <span>{{ matched }} matched files · {{ rows.len() }} would change</span>
+      {% if !rows.is_empty() %}
+      <button type="button" class="btn-outline theme-primary ms-auto" onclick="document.getElementById('apply-dialog').showModal()"><i class="fas fa-file-pen"></i> Apply changes</button>
+      {% endif %}
+    </div>
+    <dialog class="dialog" id="apply-dialog">
+      <div class="dialog-header"><h5 class="mb-0">Apply {{ rows.len() }} changes?</h5></div>
+      <div class="dialog-body">Files are moved inside the library and their tags are rewritten. Existing files are never overwritten. This can't be undone automatically.</div>
+      <div class="dialog-footer">
+        <button type="button" class="btn-outline theme-secondary" data-bs-dismiss="dialog"><i class="fas fa-xmark"></i> Cancel</button>
+        <form method="post" action="/library/apply"><button class="btn-solid theme-success"><i class="fas fa-check"></i> Apply</button></form>
+      </div>
+    </dialog>
     <div class="table-responsive">
       <table class="table table-striped table-hover" data-datatable>
         <thead><tr><th>Current path</th><th>New path</th><th>Tag changes</th><th>Match</th></tr></thead>
