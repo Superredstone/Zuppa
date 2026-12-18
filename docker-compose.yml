@@ -3,6 +3,7 @@ services:
     build: .
     environment:
       DATABASE_URL: postgres://zuppa:zuppa@db/zuppa
+    volumes: ["./data:/data"]  # music library at ./data/music
     ports: ["8080:8080"]
     depends_on:
       db: { condition: service_healthy }

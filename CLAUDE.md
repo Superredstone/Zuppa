@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Zuppa: self-hosted music organizer (Lidarr-like). One Rust binary (Axum + Askama + SQLx/Postgres), server-rendered HTML with htmx + Bootstrap 6, no frontend build step. README.md holds the full plan: stack, data model, core flows, target repo layout and milestones. Milestone 1 (skeleton, auth, setup wizard) is done; later milestones follow the README.
+Zuppa: self-hosted music organizer (Lidarr-like). One Rust binary (Axum + Askama + SQLx/Postgres), server-rendered HTML with htmx + Bootstrap 6, no frontend build step. README.md holds the full plan: stack, data model, core flows, target repo layout and milestones. Milestones 1 (skeleton, auth, setup wizard) and 2 (artists, monitoring, scanner in `src/library.rs`, MusicBrainz client in `src/metadata/`) are done; later milestones follow the README.
 
 ## Commands
 

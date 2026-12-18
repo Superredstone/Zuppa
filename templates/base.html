@@ -22,6 +22,8 @@
       <div class="d-flex align-items-center gap-2 ms-auto">
         <button id="theme-toggle" class="btn-outline theme-secondary" aria-label="Toggle theme"><i class="fas fa-circle-half-stroke"></i></button>
         {% if let Some(u) = user %}
+        <a class="btn-text theme-secondary" href="/artists"><i class="fas fa-users"></i> Artists</a>
+        <a class="btn-text theme-secondary" href="/library"><i class="fas fa-folder-open"></i> Library</a>
         <span class="fg-3">{{ u.username }}</span>
         <form method="post" action="/logout">
           <button class="btn-outline theme-secondary"><i class="fas fa-right-from-bracket"></i> Log out</button>

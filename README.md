@@ -35,7 +35,7 @@ services:
       POSTGRES_PASSWORD: zuppa
 ```
 
-Milestone 1 is in place: run `docker compose up -d --build`, open http://localhost:8080 and follow the setup wizard (admin account, then qBittorrent connection). The `/data` mount above arrives with the library milestones.
+Milestone 1 is in place: run `docker compose up -d --build`, open http://localhost:8080 and follow the setup wizard (admin account, then qBittorrent connection). Milestone 2 adds Artists (MusicBrainz search, album monitoring) and Library (read-only scan of `/data/music`).
 
 ## Stack
 

@@ -1,4 +1,6 @@
 mod auth;
+mod library;
+mod metadata;
 mod setup;
 mod sources;
 
@@ -34,6 +36,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/health", get(health))
         .merge(auth::routes())
         .merge(setup::routes())
+        .merge(library::routes())
         .layer(tower_http::trace::TraceLayer::new_for_http())
         .with_state(AppState { db });
 
