@@ -10,7 +10,11 @@
 {% if albums.is_empty() %}
 <div class="notification">MusicBrainz lists no albums or EPs for this artist.</div>
 {% else %}
-<div class="columns is-multiline is-mobile">
+<div class="buttons has-addons is-right">
+  <button class="button view-btn" data-view="cards" aria-label="Card view"><span class="icon"><i class="fas fa-grip"></i></span></button>
+  <button class="button view-btn" data-view="list" aria-label="List view"><span class="icon"><i class="fas fa-list"></i></span></button>
+</div>
+<div class="columns is-multiline is-mobile album-view" data-view="cards">
   {% for a in albums %}
   <div class="column is-half-mobile is-one-third-tablet is-one-quarter-desktop is-2-widescreen">
     <div class="card">
@@ -39,5 +43,40 @@
   </div>
   {% endfor %}
 </div>
+<div class="table-container album-view is-hidden" data-view="list">
+  <table class="table is-fullwidth is-hoverable">
+    <thead><tr><th>Title</th><th>Year</th><th>Type</th><th>Files</th><th>Monitored</th></tr></thead>
+    <tbody>
+      {% for a in albums %}
+      <tr>
+        <td>{{ a.title }}</td>
+        <td>{{ a.first_release_date|truncate(4) }}</td>
+        <td>{{ a.primary_type }}</td>
+        <td>{% if a.files > 0 %}<span class="tag is-success">{{ a.files }} files</span>{% else %}<span class="tag">No files</span>{% endif %}</td>
+        <td>
+          <form method="post" action="/albums/{{ a.id }}/monitor">
+            {% if a.monitored %}
+            <button class="button is-small is-ghost has-text-success" aria-label="Stop monitoring {{ a.title }}"><span class="icon"><i class="fas fa-eye"></i></span><span>Monitored</span></button>
+            {% else %}
+            <button class="button is-small is-ghost has-text-grey" aria-label="Monitor {{ a.title }}"><span class="icon"><i class="fas fa-eye-slash"></i></span><span>Monitor</span></button>
+            {% endif %}
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+<script>
+  function setAlbumView(v) {
+    document.querySelectorAll(".album-view").forEach(e => e.classList.toggle("is-hidden", e.dataset.view !== v));
+    document.querySelectorAll(".view-btn").forEach(b => b.classList.toggle("is-selected", b.dataset.view === v));
+    document.querySelectorAll(".view-btn").forEach(b => b.setAttribute("aria-pressed", b.dataset.view === v));
+    try { localStorage.albumView = v; } catch (e) {}
+  }
+  document.querySelectorAll(".view-btn").forEach(b => b.addEventListener("click", () => setAlbumView(b.dataset.view)));
+  let saved; try { saved = localStorage.albumView; } catch (e) {}
+  setAlbumView(saved === "list" ? "list" : "cards");
+</script>
 {% endif %}
 {% endblock %}
