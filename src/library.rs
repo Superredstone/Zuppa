@@ -9,7 +9,6 @@ use axum::{
 };
 use serde::Deserialize;
 use sqlx::PgPool;
-use std::sync::atomic::{AtomicBool, Ordering};
 use uuid::Uuid;
 
 use crate::{
@@ -20,7 +19,6 @@ use crate::{
 };
 
 const AUDIO: &[&str] = &["flac", "mp3", "m4a", "ogg", "opus", "wav", "wv", "ape", "aiff", "aif"];
-static SCANNING: AtomicBool = AtomicBool::new(false);
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -220,7 +218,7 @@ async fn library(user: User, State(s): State<AppState>) -> Result<Response, AppE
         user: Some(user),
         path: library_path(&s.db).await?,
         last_scan: setting(&s.db, "library.last_scan").await?.unwrap_or_default(),
-        scanning: SCANNING.load(Ordering::SeqCst),
+        scanning: crate::jobs::is_active(&s.db, "library_scan").await?,
         formats,
         suggestions: sqlx::query_as(
             "SELECT coalesce(f.album_artist, f.artist) AS name, count(*) FROM files f
@@ -243,27 +241,26 @@ async fn library(user: User, State(s): State<AppState>) -> Result<Response, AppE
 
 /// Read-only: lists files, never changes them.
 async fn scan_library(_: User, State(s): State<AppState>) -> Result<Response, AppError> {
-    let path = library_path(&s.db).await?;
-    if !SCANNING.swap(true, Ordering::SeqCst) {
-        tokio::spawn(async move {
-            let msg = match scan(&s.db, path.into()).await {
-                Ok(n) => {
-                    let mut msg = format!("{n} audio files found at {}.", chrono::Local::now().format("%Y-%m-%d %H:%M"));
-                    if let Err(e) = identify(&s.db).await {
-                        msg += &format!(" AcoustID matching stopped: {e:#}");
-                    }
-                    msg
-                }
-                Err(e) => format!("Scan failed: {e:#}"),
-            };
-            tracing::info!("library scan: {msg}");
-            if let Err(e) = set_setting(&s.db, "library.last_scan", &msg).await {
-                tracing::error!("saving scan result: {e}");
-            }
-            SCANNING.store(false, Ordering::SeqCst);
-        });
-    }
+    crate::jobs::enqueue_once(&s.db, "library_scan", serde_json::Value::Null).await?;
     Ok(Redirect::to("/library").into_response())
+}
+
+/// The `library_scan` job: scans, then AcoustID-matches, and records the outcome in `library.last_scan`.
+pub(crate) async fn run_scan(db: &PgPool) -> anyhow::Result<()> {
+    let path = library_path(db).await?;
+    let (msg, result) = match scan(db, path.into()).await {
+        Ok(n) => {
+            let mut msg = format!("{n} audio files found at {}.", chrono::Local::now().format("%Y-%m-%d %H:%M"));
+            if let Err(e) = identify(db).await {
+                msg += &format!(" AcoustID matching stopped: {e:#}");
+            }
+            (msg, Ok(()))
+        }
+        Err(e) => (format!("Scan failed: {e:#}"), Err(e)),
+    };
+    tracing::info!("library scan: {msg}");
+    set_setting(db, "library.last_scan", &msg).await?;
+    result
 }
 
 const DEFAULT_PATH: &str = "/data/music";

@@ -1,4 +1,5 @@
 mod auth;
+mod jobs;
 mod library;
 mod metadata;
 mod settings;
@@ -32,6 +33,7 @@ async fn main() -> anyhow::Result<()> {
     let db = PgPool::connect(&std::env::var("DATABASE_URL")?).await?;
     sqlx::migrate!().run(&db).await?;
     library::ensure_root(&db).await?;
+    jobs::start(db.clone()).await?;
 
     let app = Router::new()
         .route("/", get(dashboard))
