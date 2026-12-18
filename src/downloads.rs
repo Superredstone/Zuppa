@@ -1,11 +1,28 @@
-//! Downloads page: live status of the torrents Zuppa sent to qBittorrent.
+//! Downloads: live status of the torrents Zuppa sent to qBittorrent, and auto-import of finished ones.
+use anyhow::Context;
 use askama::Template;
-use axum::{Router, extract::State, response::Response, routing::get};
+use axum::{
+    Router,
+    extract::{Path, State},
+    response::{IntoResponse, Redirect, Response},
+    routing::{get, post},
+};
+use sqlx::PgPool;
+use std::{collections::HashMap, path::PathBuf, time::Duration};
 
-use crate::{AppError, AppState, auth::User, render, sources::qbittorrent::{Qbit, Torrent}};
+use crate::{
+    AppError, AppState,
+    auth::User,
+    library::{self, PathFields},
+    render,
+    sources::{qbittorrent::{Qbit, Torrent}, torznab::words},
+};
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/downloads", get(page)).route("/downloads/list", get(list))
+    Router::new()
+        .route("/downloads", get(page))
+        .route("/downloads/list", get(list))
+        .route("/downloads/{id}/import", post(import_anyway))
 }
 
 #[derive(Template)]
@@ -18,10 +35,18 @@ async fn page(user: User) -> Result<Response, AppError> {
     render(DownloadsPage { user: Some(user) })
 }
 
+#[derive(sqlx::FromRow)]
+struct DownloadRow {
+    id: i64,
+    album: String,
+    state: String,
+    message: String,
+}
+
 #[derive(Template)]
 #[template(path = "downloads_list.html")]
 struct DownloadsList {
-    torrents: Vec<Torrent>,
+    torrents: Vec<(Torrent, Option<DownloadRow>)>,
     /// Shown instead of the table when qBittorrent is missing or unreachable.
     error: Option<String>,
 }
@@ -34,10 +59,165 @@ async fn list(_: User, State(s): State<AppState>) -> Result<Response, AppError> 
             None => anyhow::bail!("qBittorrent is not configured; set it up in Settings."),
         }
     };
-    match fetched.await {
-        Ok(torrents) => render(DownloadsList { torrents, error: None }),
-        Err(e) => render(DownloadsList { torrents: vec![], error: Some(format!("{e:#}")) }),
+    let torrents = match fetched.await {
+        Ok(t) => t,
+        Err(e) => return render(DownloadsList { torrents: vec![], error: Some(format!("{e:#}")) }),
+    };
+    let rows: Vec<DownloadRow> = sqlx::query_as(
+        "SELECT d.id, r.title AS album, d.state, d.message FROM downloads d JOIN release_groups r ON r.id = d.release_group_id",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    let mut rows: HashMap<i64, DownloadRow> = rows.into_iter().map(|r| (r.id, r)).collect();
+    let torrents = torrents.into_iter().map(|t| {
+        let row = t.download_id().and_then(|id| rows.remove(&id));
+        (t, row)
+    });
+    render(DownloadsList { torrents: torrents.collect(), error: None })
+}
+
+/// The user confirms a download whose files didn't look like the album: import it as that album.
+async fn import_anyway(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+    let q = Qbit::from_settings(&s.db).await?.context("qBittorrent is not configured")?;
+    let t = q.torrents().await?.into_iter().find(|t| t.download_id() == Some(id)).context("torrent is gone from qBittorrent")?;
+    finish(&s.db, id, &t.content_path, true).await?;
+    Ok(Redirect::to("/downloads").into_response())
+}
+
+/// Checks qBittorrent every 30s and imports downloads that finished.
+pub fn start(db: PgPool) {
+    tokio::spawn(async move {
+        loop {
+            if let Err(e) = check(&db).await {
+                tracing::warn!("checking downloads: {e:#}");
+            }
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        }
+    });
+}
+
+async fn check(db: &PgPool) -> anyhow::Result<()> {
+    let Some(q) = Qbit::from_settings(db).await? else { return Ok(()) };
+    let waiting: Vec<i64> = sqlx::query_scalar("SELECT id FROM downloads WHERE state = 'downloading'").fetch_all(db).await?;
+    for t in q.torrents().await? {
+        match t.download_id() {
+            Some(id) if t.done() && waiting.contains(&id) => finish(db, id, &t.content_path, false).await?,
+            _ => {}
+        }
     }
+    Ok(())
+}
+
+/// Imports one download and saves the outcome in its row.
+async fn finish(db: &PgPool, id: i64, content_path: &str, force: bool) -> anyhow::Result<()> {
+    let (state, message) = match import(db, id, content_path, force).await {
+        Ok(Ok(msg)) => ("imported", msg),
+        Ok(Err(why)) => ("review", why),
+        Err(e) => ("failed", format!("{e:#}")),
+    };
+    tracing::info!("download {id}: {state}: {message}");
+    sqlx::query("UPDATE downloads SET state = $2, message = $3 WHERE id = $1")
+        .bind(id)
+        .bind(state)
+        .bind(message)
+        .execute(db)
+        .await?;
+    if state == "imported" {
+        crate::jobs::enqueue_once(db, "library_scan", serde_json::Value::Null).await?;
+    }
+    Ok(())
+}
+
+/// Hardlinks the download's audio files into the library under the rename template, so the torrent keeps
+/// seeding. Ok(Err(why)) = not imported because the files don't look like the album (unless `force`).
+// shortcut: qBittorrent's paths are used as Zuppa sees them; both containers must mount downloads at the same path.
+async fn import(db: &PgPool, id: i64, content_path: &str, force: bool) -> anyhow::Result<Result<String, String>> {
+    let (rg, artist, album, mbid, date): (i64, String, String, String, String) = sqlx::query_as(
+        "SELECT r.id, a.name, r.title, r.mbid::text, r.first_release_date
+         FROM downloads d JOIN release_groups r ON r.id = d.release_group_id JOIN artists a ON a.id = r.artist_id WHERE d.id = $1",
+    )
+    .bind(id)
+    .fetch_one(db)
+    .await?;
+    let root = library::library_path(db).await?;
+    let template = library::setting(db, "library.rename_template").await?.unwrap_or_else(|| library::DEFAULT_TEMPLATE.into());
+    let src = PathBuf::from(content_path);
+    let done = tokio::task::spawn_blocking(move || {
+        let mut files = Vec::new();
+        if src.is_dir() {
+            library::walk(&src, &mut files).with_context(|| format!("reading {}", src.display()))?;
+        } else {
+            let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            if library::AUDIO.contains(&ext.as_str()) {
+                files.push((src.to_str().context("non-UTF-8 path")?.to_owned(), 0, ext));
+            }
+        }
+        anyhow::ensure!(!files.is_empty(), "no audio files in {}", src.display());
+        let tagged: Vec<_> = files.into_iter().map(|(p, _, ext)| {
+            let t = library::read_tags(p.as_ref());
+            (p, ext, t)
+        }).collect();
+        if !force {
+            let off = tagged.iter().filter(|(_, _, t)| !belongs(t, &album, &mbid)).count();
+            if off > 0 {
+                return Ok(Err(format!("{off} of {} files are not tagged as {album}", tagged.len())));
+            }
+        }
+        let mut plan = Vec::new();
+        let mut taken = std::collections::HashSet::new();
+        for (p, ext, t) in &tagged {
+            let stem = std::path::Path::new(p).file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            let fields = PathFields {
+                artist: &artist,
+                album: &album,
+                year: date.get(..4).unwrap_or(""),
+                disc: t.disc.unwrap_or(1),
+                track: t.track.unwrap_or(0),
+                title: t.title.as_deref().unwrap_or(stem),
+            };
+            let to = PathBuf::from(&root).join(library::render_path(&template, &fields, ext));
+            anyhow::ensure!(!to.exists(), "{} already exists", to.display());
+            anyhow::ensure!(taken.insert(to.clone()), "two files would go to {}", to.display());
+            plan.push((p, to));
+        }
+        for (from, to) in &plan {
+            std::fs::create_dir_all(to.parent().context("no parent folder")?).context("creating folder")?;
+            // Hardlink so the torrent keeps seeding; copy when downloads and library are on different filesystems.
+            if std::fs::hard_link(from, to).is_err() {
+                std::fs::copy(from, to).with_context(|| format!("copying {from} to {}", to.display()))?;
+            }
+        }
+        let dir = plan[0].1.parent().map(|d| d.display().to_string()).unwrap_or_default();
+        let msg = format!("{} files imported to {dir}", plan.len());
+        let paths = plan.into_iter().map(|(_, to)| to.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        Ok(Ok((msg, paths)))
+    })
+    .await??;
+    let (msg, paths) = match done {
+        Ok(v) => v,
+        Err(why) => return Ok(Err(why)),
+    };
+    // The user picked this album for the download, so pin it like a review-queue decision: the next scan
+    // fills in tags and keeps the match even when the files' own tags name another album.
+    // shortcut: a library scan already running when this lands may drop these rows (they get no pin then,
+    // only the normal matching); re-pin per path after scans if that shows up.
+    sqlx::query(
+        "INSERT INTO files (path, size, format, manual_release_group_id)
+         SELECT p, 0, '', $2 FROM UNNEST($1::text[]) p
+         ON CONFLICT (path) DO UPDATE SET manual_release_group_id = $2",
+    )
+    .bind(&paths)
+    .bind(rg)
+    .execute(db)
+    .await?;
+    Ok(Ok(msg))
+}
+
+/// A file belongs to the album when its MusicBrainz release-group tag is that album,
+/// or its album tag names it (ignoring case, accents and punctuation).
+fn belongs(t: &library::Tags, album: &str, mbid: &str) -> bool {
+    t.mb_release_group_id.as_deref().is_some_and(|g| g.eq_ignore_ascii_case(mbid))
+        || t.album.as_deref().is_some_and(|a| words(a) == words(album))
 }
 
 /// "1.2 GB"-style size.
@@ -63,11 +243,27 @@ pub fn human_eta(secs: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::library::Tags;
+
     #[test]
     fn humanizes() {
         assert_eq!(super::human_bytes(512), "512.0 B");
         assert_eq!(super::human_bytes(1536 * 1024), "1.5 MB");
         assert_eq!(super::human_eta(3900), "1h 05m");
         assert_eq!(super::human_eta(8_640_000), "∞");
+    }
+
+    #[test]
+    fn belongs_by_album_tag_or_mbid() {
+        let mbid = "6e8d1b8e-0000-0000-0000-000000000000";
+        let tag = |album: Option<&str>, rg: Option<&str>| Tags {
+            album: album.map(Into::into),
+            mb_release_group_id: rg.map(Into::into),
+            ..Default::default()
+        };
+        assert!(super::belongs(&tag(Some("Ágætis byrjun!"), None), "Agætis Byrjun", mbid));
+        assert!(super::belongs(&tag(Some("Other"), Some(&mbid.to_uppercase())), "Album", mbid));
+        assert!(!super::belongs(&tag(Some("Album (Live)"), None), "Album", mbid));
+        assert!(!super::belongs(&tag(None, None), "Album", mbid));
     }
 }

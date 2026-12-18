@@ -18,7 +18,7 @@ use crate::{
     render,
 };
 
-const AUDIO: &[&str] = &["flac", "mp3", "m4a", "ogg", "opus", "wav", "wv", "ape", "aiff", "aif"];
+pub(crate) const AUDIO: &[&str] = &["flac", "mp3", "m4a", "ogg", "opus", "wav", "wv", "ape", "aiff", "aif"];
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -359,6 +359,7 @@ struct SearchResults {
     errors: Vec<String>,
     /// (score, release); None score = rejected (title doesn't match, or no seeders).
     results: Vec<(Option<i32>, crate::sources::torznab::Release)>,
+    album_id: i64,
 }
 
 /// htmx fragment: results for the album, matches first by score.
@@ -370,7 +371,7 @@ async fn interactive_search(_: User, State(s): State<AppState>, Path(id): Path<i
     .bind(id)
     .fetch_one(&s.db)
     .await?;
-    let mut page = SearchResults { errors: vec![], results: vec![] };
+    let mut page = SearchResults { errors: vec![], results: vec![], album_id: id };
     let (Some(url), Some(key)) = (setting(&s.db, "indexer.url").await?, setting(&s.db, "indexer.api_key").await?) else {
         page.errors.push("No indexer configured; set one up in Settings.".into());
         return render(page);
@@ -406,6 +407,8 @@ async fn interactive_search(_: User, State(s): State<AppState>, Path(id): Path<i
 #[derive(Deserialize)]
 struct GrabForm {
     link: String,
+    album_id: i64,
+    title: String,
 }
 
 #[derive(Template)]
@@ -424,15 +427,21 @@ async fn grab(_: User, State(s): State<AppState>, Form(f): Form<GrabForm>) -> Re
     if !["http://", "https://", "magnet:"].iter().any(|p| f.link.starts_with(p)) {
         return fail("Not a torrent URL or magnet link".into());
     }
-    let sent = async {
-        match crate::sources::qbittorrent::Qbit::from_settings(&s.db).await? {
-            Some(q) => q.add(&f.link).await,
-            None => anyhow::bail!("qBittorrent is not configured; set it up in Settings."),
-        }
+    let Some(q) = crate::sources::qbittorrent::Qbit::from_settings(&s.db).await.transpose() else {
+        return fail("qBittorrent is not configured; set it up in Settings.".into());
     };
+    let id: i64 = sqlx::query_scalar("INSERT INTO downloads (release_group_id, title) VALUES ($1, $2) RETURNING id")
+        .bind(f.album_id)
+        .bind(&f.title)
+        .fetch_one(&s.db)
+        .await?;
+    let sent = async { q?.add(&f.link, id).await };
     match sent.await {
         Ok(()) => render(GrabStatus { ok: true, msg: "Sent to qBittorrent, see Downloads".into() }),
-        Err(e) => fail(format!("{e:#}")),
+        Err(e) => {
+            sqlx::query("DELETE FROM downloads WHERE id = $1").bind(id).execute(&s.db).await?;
+            fail(format!("{e:#}"))
+        }
     }
 }
 
@@ -652,19 +661,19 @@ async fn identify(db: &PgPool) -> anyhow::Result<()> {
 
 /// Tags read from one file; every field is None when missing or unreadable.
 #[derive(Default, Debug)]
-struct Tags {
-    artist: Option<String>,
-    album_artist: Option<String>,
-    album: Option<String>,
-    title: Option<String>,
-    track: Option<i32>,
-    disc: Option<i32>,
-    year: Option<String>,
-    mb_recording_id: Option<String>,
-    mb_release_group_id: Option<String>,
+pub(crate) struct Tags {
+    pub(crate) artist: Option<String>,
+    pub(crate) album_artist: Option<String>,
+    pub(crate) album: Option<String>,
+    pub(crate) title: Option<String>,
+    pub(crate) track: Option<i32>,
+    pub(crate) disc: Option<i32>,
+    pub(crate) year: Option<String>,
+    pub(crate) mb_recording_id: Option<String>,
+    pub(crate) mb_release_group_id: Option<String>,
 }
 
-fn read_tags(path: &std::path::Path) -> Tags {
+pub(crate) fn read_tags(path: &std::path::Path) -> Tags {
     use lofty::prelude::*;
     let file = match lofty::read_from_path(path) {
         Ok(f) => f,
@@ -750,7 +759,7 @@ async fn scan(db: &PgPool, root: std::path::PathBuf) -> anyhow::Result<usize> {
 }
 
 /// Collects (path, size, format) of audio files. Unreadable subfolders are skipped with a warning.
-fn walk(dir: &std::path::Path, out: &mut Vec<(String, i64, String)>) -> std::io::Result<()> {
+pub(crate) fn walk(dir: &std::path::Path, out: &mut Vec<(String, i64, String)>) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
@@ -772,21 +781,21 @@ fn walk(dir: &std::path::Path, out: &mut Vec<(String, i64, String)>) -> std::io:
     Ok(())
 }
 
-const DEFAULT_TEMPLATE: &str = "{artist}/{album} ({year})/{disc}-{track} {title}";
+pub(crate) const DEFAULT_TEMPLATE: &str = "{artist}/{album} ({year})/{disc}-{track} {title}";
 
 /// Values a rename template can use; `{disc}` and `{track}` are zero-padded to two digits.
-struct PathFields<'a> {
-    artist: &'a str,
-    album: &'a str,
-    year: &'a str,
-    disc: i32,
-    track: i32,
-    title: &'a str,
+pub(crate) struct PathFields<'a> {
+    pub(crate) artist: &'a str,
+    pub(crate) album: &'a str,
+    pub(crate) year: &'a str,
+    pub(crate) disc: i32,
+    pub(crate) track: i32,
+    pub(crate) title: &'a str,
 }
 
 /// Fills `template` and makes each path component safe: no path separators or reserved characters,
 /// no leading/trailing dots or spaces, never empty. Unknown `{placeholders}` are kept as written.
-fn render_path(template: &str, f: &PathFields, ext: &str) -> String {
+pub(crate) fn render_path(template: &str, f: &PathFields, ext: &str) -> String {
     let parts: Vec<String> = template
         .split('/')
         .map(|part| {
@@ -1034,6 +1043,7 @@ fn apply_one(r: &PreviewRow) -> anyhow::Result<()> {
         if tf.primary_tag().is_none() {
             tf.insert_tag(Tag::new(tf.primary_tag_type()));
         }
+        break_hardlink(from)?;
         let tag = tf.primary_tag_mut().context("no tag")?;
         for (k, _, new) in &r.tags {
             let key = if *k == "Album" { ItemKey::AlbumTitle } else { ItemKey::AlbumArtist };
@@ -1046,6 +1056,18 @@ fn apply_one(r: &PreviewRow) -> anyhow::Result<()> {
         std::fs::create_dir_all(to.parent().context("no parent folder")?).context("creating folder")?;
         // shortcut: rename fails across filesystems; add copy+delete if libraries ever span mounts.
         std::fs::rename(from, to).context("moving")?;
+    }
+    Ok(())
+}
+
+/// Gives `path` its own copy of the data when it is hardlinked (e.g. imported from a seeding torrent),
+/// so writing tags doesn't change the torrent's files.
+fn break_hardlink(path: &std::path::Path) -> anyhow::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    if std::fs::metadata(path)?.nlink() > 1 {
+        let tmp = path.with_extension("zuppa-tmp");
+        std::fs::copy(path, &tmp).context("copying hardlinked file")?;
+        std::fs::rename(&tmp, path).context("replacing hardlinked file")?;
     }
     Ok(())
 }

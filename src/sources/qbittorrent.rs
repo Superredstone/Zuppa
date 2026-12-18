@@ -17,6 +17,10 @@ pub struct Torrent {
     pub dlspeed: i64,
     /// Seconds; 8640000 means unknown.
     pub eta: i64,
+    /// Comma-separated, e.g. "zuppa, zuppa:12".
+    pub tags: String,
+    /// The torrent's file, or its top folder, as qBittorrent sees it.
+    pub content_path: String,
 }
 
 impl Torrent {
@@ -39,6 +43,10 @@ impl Torrent {
     }
     pub fn done(&self) -> bool {
         matches!(self.status(), "Seeding" | "Completed")
+    }
+    /// The `downloads` row id from its `zuppa:<id>` tag.
+    pub fn download_id(&self) -> Option<i64> {
+        self.tags.split(',').find_map(|t| t.trim().strip_prefix("zuppa:")?.parse().ok())
     }
 }
 
@@ -114,12 +122,13 @@ impl Qbit {
     }
 
     /// Adds a torrent by URL or magnet link; qBittorrent fetches the .torrent itself.
-    /// Tagged `TAG` (qBittorrent creates the tag if missing).
-    pub async fn add(&self, link: &str) -> anyhow::Result<()> {
+    /// Tagged `TAG` and `zuppa:<download_id>` (qBittorrent creates tags if missing).
+    pub async fn add(&self, link: &str, download_id: i64) -> anyhow::Result<()> {
+        let tags = format!("{TAG},{TAG}:{download_id}");
         let res = self
             .http
             .post(format!("{}/api/v2/torrents/add", self.url))
-            .form(&[("urls", link), ("tags", TAG)])
+            .form(&[("urls", link), ("tags", &tags)])
             .send()
             .await?;
         let status = res.status();

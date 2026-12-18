@@ -138,7 +138,7 @@ fn parse_results(body: &str) -> anyhow::Result<Vec<Release>> {
 /// Lowercase words without accents ("Beyoncé" → "beyonce"), joined by single spaces and padded
 /// so `contains(" word ")` matches whole words.
 // shortcut: only splits off accents; letters like ø, ß, æ stay as they are, add a table if searches miss.
-fn words(s: &str) -> String {
+pub(crate) fn words(s: &str) -> String {
     use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
     let s: String = s
         .nfd()
