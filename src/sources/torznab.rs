@@ -28,6 +28,7 @@ async fn get(url: &str, api_key: &str, params: &[(&str, &str)]) -> anyhow::Resul
         .query(params)
         .send()
         .await
+        .map_err(|e| e.without_url()) // the URL carries the API key
         .with_context(|| format!("Could not reach the indexer at {url}"))?;
     let status = res.status().as_u16();
     Ok((status, res.text().await.unwrap_or_default()))
@@ -176,8 +177,42 @@ pub fn rank(results: Vec<Release>, artist: &str, album: &str) -> Vec<(i32, Relea
     out
 }
 
+/// Prowlarr feeds are `{base}/{indexer id}/api`; returns `base` for such a URL.
+pub fn prowlarr_base(url: &str) -> Option<&str> {
+    let (base, id) = url.trim().trim_end_matches('/').strip_suffix("/api")?.rsplit_once('/')?;
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then_some(base)
+}
+
+/// Enabled Prowlarr indexers as (id, name), read with the same API key as the feed.
+pub async fn prowlarr_indexers(base: &str, api_key: &str) -> anyhow::Result<Vec<(i64, String)>> {
+    #[derive(serde::Deserialize)]
+    struct Indexer {
+        id: i64,
+        name: String,
+        enable: bool,
+    }
+    let list: Vec<Indexer> = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()?
+        .get(format!("{base}/api/v1/indexer"))
+        .header("X-Api-Key", api_key)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    Ok(list.into_iter().filter(|i| i.enable).map(|i| (i.id, i.name)).collect())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn prowlarr_base_needs_numeric_id() {
+        assert_eq!(super::prowlarr_base("http://prowlarr:9696/12/api/"), Some("http://prowlarr:9696"));
+        assert_eq!(super::prowlarr_base("http://jackett/api/v2.0/indexers/all/results/torznab/api"), None);
+        assert_eq!(super::prowlarr_base("http://x/api"), None);
+    }
+
     fn rel(title: &str, seeders: Option<i32>) -> super::Release {
         super::Release { title: title.into(), link: "x".into(), size: 0, seeders, indexer: None }
     }

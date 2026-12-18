@@ -3,7 +3,7 @@ use anyhow::Context;
 use askama::Template;
 use axum::{
     Form, Router,
-    extract::{Path, Query, State},
+    extract::{Path, Query, RawQuery, State},
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
@@ -28,7 +28,8 @@ pub fn routes() -> Router<AppState> {
         .route("/albums/cover/{mbid}", get(album_cover))
         .route("/albums/{id}", get(album))
         .route("/albums/{id}/monitor", post(toggle_monitor))
-        .route("/albums/{id}/search", get(interactive_search))
+        .route("/albums/{id}/search", get(search_modal))
+        .route("/albums/{id}/search/results", get(interactive_search))
         .route("/albums/grab", post(grab))
         .route("/library", get(library).post(scan_library))
         .route("/library/preview", get(preview).post(save_template))
@@ -332,14 +333,49 @@ async fn album(
 
 #[derive(Template)]
 #[template(path = "album_search.html")]
-struct SearchResults {
+struct SearchModal {
+    id: i64,
+    /// Prowlarr indexers as (id, name); empty for other Torznab feeds.
+    indexers: Vec<(i64, String)>,
     error: Option<String>,
+}
+
+/// Prowlarr base URL and its enabled indexers, when the configured feed is a Prowlarr one.
+async fn prowlarr(url: &str, key: &str) -> anyhow::Result<Option<(String, Vec<(i64, String)>)>> {
+    use crate::sources::torznab;
+    let Some(base) = torznab::prowlarr_base(url) else { return Ok(None) };
+    let list = torznab::prowlarr_indexers(base, key).await.context("Could not list Prowlarr indexers")?;
+    Ok(Some((base.to_owned(), list)))
+}
+
+/// htmx fragment: the search modal with indexer checkboxes; it loads its results itself.
+async fn search_modal(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+    let mut page = SearchModal { id, indexers: vec![], error: None };
+    if let (Some(url), Some(key)) = (setting(&s.db, "indexer.url").await?, setting(&s.db, "indexer.api_key").await?) {
+        match prowlarr(&url, &key).await {
+            Ok(p) => page.indexers = p.map(|(_, l)| l).unwrap_or_default(),
+            Err(e) => page.error = Some(format!("{e:#}; searching the configured feed only.")),
+        }
+    }
+    render(page)
+}
+
+#[derive(Template)]
+#[template(path = "album_search_results.html")]
+struct SearchResults {
+    errors: Vec<String>,
     /// (score, release); None score = rejected (title doesn't match, or no seeders).
     results: Vec<(Option<i32>, crate::sources::torznab::Release)>,
 }
 
-/// htmx fragment: every indexer result for the album, matches first by score.
-async fn interactive_search(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+/// htmx fragment: results for the album, matches first by score.
+/// With Prowlarr, `?ids=2&ids=3` limits the search to those indexers.
+async fn interactive_search(
+    _: User,
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+    RawQuery(q): RawQuery,
+) -> Result<Response, AppError> {
     use crate::sources::torznab;
     let (artist, album): (String, String) = sqlx::query_as(
         "SELECT a.name, r.title FROM release_groups r JOIN artists a ON a.id = r.artist_id WHERE r.id = $1",
@@ -347,16 +383,34 @@ async fn interactive_search(_: User, State(s): State<AppState>, Path(id): Path<i
     .bind(id)
     .fetch_one(&s.db)
     .await?;
+    let mut page = SearchResults { errors: vec![], results: vec![] };
     let (Some(url), Some(key)) = (setting(&s.db, "indexer.url").await?, setting(&s.db, "indexer.api_key").await?) else {
-        return render(SearchResults { error: Some("No indexer configured; set one up in Settings.".into()), results: vec![] });
+        page.errors.push("No indexer configured; set one up in Settings.".into());
+        return render(page);
     };
-    let found = match torznab::search(&url, &key, &format!("{artist} {album}")).await {
-        Ok(r) => r,
-        Err(e) => return render(SearchResults { error: Some(format!("{e:#}")), results: vec![] }),
-    };
-    let mut results: Vec<_> = found.into_iter().map(|r| (torznab::score(&r, &artist, &album), r)).collect();
-    results.sort_by_key(|(s, _)| std::cmp::Reverse(*s)); // Some(_) > None, so rejected go last
-    render(SearchResults { error: None, results })
+    // (label, feed URL) to search; the modal already reported a failed Prowlarr listing
+    let mut feeds = vec![("Indexer".to_string(), url.clone())];
+    if let Ok(Some((base, list))) = prowlarr(&url, &key).await {
+        let picked: Vec<i64> = q.unwrap_or_default().split('&').filter_map(|p| p.strip_prefix("ids=")?.parse().ok()).collect();
+        feeds = list.into_iter().filter(|(i, _)| picked.contains(i)).map(|(i, n)| (n, format!("{base}/{i}/api"))).collect();
+        if feeds.is_empty() {
+            page.errors.push("Tick at least one indexer.".into());
+        }
+    }
+    let query = format!("{artist} {album}");
+    let mut jobs = tokio::task::JoinSet::new();
+    for (label, feed) in feeds {
+        let (key, query) = (key.clone(), query.clone());
+        jobs.spawn(async move { (label, torznab::search(&feed, &key, &query).await) });
+    }
+    while let Some(done) = jobs.join_next().await {
+        match done? {
+            (_, Ok(found)) => page.results.extend(found.into_iter().map(|r| (torznab::score(&r, &artist, &album), r))),
+            (label, Err(e)) => page.errors.push(format!("{label}: {e:#}")),
+        }
+    }
+    page.results.sort_by_key(|(s, _)| std::cmp::Reverse(*s)); // Some(_) > None, so rejected go last
+    render(page)
 }
 
 #[derive(Deserialize)]

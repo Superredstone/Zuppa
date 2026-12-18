@@ -6,29 +6,17 @@
       <button class="delete" aria-label="close" onclick="document.getElementById('search-modal').remove()"></button>
     </header>
     <section class="modal-card-body">
-  {% if let Some(e) = error %}
-  <div class="notification is-danger is-light">{{ e }}</div>
-  {% else if results.is_empty() %}
-  <div class="notification">The indexer found nothing.</div>
-  {% else %}
-  <div class="table-container">
-    <table class="table is-fullwidth is-hoverable is-narrow">
-      <thead><tr><th>Score</th><th>Title</th><th>Indexer</th><th>Size</th><th>Seeders</th><th></th></tr></thead>
-      <tbody>
-        {% for (score, r) in results %}
-        <tr{% if score.is_none() %} class="has-text-grey"{% endif %}>
-          <td>{% if let Some(sc) = score %}<span class="tag is-info">{{ sc }}</span>{% else %}<span class="tag" title="Title doesn't name artist and album, or no seeders">Rejected</span>{% endif %}</td>
-          <td>{{ r.title }}</td>
-          <td>{% if let Some(i) = r.indexer %}{{ i }}{% endif %}</td>
-          <td class="is-size-7">{{ "{:.1}"|format(r.size as f64 / 1048576.0) }} MiB</td>
-          <td>{% if let Some(n) = r.seeders %}{{ n }}{% endif %}</td>
-          <td><form hx-post="/albums/grab" hx-swap="outerHTML"><input type="hidden" name="link" value="{{ r.link }}"><button class="button is-small" title="Send to qBittorrent" aria-label="Send to qBittorrent"><span class="icon"><i class="fas fa-download"></i></span></button></form></td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-  {% endif %}
+  {% if let Some(e) = error %}<div class="notification is-warning is-light">{{ e }}</div>{% endif %}
+  <form class="field is-grouped is-grouped-multiline is-align-items-center mb-4" hx-get="/albums/{{ id }}/search/results" hx-target="#search-table" hx-trigger="load, submit" hx-indicator="#search-loading">
+    {% for (i, name) in indexers %}
+    <label class="checkbox control"><input type="checkbox" name="ids" value="{{ i }}" checked> {{ name }}</label>
+    {% endfor %}
+    {% if !indexers.is_empty() %}
+    <div class="control"><button class="button is-small"><span class="icon"><i class="fas fa-magnifying-glass"></i></span><span>Search</span></button></div>
+    {% endif %}
+  </form>
+  <progress id="search-loading" class="progress is-small is-primary htmx-indicator" aria-label="Searching"></progress>
+  <div id="search-table"></div>
     </section>
   </div>
 </div>
