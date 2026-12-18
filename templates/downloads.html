@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block content %}
+<h1 class="title">Downloads</h1>
+<p class="subtitle has-text-grey">Torrents Zuppa sent to qBittorrent. Updates every 3 seconds.</p>
+<div hx-get="/downloads/list" hx-trigger="load, every 3s">
+  <progress class="progress is-small is-primary"></progress>
+</div>
+{% endblock %}

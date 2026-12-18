@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Zuppa: self-hosted music organizer (Lidarr-like). One Rust binary (Axum + Askama + SQLx/Postgres), server-rendered HTML with htmx + Bulma, no frontend build step and no CDNs. README.md holds the full plan: stack, data model, core flows, target repo layout and milestones. Milestones 1 (skeleton, auth, setup wizard), 2 (artists, monitoring, scanner in `src/library.rs`, MusicBrainz client in `src/metadata/`), 3 (lofty tagging, AcoustID matching, rename templates with preview) and 4 (review queue) are done. Milestone 5 (fetching) is in progress: Torznab and qBittorrent settings with connection tests exist; search, scoring, sending to qBittorrent and download polling remain. Later milestones follow the README.
+Zuppa: self-hosted music organizer (Lidarr-like). One Rust binary (Axum + Askama + SQLx/Postgres), server-rendered HTML with htmx + Bulma, no frontend build step and no CDNs. README.md holds the full plan: stack, data model, core flows, target repo layout and milestones. Milestones 1 (skeleton, auth, setup wizard), 2 (artists, monitoring, scanner in `src/library.rs`, MusicBrainz client in `src/metadata/`), 3 (lofty tagging, AcoustID matching, rename templates with preview), 4 (review queue) and 5 (fetching: Torznab search and scoring, sending to qBittorrent, Downloads page in `src/downloads.rs` polling torrents tagged `zuppa`) are done. Later milestones follow the README.
 
 ## Commands
 

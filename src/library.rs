@@ -424,16 +424,14 @@ async fn grab(_: User, State(s): State<AppState>, Form(f): Form<GrabForm>) -> Re
     if !["http://", "https://", "magnet:"].iter().any(|p| f.link.starts_with(p)) {
         return fail("Not a torrent URL or magnet link".into());
     }
-    let (Some(url), Some(user), Some(pass)) = (
-        setting(&s.db, "qbittorrent.url").await?,
-        setting(&s.db, "qbittorrent.username").await?,
-        setting(&s.db, "qbittorrent.password").await?,
-    ) else {
-        return fail("qBittorrent is not configured; set it up in Settings.".into());
+    let sent = async {
+        match crate::sources::qbittorrent::Qbit::from_settings(&s.db).await? {
+            Some(q) => q.add(&f.link).await,
+            None => anyhow::bail!("qBittorrent is not configured; set it up in Settings."),
+        }
     };
-    let sent = async { crate::sources::qbittorrent::Qbit::login(&url, &user, &pass).await?.add(&f.link).await };
     match sent.await {
-        Ok(()) => render(GrabStatus { ok: true, msg: "Sent to qBittorrent".into() }),
+        Ok(()) => render(GrabStatus { ok: true, msg: "Sent to qBittorrent, see Downloads".into() }),
         Err(e) => fail(format!("{e:#}")),
     }
 }

@@ -2,6 +2,46 @@
 use anyhow::{Context, bail};
 use std::time::Duration;
 
+/// Tag put on every torrent Zuppa adds, so the Downloads page lists only ours.
+pub const TAG: &str = "zuppa";
+
+/// One row of `/api/v2/torrents/info` (only the fields Zuppa uses).
+#[derive(serde::Deserialize)]
+pub struct Torrent {
+    pub name: String,
+    /// 0.0 to 1.0
+    pub progress: f64,
+    pub size: i64,
+    pub state: String,
+    /// Bytes per second.
+    pub dlspeed: i64,
+    /// Seconds; 8640000 means unknown.
+    pub eta: i64,
+}
+
+impl Torrent {
+    pub fn percent(&self) -> i64 {
+        (self.progress * 100.0).floor() as i64
+    }
+    /// Human state; see the `state` values in the qBittorrent Web API docs.
+    pub fn status(&self) -> &'static str {
+        match self.state.as_str() {
+            "error" | "missingFiles" => "Error",
+            "uploading" | "stalledUP" | "forcedUP" | "queuedUP" | "checkingUP" => "Seeding",
+            "pausedUP" | "stoppedUP" => "Completed",
+            "pausedDL" | "stoppedDL" => "Paused",
+            "stalledDL" => "Stalled",
+            "metaDL" | "forcedMetaDL" => "Fetching metadata",
+            "queuedDL" => "Queued",
+            "checkingDL" | "checkingResumeData" | "moving" => "Checking",
+            _ => "Downloading",
+        }
+    }
+    pub fn done(&self) -> bool {
+        matches!(self.status(), "Seeding" | "Completed")
+    }
+}
+
 pub struct Qbit {
     http: reqwest::Client,
     url: String,
@@ -47,12 +87,39 @@ impl Qbit {
             .await?)
     }
 
+    /// Logs in with the saved settings; `None` when qBittorrent is not configured.
+    pub async fn from_settings(db: &sqlx::PgPool) -> anyhow::Result<Option<Self>> {
+        use crate::library::setting;
+        let (Some(url), Some(user), Some(pass)) = (
+            setting(db, "qbittorrent.url").await?,
+            setting(db, "qbittorrent.username").await?,
+            setting(db, "qbittorrent.password").await?,
+        ) else {
+            return Ok(None);
+        };
+        Ok(Some(Self::login(&url, &user, &pass).await?))
+    }
+
+    /// Torrents Zuppa added (tagged `TAG`), newest first.
+    pub async fn torrents(&self) -> anyhow::Result<Vec<Torrent>> {
+        Ok(self
+            .http
+            .get(format!("{}/api/v2/torrents/info", self.url))
+            .query(&[("tag", TAG), ("sort", "added_on"), ("reverse", "true")])
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?)
+    }
+
     /// Adds a torrent by URL or magnet link; qBittorrent fetches the .torrent itself.
+    /// Tagged `TAG` (qBittorrent creates the tag if missing).
     pub async fn add(&self, link: &str) -> anyhow::Result<()> {
         let res = self
             .http
             .post(format!("{}/api/v2/torrents/add", self.url))
-            .form(&[("urls", link)])
+            .form(&[("urls", link), ("tags", TAG)])
             .send()
             .await?;
         let status = res.status();
