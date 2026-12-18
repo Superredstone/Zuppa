@@ -13,7 +13,7 @@ docker compose up -d --build      # full stack, app on http://localhost:8080
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build   # dev: auto-rebuild on src/templates change
 cargo build
 cargo clippy
-cargo test                        # no tests yet; single test: cargo test <name>
+cargo test                        # unit tests in src/; single test: cargo test <name>
 DATABASE_URL=postgres://zuppa:zuppa@localhost/zuppa cargo run
 ```
 

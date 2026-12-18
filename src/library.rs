@@ -869,4 +869,49 @@ mod tests {
         wav.extend(data);
         std::fs::write(p, wav).unwrap();
     }
+
+    /// Tagless FLAC: magic + a lone STREAMINFO block (44.1 kHz, mono, 16-bit, no frames).
+    fn write_flac(p: &std::path::Path) {
+        let mut f = b"fLaC".to_vec();
+        f.extend([0x80, 0, 0, 34]); // last block, type STREAMINFO, 34 bytes
+        f.extend(4096u16.to_be_bytes());
+        f.extend(4096u16.to_be_bytes());
+        f.extend([0; 6]); // min/max frame size unknown
+        f.extend(((44100u64 << 44) | (15u64 << 36)).to_be_bytes());
+        f.extend([0; 16]); // MD5
+        std::fs::write(p, f).unwrap();
+    }
+
+    /// Tagless MP3: silent MPEG-1 Layer III frames (128 kbps, 44.1 kHz, 417 bytes); lofty needs consecutive frames to sync.
+    fn write_mp3(p: &std::path::Path) {
+        let mut frame = vec![0xFF, 0xFB, 0x90, 0x00];
+        frame.resize(417, 0);
+        std::fs::write(p, frame.repeat(4)).unwrap();
+    }
+
+    /// apply_one must create the format's native tag on an untagged file and read_tags must see it.
+    #[test]
+    fn retag_flac_and_mp3_fixtures() {
+        let dir = std::env::temp_dir().join(format!("zuppa-fmt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cases: [(&str, fn(&std::path::Path), lofty::tag::TagType); 2] =
+            [("x.flac", write_flac, lofty::tag::TagType::VorbisComments), ("x.mp3", write_mp3, lofty::tag::TagType::Id3v2)];
+        for (name, write, tag_type) in cases {
+            let p = dir.join(name);
+            write(&p);
+            let row = super::PreviewRow {
+                from: p.to_str().unwrap().into(),
+                to: None,
+                tags: vec![("Album", String::new(), "B".into()), ("Album artist", String::new(), "A".into())],
+                confidence: 1.0,
+            };
+            super::apply_one(&row).unwrap();
+            let t = super::read_tags(&p);
+            assert_eq!((t.album.as_deref(), t.album_artist.as_deref()), (Some("B"), Some("A")), "{name}");
+            use lofty::file::TaggedFileExt;
+            let f = lofty::read_from_path(&p).unwrap();
+            assert!(f.tag(tag_type).is_some(), "{name} lacks {tag_type:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
