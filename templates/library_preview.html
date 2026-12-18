@@ -60,7 +60,7 @@
           {% if let Some(to) = r.to %}<div><span class="icon is-small has-text-primary"><i class="fas fa-arrow-right"></i></span> {{ to }}</div>{% endif %}
         </td>
         <td class="is-size-7">{% for (k, cur, new) in r.tags %}<div><strong>{{ k }}</strong>: <del class="has-text-grey">{% if cur.is_empty() %}(none){% else %}{{ cur }}{% endif %}</del> {{ new }}</div>{% else %}<span class="has-text-grey">—</span>{% endfor %}</td>
-        <td>{% if r.confidence >= 1.0 %}<span class="tag is-success">MusicBrainz ID</span>{% else %}<span class="tag is-warning">By name</span>{% endif %}</td>
+        <td>{% if r.confidence >= 1.0 %}<span class="tag is-success">Confirmed</span>{% else %}<span class="tag is-info">AcoustID</span>{% endif %}</td>
       </tr>
       {% endfor %}
     </tbody>

@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Review matches · Zuppa{% endblock %}
+{% block content %}
+<nav class="breadcrumb" aria-label="breadcrumbs">
+  <ul><li><a href="/library">Library</a></li><li class="is-active"><a href="#" aria-current="page">Review</a></li></ul>
+</nav>
+<h1 class="title">Review matches</h1>
+<p class="subtitle is-6 has-text-grey">{{ rows.len() }} files matched by name or a weak fingerprint. They stay out of <a href="/library/preview">renaming</a> until you confirm them. Decisions change no files.</p>
+
+{% if rows.is_empty() %}
+<div class="notification is-success"><span class="icon"><i class="fas fa-check"></i></span> Nothing to review.</div>
+{% else %}
+<div class="table-container box p-0">
+  <table class="table is-hoverable is-fullwidth">
+    <thead><tr><th>File</th><th>Tags</th><th>Match</th><th>Album</th></tr></thead>
+    <tbody>
+      {% for r in rows %}
+      <tr>
+        <td class="text-break is-family-monospace is-size-7">{{ r.path }}</td>
+        <td class="is-size-7">
+          <div><strong>Artist</strong>: {% if let Some(v) = r.file_artist %}{{ v }}{% else %}<span class="has-text-grey">(none)</span>{% endif %}</div>
+          <div><strong>Album</strong>: {% if let Some(v) = r.file_album %}{{ v }}{% else %}<span class="has-text-grey">(none)</span>{% endif %}</div>
+          <div><strong>Title</strong>: {% if let Some(v) = r.title %}{{ v }}{% else %}<span class="has-text-grey">(none)</span>{% endif %}</div>
+        </td>
+        <td><span class="tag is-warning">{{ "{:.0}"|format(r.match_confidence * 100.0) }}%</span></td>
+        <td>
+          <form method="post" action="/library/review/{{ r.id }}">
+            <div class="field has-addons">
+              <div class="control"><div class="select is-small">
+                <select name="album" aria-label="Album for {{ r.path }}">
+                  {% for (artist_id, id, name) in albums %}{% if *artist_id == r.artist_id %}
+                  <option value="{{ id }}"{% if *id == r.release_group_id %} selected{% endif %}>{{ r.artist }} – {{ name }}</option>
+                  {% endif %}{% endfor %}
+                </select>
+              </div></div>
+              <div class="control"><button class="button is-small is-primary" name="action" value="accept"><span class="icon"><i class="fas fa-check"></i></span><span>Confirm</span></button></div>
+              <div class="control"><button class="button is-small" name="action" value="skip"><span class="icon"><i class="fas fa-ban"></i></span><span>Skip</span></button></div>
+            </div>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+{% endblock %}

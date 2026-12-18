@@ -32,6 +32,8 @@ pub fn routes() -> Router<AppState> {
         .route("/library/acoustid", post(save_acoustid_key))
         .route("/library/preview", get(preview).post(save_template))
         .route("/library/apply", post(apply))
+        .route("/library/review", get(review))
+        .route("/library/review/{id}", post(decide))
 }
 
 #[derive(sqlx::FromRow)]
@@ -307,10 +309,15 @@ pub async fn ensure_root(db: &PgPool) -> Result<(), sqlx::Error> {
 // against two albums of the same normalized title, gets one of them at random; the review queue will settle those.
 pub async fn match_files(db: &PgPool) -> Result<(), sqlx::Error> {
     let mut tx = db.begin().await?;
-    sqlx::query("UPDATE files SET release_group_id = NULL, match_confidence = NULL").execute(&mut *tx).await?;
+    sqlx::query(
+        "UPDATE files SET release_group_id = manual_release_group_id,
+                match_confidence = CASE WHEN manual_release_group_id IS NULL THEN NULL ELSE 1.0 END",
+    )
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "UPDATE files f SET release_group_id = r.id, match_confidence = 1.0
-         FROM release_groups r WHERE lower(f.mb_release_group_id) = r.mbid::text",
+         FROM release_groups r WHERE f.release_group_id IS NULL AND lower(f.mb_release_group_id) = r.mbid::text",
     )
     .execute(&mut *tx)
     .await?;
@@ -331,6 +338,7 @@ pub async fn match_files(db: &PgPool) -> Result<(), sqlx::Error> {
     )
     .execute(&mut *tx)
     .await?;
+    sqlx::query("UPDATE files SET release_group_id = NULL, match_confidence = NULL WHERE ignored").execute(&mut *tx).await?;
     tx.commit().await
 }
 
@@ -585,8 +593,10 @@ async fn plan(db: &PgPool) -> Result<(String, usize, Vec<PreviewRow>), sqlx::Err
         "SELECT f.path, f.format, f.title, f.track, f.disc, coalesce(f.album_artist, f.artist) AS file_artist,
                 f.album AS file_album, a.name AS artist, r.title AS album, r.first_release_date, f.match_confidence
          FROM files f JOIN release_groups r ON r.id = f.release_group_id JOIN artists a ON a.id = r.artist_id
+         WHERE f.match_confidence >= $1
          ORDER BY a.sort_name, r.first_release_date, f.disc, f.track, f.path",
     )
+    .bind(REVIEW_BELOW)
     .fetch_all(s)
     .await?;
     let matched = files.len();
@@ -619,6 +629,88 @@ async fn plan(db: &PgPool) -> Result<(String, usize, Vec<PreviewRow>), sqlx::Err
         })
         .collect();
     Ok((template, matched, rows))
+}
+
+/// Matches below this confidence (name matches, weak AcoustID hits) wait in the review queue
+/// and are left out of renaming until the user confirms them.
+const REVIEW_BELOW: f32 = 0.9;
+
+#[derive(sqlx::FromRow)]
+struct ReviewRow {
+    id: i64,
+    path: String,
+    file_artist: Option<String>,
+    file_album: Option<String>,
+    title: Option<String>,
+    release_group_id: i64,
+    artist_id: i64,
+    artist: String,
+    match_confidence: f32,
+}
+
+#[derive(Template)]
+#[template(path = "library_review.html")]
+struct ReviewPage {
+    user: Option<User>,
+    rows: Vec<ReviewRow>,
+    /// (artist id, release group id, "title (year)") for the album pickers.
+    albums: Vec<(i64, i64, String)>,
+}
+
+async fn review(user: User, State(s): State<AppState>) -> Result<Response, AppError> {
+    let rows: Vec<ReviewRow> = sqlx::query_as(
+        "SELECT f.id, f.path, coalesce(f.album_artist, f.artist) AS file_artist, f.album AS file_album, f.title,
+                r.id AS release_group_id, a.id AS artist_id, a.name AS artist, f.match_confidence
+         FROM files f JOIN release_groups r ON r.id = f.release_group_id JOIN artists a ON a.id = r.artist_id
+         WHERE f.match_confidence < $1 ORDER BY a.sort_name, r.title, f.path",
+    )
+    .bind(REVIEW_BELOW)
+    .fetch_all(&s.db)
+    .await?;
+    let albums = sqlx::query_as(
+        "SELECT artist_id, id, title || coalesce(' (' || nullif(left(first_release_date, 4), '') || ')', '')
+         FROM release_groups WHERE artist_id IN (SELECT r.artist_id FROM files f JOIN release_groups r ON r.id = f.release_group_id
+                                                 WHERE f.match_confidence < $1)
+         ORDER BY first_release_date, title",
+    )
+    .bind(REVIEW_BELOW)
+    .fetch_all(&s.db)
+    .await?;
+    render(ReviewPage { user: Some(user), rows, albums })
+}
+
+#[derive(Deserialize)]
+struct DecideForm {
+    /// "accept" (with `album`) or "skip".
+    action: String,
+    album: Option<i64>,
+}
+
+/// Records a review decision; it survives rescans (see `match_files`). Touches no files.
+async fn decide(_: User, State(s): State<AppState>, Path(id): Path<i64>, Form(f): Form<DecideForm>) -> Result<Response, AppError> {
+    match (f.action.as_str(), f.album) {
+        ("accept", Some(rg)) => {
+            sqlx::query(
+                "UPDATE files SET manual_release_group_id = $2, release_group_id = $2, match_confidence = 1.0, ignored = false
+                 WHERE id = $1 AND EXISTS (SELECT 1 FROM release_groups WHERE id = $2)",
+            )
+            .bind(id)
+            .bind(rg)
+            .execute(&s.db)
+            .await?;
+        }
+        ("skip", _) => {
+            sqlx::query(
+                "UPDATE files SET ignored = true, manual_release_group_id = NULL, release_group_id = NULL, match_confidence = NULL
+                 WHERE id = $1",
+            )
+            .bind(id)
+            .execute(&s.db)
+            .await?;
+        }
+        _ => return Ok((axum::http::StatusCode::BAD_REQUEST, "unknown action").into_response()),
+    }
+    Ok(Redirect::to("/library/review").into_response())
 }
 
 /// Applies the preview the user just saw, recomputed server-side: writes tags, then moves the file
