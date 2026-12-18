@@ -10,13 +10,14 @@
   <div class="card-body">
     <div class="table-responsive">
       <table class="table table-striped table-hover">
-        <thead><tr><th>Year</th><th>Title</th><th>Type</th><th>Status</th><th class="text-end"></th></tr></thead>
+        <thead><tr><th>Year</th><th>Title</th><th>Type</th><th>Files</th><th>Status</th><th class="text-end"></th></tr></thead>
         <tbody>
           {% for a in albums %}
           <tr>
             <td>{{ a.first_release_date|truncate(4) }}</td>
             <td>{{ a.title }}</td>
             <td>{{ a.primary_type }}</td>
+            <td>{% if a.files > 0 %}<span class="badge theme-success">{{ a.files }}</span>{% else %}<span class="fg-3 fst-italic">None</span>{% endif %}</td>
             <td>{% if a.monitored %}<span class="badge theme-success">Monitored</span>{% else %}<span class="fg-3 fst-italic">Not monitored</span>{% endif %}</td>
             <td class="text-end">
               <form method="post" action="/albums/{{ a.id }}/monitor">
@@ -29,7 +30,7 @@
             </td>
           </tr>
           {% else %}
-          <tr><td colspan="5" class="fg-3">MusicBrainz lists no albums or EPs for this artist.</td></tr>
+          <tr><td colspan="6" class="fg-3">MusicBrainz lists no albums or EPs for this artist.</td></tr>
           {% endfor %}
         </tbody>
       </table>

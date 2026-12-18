@@ -109,6 +109,7 @@ async fn add_artist(_: User, State(s): State<AppState>, Form(f): Form<AddForm>) 
         .await?;
     }
     tx.commit().await?;
+    match_files(&s.db).await?;
     Ok(Redirect::to(&format!("/artists/{id}")).into_response())
 }
 
@@ -119,6 +120,7 @@ struct AlbumRow {
     primary_type: String,
     first_release_date: String,
     monitored: bool,
+    files: i64,
 }
 
 #[derive(Template)]
@@ -140,8 +142,9 @@ async fn artist(user: User, State(s): State<AppState>, Path(id): Path<i64>) -> R
         return Ok(Redirect::to("/artists").into_response());
     };
     let albums = sqlx::query_as(
-        "SELECT id, title, primary_type, first_release_date, monitored FROM release_groups
-         WHERE artist_id = $1 ORDER BY first_release_date, title",
+        "SELECT r.id, r.title, r.primary_type, r.first_release_date, r.monitored, count(f.id) AS files
+         FROM release_groups r LEFT JOIN files f ON f.release_group_id = r.id
+         WHERE r.artist_id = $1 GROUP BY r.id ORDER BY r.first_release_date, r.title",
     )
     .bind(id)
     .fetch_all(&s.db)
@@ -166,8 +169,8 @@ struct LibraryPage {
     last_scan: String,
     scanning: bool,
     formats: Vec<(String, i64)>,
-    /// (total, with artist+album+title, with MusicBrainz recording ID)
-    tagged: (i64, i64, i64),
+    /// (total, with artist+album+title, with MusicBrainz recording ID, matched to an album)
+    tagged: (i64, i64, i64, i64),
 }
 
 async fn setting(db: &PgPool, key: &str) -> Result<Option<String>, sqlx::Error> {
@@ -195,7 +198,7 @@ async fn library(user: User, State(s): State<AppState>) -> Result<Response, AppE
         formats,
         tagged: sqlx::query_as(
             "SELECT count(*), count(*) FILTER (WHERE artist IS NOT NULL AND album IS NOT NULL AND title IS NOT NULL),
-                    count(mb_recording_id) FROM files",
+                    count(mb_recording_id), count(release_group_id) FROM files",
         )
         .fetch_one(&s.db)
         .await?,
@@ -225,6 +228,32 @@ async fn scan_library(_: User, State(s): State<AppState>, Form(f): Form<ScanForm
         });
     }
     Ok(Redirect::to("/library").into_response())
+}
+
+/// Links files to added albums: MusicBrainz release-group ID in the tags (confidence 1.0),
+/// else the same album artist and album title ignoring case, accents and punctuation (0.8).
+/// Recomputed from scratch, so adding an artist or rescanning both pick up new matches.
+// shortcut: an artist with two albums of the same normalized title gets one of them at random; AcoustID matching will settle those.
+pub async fn match_files(db: &PgPool) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
+    sqlx::query("UPDATE files SET release_group_id = NULL, match_confidence = NULL").execute(&mut *tx).await?;
+    sqlx::query(
+        "UPDATE files f SET release_group_id = r.id, match_confidence = 1.0
+         FROM release_groups r WHERE lower(f.mb_release_group_id) = r.mbid::text",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE files f SET release_group_id = r.id, match_confidence = 0.8
+         FROM release_groups r JOIN artists a ON a.id = r.artist_id
+         WHERE f.release_group_id IS NULL
+           AND lower(regexp_replace(unaccent(f.album), '[^[:alnum:]]+', '', 'g')) = lower(regexp_replace(unaccent(r.title), '[^[:alnum:]]+', '', 'g'))
+           AND lower(regexp_replace(unaccent(coalesce(f.album_artist, f.artist)), '[^[:alnum:]]+', '', 'g'))
+             = lower(regexp_replace(unaccent(a.name), '[^[:alnum:]]+', '', 'g'))",
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
 }
 
 /// Tags read from one file; every field is None when missing or unreadable.
@@ -322,6 +351,7 @@ async fn scan(db: &PgPool, root: std::path::PathBuf) -> anyhow::Result<usize> {
     // now() is fixed for the transaction, so every file seen above has seen_at = now().
     sqlx::query("DELETE FROM files WHERE seen_at < now()").execute(&mut *tx).await?;
     tx.commit().await?;
+    match_files(db).await?;
     Ok(n)
 }
 
