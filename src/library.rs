@@ -181,6 +181,8 @@ struct LibraryPage {
     /// (total, with artist+album+title, with MusicBrainz recording ID, matched to an album)
     tagged: (i64, i64, i64, i64),
     acoustid_key: bool,
+    /// (tag name, files) for unmatched files whose artist is not added yet.
+    suggestions: Vec<(String, i64)>,
 }
 
 #[derive(Deserialize)]
@@ -218,6 +220,16 @@ async fn library(user: User, State(s): State<AppState>) -> Result<Response, AppE
         scanning: SCANNING.load(Ordering::SeqCst),
         formats,
         acoustid_key: setting(&s.db, "acoustid.key").await?.is_some_and(|k| !k.is_empty()),
+        suggestions: sqlx::query_as(
+            "SELECT coalesce(f.album_artist, f.artist) AS name, count(*) FROM files f
+             WHERE f.release_group_id IS NULL AND coalesce(f.album_artist, f.artist) <> ''
+               AND NOT EXISTS (SELECT 1 FROM artists a
+                 WHERE lower(regexp_replace(unaccent(a.name), '[^[:alnum:]]+', '', 'g'))
+                     = lower(regexp_replace(unaccent(coalesce(f.album_artist, f.artist)), '[^[:alnum:]]+', '', 'g')))
+             GROUP BY name ORDER BY count(*) DESC, name LIMIT 20",
+        )
+        .fetch_all(&s.db)
+        .await?,
         tagged: sqlx::query_as(
             "SELECT count(*), count(*) FILTER (WHERE artist IS NOT NULL AND album IS NOT NULL AND title IS NOT NULL),
                     count(mb_recording_id), count(release_group_id) FROM files",
