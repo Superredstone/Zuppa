@@ -30,6 +30,7 @@ async fn main() -> anyhow::Result<()> {
 
     let db = PgPool::connect(&std::env::var("DATABASE_URL")?).await?;
     sqlx::migrate!().run(&db).await?;
+    library::ensure_root(&db).await?;
 
     let app = Router::new()
         .route("/", get(dashboard))

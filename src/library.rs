@@ -1,4 +1,5 @@
 //! Artists (MusicBrainz search/add), album monitoring and the library scanner.
+use anyhow::Context;
 use askama::Template;
 use axum::{
     Form, Router,
@@ -192,7 +193,7 @@ async fn library(user: User, State(s): State<AppState>) -> Result<Response, AppE
         .await?;
     render(LibraryPage {
         user: Some(user),
-        path: setting(&s.db, "library.path").await?.unwrap_or_else(|| "/data/music".into()),
+        path: library_path(&s.db).await?,
         last_scan: setting(&s.db, "library.last_scan").await?.unwrap_or_default(),
         scanning: SCANNING.load(Ordering::SeqCst),
         formats,
@@ -234,6 +235,21 @@ async fn scan_library(_: User, State(s): State<AppState>, Form(f): Form<ScanForm
 /// else the same album artist and album title ignoring case, accents and punctuation (0.8).
 /// Recomputed from scratch, so adding an artist or rescanning both pick up new matches.
 // shortcut: an artist with two albums of the same normalized title gets one of them at random; AcoustID matching will settle those.
+const DEFAULT_PATH: &str = "/data/music";
+
+async fn library_path(db: &PgPool) -> Result<String, sqlx::Error> {
+    Ok(setting(db, "library.path").await?.unwrap_or_else(|| DEFAULT_PATH.into()))
+}
+
+/// Creates the library folder at startup so a fresh install can scan right away.
+pub async fn ensure_root(db: &PgPool) -> Result<(), sqlx::Error> {
+    let path = library_path(db).await?;
+    if let Err(e) = std::fs::create_dir_all(&path) {
+        tracing::warn!("creating library folder {path}: {e}");
+    }
+    Ok(())
+}
+
 pub async fn match_files(db: &PgPool) -> Result<(), sqlx::Error> {
     let mut tx = db.begin().await?;
     sqlx::query("UPDATE files SET release_group_id = NULL, match_confidence = NULL").execute(&mut *tx).await?;
@@ -299,7 +315,7 @@ fn read_tags(path: &std::path::Path) -> Tags {
 async fn scan(db: &PgPool, root: std::path::PathBuf) -> anyhow::Result<usize> {
     let found = tokio::task::spawn_blocking(move || {
         let mut out = Vec::new();
-        walk(&root, &mut out)?;
+        walk(&root, &mut out).with_context(|| format!("reading {}", root.display()))?;
         anyhow::Ok(out.into_iter().map(|(p, size, fmt)| {
             let t = read_tags(p.as_ref());
             (p, size, fmt, t)
