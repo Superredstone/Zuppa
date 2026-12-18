@@ -22,7 +22,7 @@
           <td>{% if let Some(i) = r.indexer %}{{ i }}{% endif %}</td>
           <td class="is-size-7">{{ "{:.1}"|format(r.size as f64 / 1048576.0) }} MiB</td>
           <td>{% if let Some(n) = r.seeders %}{{ n }}{% endif %}</td>
-          <td><a class="button is-small" href="{{ r.link }}" title="Download torrent"><span class="icon"><i class="fas fa-download"></i></span></a></td>
+          <td><form hx-post="/albums/grab" hx-swap="outerHTML"><input type="hidden" name="link" value="{{ r.link }}"><button class="button is-small" title="Send to qBittorrent" aria-label="Send to qBittorrent"><span class="icon"><i class="fas fa-download"></i></span></button></form></td>
         </tr>
         {% endfor %}
       </tbody>

@@ -46,4 +46,21 @@ impl Qbit {
             .text()
             .await?)
     }
+
+    /// Adds a torrent by URL or magnet link; qBittorrent fetches the .torrent itself.
+    pub async fn add(&self, link: &str) -> anyhow::Result<()> {
+        let res = self
+            .http
+            .post(format!("{}/api/v2/torrents/add", self.url))
+            .form(&[("urls", link)])
+            .send()
+            .await?;
+        let status = res.status();
+        let body = res.text().await.unwrap_or_default();
+        // Older versions answer 200 "Fails." instead of an error status.
+        if !status.is_success() || body.trim() == "Fails." {
+            bail!("qBittorrent refused the torrent (HTTP {status}): {}", body.trim());
+        }
+        Ok(())
+    }
 }

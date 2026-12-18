@@ -29,6 +29,7 @@ pub fn routes() -> Router<AppState> {
         .route("/albums/{id}", get(album))
         .route("/albums/{id}/monitor", post(toggle_monitor))
         .route("/albums/{id}/search", get(interactive_search))
+        .route("/albums/grab", post(grab))
         .route("/library", get(library).post(scan_library))
         .route("/library/preview", get(preview).post(save_template))
         .route("/library/apply", post(apply))
@@ -356,6 +357,41 @@ async fn interactive_search(_: User, State(s): State<AppState>, Path(id): Path<i
     let mut results: Vec<_> = found.into_iter().map(|r| (torznab::score(&r, &artist, &album), r)).collect();
     results.sort_by_key(|(s, _)| std::cmp::Reverse(*s)); // Some(_) > None, so rejected go last
     render(SearchResults { error: None, results })
+}
+
+#[derive(Deserialize)]
+struct GrabForm {
+    link: String,
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<span class="tag {% if ok %}is-success{% else %}is-danger{% endif %}" title="{{ msg }}">{% if ok %}Sent{% else %}Failed{% endif %}</span>"#,
+    ext = "html"
+)]
+struct GrabStatus {
+    ok: bool,
+    msg: String,
+}
+
+/// htmx fragment: sends an indexer result to qBittorrent and answers with a status tag.
+async fn grab(_: User, State(s): State<AppState>, Form(f): Form<GrabForm>) -> Result<Response, AppError> {
+    let fail = |msg: String| render(GrabStatus { ok: false, msg });
+    if !["http://", "https://", "magnet:"].iter().any(|p| f.link.starts_with(p)) {
+        return fail("Not a torrent URL or magnet link".into());
+    }
+    let (Some(url), Some(user), Some(pass)) = (
+        setting(&s.db, "qbittorrent.url").await?,
+        setting(&s.db, "qbittorrent.username").await?,
+        setting(&s.db, "qbittorrent.password").await?,
+    ) else {
+        return fail("qBittorrent is not configured; set it up in Settings.".into());
+    };
+    let sent = async { crate::sources::qbittorrent::Qbit::login(&url, &user, &pass).await?.add(&f.link).await };
+    match sent.await {
+        Ok(()) => render(GrabStatus { ok: true, msg: "Sent to qBittorrent".into() }),
+        Err(e) => fail(format!("{e:#}")),
+    }
 }
 
 /// Tracklist from `tracks`, fetched from MusicBrainz and stored on first use.
