@@ -4,7 +4,7 @@ COPY . .
 RUN cargo build --release
 
 FROM debian:trixie-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libchromaprint-tools && rm -rf /var/lib/apt/lists/* \
     && useradd --system zuppa
 COPY --from=build /src/target/release/zuppa /usr/local/bin/zuppa
 USER zuppa

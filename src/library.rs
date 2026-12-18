@@ -12,7 +12,12 @@ use sqlx::PgPool;
 use std::sync::atomic::{AtomicBool, Ordering};
 use uuid::Uuid;
 
-use crate::{AppError, AppState, auth::User, metadata::musicbrainz as mb, render};
+use crate::{
+    AppError, AppState,
+    auth::User,
+    metadata::{acoustid, musicbrainz as mb},
+    render,
+};
 
 const AUDIO: &[&str] = &["flac", "mp3", "m4a", "ogg", "opus", "wav", "wv", "ape", "aiff", "aif"];
 static SCANNING: AtomicBool = AtomicBool::new(false);
@@ -23,6 +28,7 @@ pub fn routes() -> Router<AppState> {
         .route("/artists/{id}", get(artist))
         .route("/albums/{id}/monitor", post(toggle_monitor))
         .route("/library", get(library).post(scan_library))
+        .route("/library/acoustid", post(save_acoustid_key))
         .route("/library/preview", get(preview).post(save_template))
         .route("/library/apply", post(apply))
 }
@@ -174,6 +180,18 @@ struct LibraryPage {
     formats: Vec<(String, i64)>,
     /// (total, with artist+album+title, with MusicBrainz recording ID, matched to an album)
     tagged: (i64, i64, i64, i64),
+    acoustid_key: bool,
+}
+
+#[derive(Deserialize)]
+struct KeyForm {
+    key: String,
+}
+
+/// Saved as-is; a wrong key shows up as an error on the next scan.
+async fn save_acoustid_key(_: User, State(s): State<AppState>, Form(f): Form<KeyForm>) -> Result<Response, AppError> {
+    set_setting(&s.db, "acoustid.key", f.key.trim()).await?;
+    Ok(Redirect::to("/library").into_response())
 }
 
 async fn setting(db: &PgPool, key: &str) -> Result<Option<String>, sqlx::Error> {
@@ -199,6 +217,7 @@ async fn library(user: User, State(s): State<AppState>) -> Result<Response, AppE
         last_scan: setting(&s.db, "library.last_scan").await?.unwrap_or_default(),
         scanning: SCANNING.load(Ordering::SeqCst),
         formats,
+        acoustid_key: setting(&s.db, "acoustid.key").await?.is_some_and(|k| !k.is_empty()),
         tagged: sqlx::query_as(
             "SELECT count(*), count(*) FILTER (WHERE artist IS NOT NULL AND album IS NOT NULL AND title IS NOT NULL),
                     count(mb_recording_id), count(release_group_id) FROM files",
@@ -220,7 +239,13 @@ async fn scan_library(_: User, State(s): State<AppState>, Form(f): Form<ScanForm
     if !SCANNING.swap(true, Ordering::SeqCst) {
         tokio::spawn(async move {
             let msg = match scan(&s.db, path.into()).await {
-                Ok(n) => format!("{n} audio files found at {}", chrono::Local::now().format("%Y-%m-%d %H:%M")),
+                Ok(n) => {
+                    let mut msg = format!("{n} audio files found at {}.", chrono::Local::now().format("%Y-%m-%d %H:%M"));
+                    if let Err(e) = identify(&s.db).await {
+                        msg += &format!(" AcoustID matching stopped: {e:#}");
+                    }
+                    msg
+                }
                 Err(e) => format!("Scan failed: {e:#}"),
             };
             tracing::info!("library scan: {msg}");
@@ -233,10 +258,6 @@ async fn scan_library(_: User, State(s): State<AppState>, Form(f): Form<ScanForm
     Ok(Redirect::to("/library").into_response())
 }
 
-/// Links files to added albums: MusicBrainz release-group ID in the tags (confidence 1.0),
-/// else the same album artist and album title ignoring case, accents and punctuation (0.8).
-/// Recomputed from scratch, so adding an artist or rescanning both pick up new matches.
-// shortcut: an artist with two albums of the same normalized title gets one of them at random; AcoustID matching will settle those.
 const DEFAULT_PATH: &str = "/data/music";
 
 async fn library_path(db: &PgPool) -> Result<String, sqlx::Error> {
@@ -252,12 +273,25 @@ pub async fn ensure_root(db: &PgPool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
+/// Links files to added albums: MusicBrainz release-group ID in the tags (confidence 1.0),
+/// else an AcoustID result on that album (confidence = AcoustID score, at least 0.5),
+/// else the same album artist and album title ignoring case, accents and punctuation (0.8).
+/// Recomputed from stored data, so adding an artist or rescanning both pick up new matches.
+// shortcut: a file whose AcoustID recording is on several added albums (album + compilation), or a name match
+// against two albums of the same normalized title, gets one of them at random; the review queue will settle those.
 pub async fn match_files(db: &PgPool) -> Result<(), sqlx::Error> {
     let mut tx = db.begin().await?;
     sqlx::query("UPDATE files SET release_group_id = NULL, match_confidence = NULL").execute(&mut *tx).await?;
     sqlx::query(
         "UPDATE files f SET release_group_id = r.id, match_confidence = 1.0
          FROM release_groups r WHERE lower(f.mb_release_group_id) = r.mbid::text",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE files f SET release_group_id = r.id, match_confidence = f.acoustid_score
+         FROM release_groups r
+         WHERE f.release_group_id IS NULL AND f.acoustid_score >= 0.5 AND r.mbid::text = ANY(f.acoustid_release_groups)",
     )
     .execute(&mut *tx)
     .await?;
@@ -272,6 +306,51 @@ pub async fn match_files(db: &PgPool) -> Result<(), sqlx::Error> {
     .execute(&mut *tx)
     .await?;
     tx.commit().await
+}
+
+/// Fingerprints files that have none, then, if an AcoustID API key is set, looks up every file
+/// not already matched by its tags. Each file is fingerprinted and looked up once.
+// shortcut: fingerprints are kept when a file changes at the same path (retagging must not refingerprint);
+// clear `fingerprint` on size change if replaced audio ever matters. fpcalc runs one file at a time.
+async fn identify(db: &PgPool) -> anyhow::Result<()> {
+    let todo: Vec<(i64, String)> = sqlx::query_as("SELECT id, path FROM files WHERE fingerprint IS NULL ORDER BY path")
+        .fetch_all(db)
+        .await?;
+    for (id, path) in todo {
+        let (duration, fp) = match acoustid::fingerprint(&path).await {
+            Ok(r) => r,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !std::path::Path::new(&path).exists() => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => anyhow::bail!("fpcalc (Chromaprint) is not installed"),
+            Err(e) => {
+                tracing::warn!("fingerprinting {path}: {e}");
+                (0, String::new())
+            }
+        };
+        sqlx::query("UPDATE files SET duration = $2, fingerprint = $3 WHERE id = $1")
+            .bind(id)
+            .bind(duration)
+            .bind(fp)
+            .execute(db)
+            .await?;
+    }
+    let Some(key) = setting(db, "acoustid.key").await?.filter(|k| !k.is_empty()) else { return Ok(()) };
+    let todo: Vec<(i64, i32, String)> = sqlx::query_as(
+        "SELECT id, duration, fingerprint FROM files
+         WHERE fingerprint <> '' AND acoustid_score IS NULL AND match_confidence IS DISTINCT FROM 1.0 ORDER BY path",
+    )
+    .fetch_all(db)
+    .await?;
+    for (id, duration, fp) in todo {
+        let (score, groups) = acoustid::lookup(&key, duration, &fp).await?;
+        sqlx::query("UPDATE files SET acoustid_score = $2, acoustid_release_groups = $3 WHERE id = $1")
+            .bind(id)
+            .bind(score)
+            .bind(groups)
+            .execute(db)
+            .await?;
+    }
+    match_files(db).await?;
+    Ok(())
 }
 
 /// Tags read from one file; every field is None when missing or unreadable.

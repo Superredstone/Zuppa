@@ -11,6 +11,11 @@
       <input class="form-control" name="path" value="{{ path }}" aria-label="Library folder" required>
       <button class="btn-outline theme-primary"{% if scanning %} disabled{% endif %}><i class="fas fa-rotate"></i> Save and scan</button>
     </form>
+    <form method="post" action="/library/acoustid" class="d-flex gap-2 mb-3">
+      <input class="form-control" name="key" type="password" autocomplete="off" aria-label="AcoustID API key"
+             placeholder="{% if acoustid_key %}AcoustID key saved; enter a new one to replace it{% else %}AcoustID API key (optional, from acoustid.org/new-application){% endif %}">
+      <button class="btn-outline theme-primary"><i class="fas fa-fingerprint"></i> Save key</button>
+    </form>
     {% if scanning %}
     <div hx-get="/library" hx-trigger="every 3s" hx-select="main" hx-target="main" hx-swap="outerHTML">
       <span class="badge theme-info">Scanning…</span>
