@@ -1,27 +1,27 @@
 {% extends "base.html" %}
 {% block title %}{% if setup %}Create admin{% else %}Log in{% endif %} · Zuppa{% endblock %}
 {% block content %}
-<div class="row justify-content-center">
-  <div class="col-12 md:col-6 lg:col-4">
-    <div class="card shadow-sm">
-      <div class="card-header bg-2 flex-row align-items-center">
-        <i class="fas {% if setup %}fa-user-plus{% else %}fa-right-to-bracket{% endif %} me-2"></i>
-        <h5 class="mb-0">{% if setup %}Create the admin account{% else %}Log in{% endif %}</h5>
-        {% if setup %}<span class="ms-auto fg-3 small">Step 1 of 2</span>{% endif %}
-      </div>
-      <div class="card-body">
-        {% if let Some(e) = error %}<div class="alert theme-danger" role="alert">{{ e }}</div>{% endif %}
+<div class="columns is-centered">
+  <div class="column is-half-tablet is-one-third-desktop">
+    <div class="card">
+      <header class="card-header is-align-items-center">
+        <p class="card-header-title"><span class="icon mr-2"><i class="fas {% if setup %}fa-user-plus{% else %}fa-right-to-bracket{% endif %}"></i></span>
+          {% if setup %}Create the admin account{% else %}Log in{% endif %}</p>
+        {% if setup %}<span class="has-text-grey is-size-7 mr-3">Step 1 of 2</span>{% endif %}
+      </header>
+      <div class="card-content">
+        {% if let Some(e) = error %}<div class="notification is-danger" role="alert">{{ e }}</div>{% endif %}
         <form method="post" action="{% if setup %}/setup{% else %}/login{% endif %}">
-          <div class="mb-3">
-            <label class="form-label" for="username">Username</label>
-            <input class="form-control" id="username" name="username" autocomplete="username" required autofocus>
+          <div class="field">
+            <label class="label" for="username">Username</label>
+            <div class="control"><input class="input" id="username" name="username" autocomplete="username" required autofocus></div>
           </div>
-          <div class="mb-3">
-            <label class="form-label" for="password">Password</label>
-            <input class="form-control" id="password" name="password" type="password" required
-                   {% if setup %}minlength="8" autocomplete="new-password"{% else %}autocomplete="current-password"{% endif %}>
+          <div class="field">
+            <label class="label" for="password">Password</label>
+            <div class="control"><input class="input" id="password" name="password" type="password" required
+                   {% if setup %}minlength="8" autocomplete="new-password"{% else %}autocomplete="current-password"{% endif %}></div>
           </div>
-          <button class="btn-outline theme-primary w-100"><i class="fas fa-check"></i> {% if setup %}Create{% else %}Log in{% endif %}</button>
+          <button class="button is-primary is-fullwidth"><span class="icon"><i class="fas fa-check"></i></span><span>{% if setup %}Create{% else %}Log in{% endif %}</span></button>
         </form>
       </div>
     </div>

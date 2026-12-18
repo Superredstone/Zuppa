@@ -1,33 +1,32 @@
 {% extends "base.html" %}
 {% block title %}Connect qBittorrent · Zuppa{% endblock %}
 {% block content %}
-<div class="row justify-content-center">
-  <div class="col-12 md:col-8 lg:col-6">
-    <div class="card shadow-sm">
-      <div class="card-header bg-2 flex-row align-items-center">
-        <i class="fas fa-download me-2"></i>
-        <h5 class="mb-0">Connect qBittorrent</h5>
-        <span class="ms-auto fg-3 small">Step 2 of 2</span>
-      </div>
-      <div class="card-body">
-        <p class="fg-3">Zuppa sends torrents to qBittorrent and imports them when they finish. Enable the Web UI in qBittorrent first.</p>
-        {% if let Some(e) = error %}<div class="alert theme-danger" role="alert">{{ e }}</div>{% endif %}
+<div class="columns is-centered">
+  <div class="column is-two-thirds-tablet is-half-desktop">
+    <div class="card">
+      <header class="card-header is-align-items-center">
+        <p class="card-header-title"><span class="icon mr-2"><i class="fas fa-download"></i></span> Connect qBittorrent</p>
+        <span class="has-text-grey is-size-7 mr-3">Step 2 of 2</span>
+      </header>
+      <div class="card-content">
+        <p class="has-text-grey mb-4">Zuppa sends torrents to qBittorrent and imports them when they finish. Enable the Web UI in qBittorrent first.</p>
+        {% if let Some(e) = error %}<div class="notification is-danger" role="alert">{{ e }}</div>{% endif %}
         <form method="post" action="/setup/qbittorrent">
-          <div class="mb-3">
-            <label class="form-label" for="url">Web UI address</label>
-            <input class="form-control" id="url" name="url" type="url" value="{{ url }}" required>
+          <div class="field">
+            <label class="label" for="url">Web UI address</label>
+            <div class="control"><input class="input" id="url" name="url" type="url" value="{{ url }}" required></div>
           </div>
-          <div class="mb-3">
-            <label class="form-label" for="username">Username</label>
-            <input class="form-control" id="username" name="username" value="{{ username }}" autocomplete="off">
+          <div class="field">
+            <label class="label" for="username">Username</label>
+            <div class="control"><input class="input" id="username" name="username" value="{{ username }}" autocomplete="off"></div>
           </div>
-          <div class="mb-3">
-            <label class="form-label" for="password">Password</label>
-            <input class="form-control" id="password" name="password" type="password" autocomplete="off">
+          <div class="field">
+            <label class="label" for="password">Password</label>
+            <div class="control"><input class="input" id="password" name="password" type="password" autocomplete="off"></div>
           </div>
-          <div class="d-flex gap-2">
-            <button class="btn-outline theme-primary"><i class="fas fa-plug"></i> Test and save</button>
-            <a class="btn-outline theme-secondary ms-auto" href="/"><i class="fas fa-forward"></i> Skip for now</a>
+          <div class="level is-mobile">
+            <div class="level-left"><button class="button is-primary level-item"><span class="icon"><i class="fas fa-plug"></i></span><span>Test and save</span></button></div>
+            <div class="level-right"><a class="button level-item" href="/"><span class="icon"><i class="fas fa-forward"></i></span><span>Skip for now</span></a></div>
           </div>
         </form>
       </div>

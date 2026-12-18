@@ -38,6 +38,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(auth::routes())
         .merge(setup::routes())
         .merge(library::routes())
+        .nest_service("/static", tower_http::services::ServeDir::new("static"))
         .layer(tower_http::trace::TraceLayer::new_for_http())
         .with_state(AppState { db });
 

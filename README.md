@@ -52,7 +52,7 @@ Milestone 1 is in place: run `docker compose up -d --build`, open http://localho
 | Indexers | **Torznab** via Prowlarr/Jackett | One protocol, many trackers |
 | File watching | `notify` | Finished downloads and manual drops |
 | Auth | `argon2` + `tower-sessions` (Postgres store) | Login even when self-hosted |
-| Frontend | htmx + Bootstrap 6, no build step | Static files served by Axum |
+| Frontend | htmx + Bulma, no build step | Static files served by Axum |
 | Database | PostgreSQL | |
 | Deployment | Docker / Docker Compose | |
 
@@ -122,7 +122,7 @@ zuppa/
     metadata/      # musicbrainz, acoustid
     library/       # tagging, renaming, scanning
   templates/       # askama, partials/
-  static/          # htmx.min.js, bootstrap
+  static/          # vendored htmx, Bulma, Font Awesome (no CDNs)
   Dockerfile       # multi-stage: rust:slim build → debian:slim + chromaprint-tools
   docker-compose.yml  # zuppa, postgres, (qbittorrent, prowlarr for dev)
 ```
@@ -131,7 +131,7 @@ Config from env vars (`DATABASE_URL`, `DATA_DIR`, ...); everything else in the D
 
 ## Milestones
 
-1. **Skeleton:** Axum, Askama, SQLx migrations, auth, Docker Compose with Postgres, Bootstrap 6 base layout.
+1. **Skeleton:** Axum, Askama, SQLx migrations, auth, Docker Compose with Postgres, Bulma base layout.
 2. **Library:** MusicBrainz artist search/add, album monitoring, scanner for existing files.
 3. **Tagging engine:** lofty read/write, AcoustID matching, rename templates with preview. Tests with fixture audio files.
 4. **Review queue UI** for low-confidence matches.
@@ -143,7 +143,7 @@ Milestones 2–4 already make Zuppa useful as a tagger/organizer without downloa
 
 ## Notes
 
-- Verify current crate versions and Bootstrap 6 release state when scaffolding.
+- Verify current crate versions when scaffolding.
 - Torrent fetching legal risk is the user's responsibility.
 
 ## Contributing

@@ -1,50 +1,48 @@
 {% extends "base.html" %}
 {% block title %}Library · Zuppa{% endblock %}
 {% block content %}
-<div class="card shadow-sm">
-  <div class="card-header bg-2 flex-row align-items-center">
-    <i class="fas fa-folder-open me-2"></i><h5 class="mb-0">Library</h5>
-  </div>
-  <div class="card-body">
-    <p class="fg-3">Scanning only reads the folder; Zuppa does not change your files.</p>
-    <form method="post" action="/library" class="d-flex gap-2 mb-3">
-      <input class="form-control" name="path" value="{{ path }}" aria-label="Library folder" required>
-      <button class="btn-outline theme-primary"{% if scanning %} disabled{% endif %}><i class="fas fa-rotate"></i> Save and scan</button>
+<div class="card">
+  <header class="card-header"><p class="card-header-title"><span class="icon mr-2"><i class="fas fa-folder-open"></i></span> Library</p></header>
+  <div class="card-content">
+    <p class="has-text-grey mb-4">Scanning only reads the folder; Zuppa does not change your files.</p>
+    <form method="post" action="/library" class="field has-addons">
+      <div class="control is-expanded"><input class="input" name="path" value="{{ path }}" aria-label="Library folder" required></div>
+      <div class="control"><button class="button is-primary"{% if scanning %} disabled{% endif %}><span class="icon"><i class="fas fa-rotate"></i></span><span>Save and scan</span></button></div>
     </form>
-    <form method="post" action="/library/acoustid" class="d-flex gap-2 mb-3">
-      <input class="form-control" name="key" type="password" autocomplete="off" aria-label="AcoustID API key"
-             placeholder="{% if acoustid_key %}AcoustID key saved; enter a new one to replace it{% else %}AcoustID API key (optional, from acoustid.org/new-application){% endif %}">
-      <button class="btn-outline theme-primary"><i class="fas fa-fingerprint"></i> Save key</button>
+    <form method="post" action="/library/acoustid" class="field has-addons mb-4">
+      <div class="control is-expanded"><input class="input" name="key" type="password" autocomplete="off" aria-label="AcoustID API key"
+             placeholder="{% if acoustid_key %}AcoustID key saved; enter a new one to replace it{% else %}AcoustID API key (optional, from acoustid.org/new-application){% endif %}"></div>
+      <div class="control"><button class="button is-primary is-outlined"><span class="icon"><i class="fas fa-fingerprint"></i></span><span>Save key</span></button></div>
     </form>
     {% if scanning %}
     <div hx-get="/library" hx-trigger="every 3s" hx-select="main" hx-target="main" hx-swap="outerHTML">
-      <span class="badge theme-info">Scanning…</span>
+      <span class="tag is-info">Scanning…</span>
     </div>
     {% else if !last_scan.is_empty() %}
-    <p>{{ last_scan }}</p>
+    <p class="mb-4">{{ last_scan }}</p>
     {% endif %}
     {% if tagged.0 > 0 %}
-    <p>
+    <p class="mb-4">
       {{ tagged.0 }} files · {{ tagged.1 }} with artist, album and title
-      {% if tagged.1 < tagged.0 %}<span class="badge theme-warning">{{ tagged.0 - tagged.1 }} need tags</span>{% endif %}
+      {% if tagged.1 < tagged.0 %}<span class="tag is-warning">{{ tagged.0 - tagged.1 }} need tags</span>{% endif %}
       · {{ tagged.2 }} with MusicBrainz IDs
       · {{ tagged.3 }} matched to an <a href="/artists">added artist's</a> album
       {% if tagged.3 > 0 %}· <a href="/library/preview">Preview rename</a>{% endif %}
     </p>
     {% endif %}
     {% if !suggestions.is_empty() %}
-    <div class="alert theme-info">
-      <p class="mb-2"><i class="fas fa-user-plus me-2"></i>These artists are in your library but not added. Add them to match and monitor their albums:</p>
-      <div class="d-flex flex-wrap gap-2">
+    <div class="notification is-info is-light">
+      <p class="mb-2"><span class="icon mr-1"><i class="fas fa-user-plus"></i></span>These artists are in your library but not added. Add them to match and monitor their albums:</p>
+      <div class="buttons">
         {% for (name, n) in suggestions %}
-        <a class="btn-outline theme-primary btn-sm" href="/artists?q={{ name|urlencode }}">{{ name }} <span class="badge theme-secondary">{{ n }}</span></a>
+        <a class="button is-small is-primary is-outlined" href="/artists?q={{ name|urlencode }}">{{ name }} <span class="tag is-rounded ml-2">{{ n }}</span></a>
         {% endfor %}
       </div>
     </div>
     {% endif %}
     {% if !formats.is_empty() %}
-    <div class="table-responsive">
-      <table class="table table-striped table-hover">
+    <div class="table-container">
+      <table class="table is-striped is-hoverable is-fullwidth">
         <thead><tr><th>Format</th><th>Files</th></tr></thead>
         <tbody>
           {% for (f, n) in formats %}<tr><td>{{ f }}</td><td>{{ n }}</td></tr>{% endfor %}

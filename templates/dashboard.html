@@ -1,9 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
-<div class="card shadow-sm">
-  <div class="card-header bg-2 flex-row align-items-center">
-    <i class="fas fa-gauge me-2"></i><h5 class="mb-0">Dashboard</h5>
-  </div>
-  <div class="card-body fg-3">Add <a href="/artists">artists</a> to monitor their albums, or <a href="/library">scan</a> your existing library.</div>
+<div class="card">
+  <header class="card-header"><p class="card-header-title"><span class="icon mr-2"><i class="fas fa-gauge"></i></span> Dashboard</p></header>
+  <div class="card-content has-text-grey">Add <a href="/artists">artists</a> to monitor their albums, or <a href="/library">scan</a> your existing library.</div>
 </div>
 {% endblock %}

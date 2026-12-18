@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Zuppa: self-hosted music organizer (Lidarr-like). One Rust binary (Axum + Askama + SQLx/Postgres), server-rendered HTML with htmx + Bootstrap 6, no frontend build step. README.md holds the full plan: stack, data model, core flows, target repo layout and milestones. Milestones 1 (skeleton, auth, setup wizard) and 2 (artists, monitoring, scanner in `src/library.rs`, MusicBrainz client in `src/metadata/`) are done; later milestones follow the README.
+Zuppa: self-hosted music organizer (Lidarr-like). One Rust binary (Axum + Askama + SQLx/Postgres), server-rendered HTML with htmx + Bulma, no frontend build step and no CDNs. README.md holds the full plan: stack, data model, core flows, target repo layout and milestones. Milestones 1 (skeleton, auth, setup wizard) and 2 (artists, monitoring, scanner in `src/library.rs`, MusicBrainz client in `src/metadata/`) are done; later milestones follow the README.
 
 ## Commands
 
@@ -31,4 +31,6 @@ Compose does not publish the Postgres port; for `cargo run` against it, expose `
 ## Conventions
 
 - Conventional Commits: `type(scope): summary`; types `feat`, `fix`, `docs`, `refactor`, `test`, `chore`, `build`, `ci`.
+- Frontend assets are vendored in `static/` (Bulma, Font Awesome solid, htmx), served at `/static` from the working directory; never link a CDN.
+- Frontend/template work: Bulma 1.x classes only (no custom CSS beyond the small `<style>` in `templates/base.html`), Font Awesome icons in `<span class="icon">`. Dark mode is `data-theme` on `<html>`.
 - Never touch user library files without a preview/confirmation step (README rule); prefer hardlinks over moves so torrents keep seeding.
