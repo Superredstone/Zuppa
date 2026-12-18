@@ -11,7 +11,8 @@
 <div class="notification is-success"><span class="icon"><i class="fas fa-check"></i></span> Nothing to review.</div>
 {% else %}
 <div class="table-container box p-0">
-  <table class="table is-hoverable is-fullwidth">
+  <table class="table is-hoverable is-fullwidth table-fixed">
+    <colgroup><col style="width: 22%"><col style="width: 22%"><col style="width: 5rem"><col></colgroup>
     <thead><tr><th>File</th><th>Tags</th><th>Match</th><th>Album</th></tr></thead>
     <tbody>
       {% for r in rows %}
@@ -26,7 +27,7 @@
         <td>
           <form method="post" action="/library/review/{{ r.id }}">
             <div class="field has-addons">
-              <div class="control"><div class="select is-small">
+              <div class="control is-expanded"><div class="select is-small is-fullwidth">
                 <select name="album" aria-label="Album for {{ r.path }}">
                   {% for (artist_id, id, name) in albums %}{% if *artist_id == r.artist_id %}
                   <option value="{{ id }}"{% if *id == r.release_group_id %} selected{% endif %}>{{ r.artist }} – {{ name }}</option>
