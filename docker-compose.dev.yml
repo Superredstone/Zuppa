@@ -1,0 +1,14 @@
+# Dev overrides: docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
+services:
+  zuppa:
+    build: { context: ., dockerfile: Dockerfile.dev }
+    volumes:
+      - .:/src
+      - target:/src/target          # incremental build cache, kept across restarts
+      - cargo:/usr/local/cargo/registry
+      - ./data:/data
+    restart: "no"
+
+volumes:
+  target:
+  cargo:

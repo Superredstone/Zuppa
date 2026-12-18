@@ -1,0 +1,6 @@
+# Dev image: source is bind-mounted, cargo-watch rebuilds incrementally on change.
+FROM rust:1-slim
+RUN apt-get update && apt-get install -y --no-install-recommends libchromaprint-tools && rm -rf /var/lib/apt/lists/* \
+    && cargo install --locked cargo-watch
+WORKDIR /src
+CMD ["cargo", "watch", "-w", "src", "-w", "templates", "-w", "migrations", "-w", "Cargo.toml", "-x", "run"]
