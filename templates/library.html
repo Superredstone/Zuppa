@@ -24,6 +24,7 @@
       {% if tagged.1 < tagged.0 %}<span class="badge theme-warning">{{ tagged.0 - tagged.1 }} need tags</span>{% endif %}
       · {{ tagged.2 }} with MusicBrainz IDs
       · {{ tagged.3 }} matched to an <a href="/artists">added artist's</a> album
+      {% if tagged.3 > 0 %}· <a href="/library/preview">Preview rename</a>{% endif %}
     </p>
     {% endif %}
     {% if !formats.is_empty() %}

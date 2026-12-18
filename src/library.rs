@@ -23,6 +23,7 @@ pub fn routes() -> Router<AppState> {
         .route("/artists/{id}", get(artist))
         .route("/albums/{id}/monitor", post(toggle_monitor))
         .route("/library", get(library).post(scan_library))
+        .route("/library/preview", get(preview).post(save_template))
 }
 
 #[derive(sqlx::FromRow)]
@@ -394,8 +395,137 @@ fn walk(dir: &std::path::Path, out: &mut Vec<(String, i64, String)>) -> std::io:
     Ok(())
 }
 
+const DEFAULT_TEMPLATE: &str = "{artist}/{album} ({year})/{disc}-{track} {title}";
+
+/// Values a rename template can use; `{disc}` and `{track}` are zero-padded to two digits.
+struct PathFields<'a> {
+    artist: &'a str,
+    album: &'a str,
+    year: &'a str,
+    disc: i32,
+    track: i32,
+    title: &'a str,
+}
+
+/// Fills `template` and makes each path component safe: no path separators or reserved characters,
+/// no leading/trailing dots or spaces, never empty. Unknown `{placeholders}` are kept as written.
+fn render_path(template: &str, f: &PathFields, ext: &str) -> String {
+    let parts: Vec<String> = template
+        .split('/')
+        .map(|part| {
+            let filled = part
+                .replace("{artist}", &f.artist.replace('/', "_"))
+                .replace("{album}", &f.album.replace('/', "_"))
+                .replace("{year}", f.year)
+                .replace("{disc}", &format!("{:02}", f.disc))
+                .replace("{track}", &format!("{:02}", f.track))
+                .replace("{title}", &f.title.replace('/', "_"));
+            let clean: String =
+                filled.chars().map(|c| if r#"\:*?"<>|"#.contains(c) || c.is_control() { '_' } else { c }).collect();
+            let clean = clean.trim_matches(|c: char| c == '.' || c.is_whitespace());
+            if clean.is_empty() { "_".to_owned() } else { clean.to_owned() }
+        })
+        .collect();
+    format!("{}.{ext}", parts.join("/"))
+}
+
+#[derive(sqlx::FromRow)]
+struct PreviewFile {
+    path: String,
+    format: String,
+    title: Option<String>,
+    track: Option<i32>,
+    disc: Option<i32>,
+    file_artist: Option<String>,
+    file_album: Option<String>,
+    artist: String,
+    album: String,
+    first_release_date: String,
+    match_confidence: f32,
+}
+
+/// One file whose path or tags would change.
+struct PreviewRow {
+    from: String,
+    to: Option<String>,
+    /// (tag, current, new)
+    tags: Vec<(&'static str, String, String)>,
+    confidence: f32,
+}
+
+#[derive(Template)]
+#[template(path = "library_preview.html")]
+struct PreviewPage {
+    user: Option<User>,
+    template: String,
+    matched: usize,
+    rows: Vec<PreviewRow>,
+}
+
+/// Read-only: shows what renaming and retagging matched files would do; nothing is written.
+async fn preview(user: User, State(s): State<AppState>) -> Result<Response, AppError> {
+    let root = library_path(&s.db).await?;
+    let template = setting(&s.db, "library.rename_template").await?.unwrap_or_else(|| DEFAULT_TEMPLATE.into());
+    let files: Vec<PreviewFile> = sqlx::query_as(
+        "SELECT f.path, f.format, f.title, f.track, f.disc, coalesce(f.album_artist, f.artist) AS file_artist,
+                f.album AS file_album, a.name AS artist, r.title AS album, r.first_release_date, f.match_confidence
+         FROM files f JOIN release_groups r ON r.id = f.release_group_id JOIN artists a ON a.id = r.artist_id
+         ORDER BY a.sort_name, r.first_release_date, f.disc, f.track, f.path",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    let matched = files.len();
+    let rows = files
+        .into_iter()
+        .filter_map(|f| {
+            let stem = std::path::Path::new(&f.path).file_stem().and_then(|s| s.to_str()).unwrap_or("").to_owned();
+            let title = f.title.clone().unwrap_or(stem);
+            let rel = render_path(
+                &template,
+                &PathFields {
+                    artist: &f.artist,
+                    album: &f.album,
+                    year: f.first_release_date.get(..4).unwrap_or(""),
+                    disc: f.disc.unwrap_or(1),
+                    track: f.track.unwrap_or(0),
+                    title: &title,
+                },
+                &f.format,
+            );
+            let to = std::path::Path::new(&root).join(rel).to_string_lossy().into_owned();
+            let mut tags = Vec::new();
+            for (name, cur, new) in [("Album artist", &f.file_artist, &f.artist), ("Album", &f.file_album, &f.album)] {
+                if cur.as_deref() != Some(new.as_str()) {
+                    tags.push((name, cur.clone().unwrap_or_default(), new.clone()));
+                }
+            }
+            let to = (to != f.path).then_some(to);
+            (to.is_some() || !tags.is_empty()).then_some(PreviewRow { from: f.path, to, tags, confidence: f.match_confidence })
+        })
+        .collect();
+    render(PreviewPage { user: Some(user), template, matched, rows })
+}
+
+#[derive(Deserialize)]
+struct TemplateForm {
+    template: String,
+}
+
+async fn save_template(_: User, State(s): State<AppState>, Form(f): Form<TemplateForm>) -> Result<Response, AppError> {
+    let t = f.template.trim().trim_matches('/');
+    set_setting(&s.db, "library.rename_template", if t.is_empty() { DEFAULT_TEMPLATE } else { t }).await?;
+    Ok(Redirect::to("/library/preview").into_response())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn render_path_fills_and_sanitizes() {
+        let f = super::PathFields { artist: "AC/DC", album: "...Baby?", year: "1999", disc: 1, track: 3, title: "A: B " };
+        assert_eq!(super::render_path(super::DEFAULT_TEMPLATE, &f, "flac"), "AC_DC/Baby_ (1999)/01-03 A_ B.flac");
+        assert_eq!(super::render_path("{album}/../{title}", &f, "mp3"), "Baby_/_/A_ B.mp3");
+    }
+
     #[test]
     fn walk_finds_audio_only() {
         let root = std::env::temp_dir().join(format!("zuppa-walk-{}", std::process::id()));
