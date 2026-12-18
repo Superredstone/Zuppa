@@ -1,6 +1,7 @@
 mod auth;
 mod library;
 mod metadata;
+mod settings;
 mod setup;
 mod sources;
 
@@ -37,6 +38,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/health", get(health))
         .merge(auth::routes())
         .merge(setup::routes())
+        .merge(settings::routes())
         .merge(library::routes())
         .nest_service("/static", tower_http::services::ServeDir::new("static"))
         .layer(tower_http::trace::TraceLayer::new_for_http())

@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::{
     AppError, AppState,
     auth::User,
-    metadata::{acoustid, musicbrainz as mb},
+    metadata::{self, acoustid, lidarr, musicbrainz as mb},
     render,
 };
 
@@ -26,6 +26,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/artists", get(artists).post(add_artist))
         .route("/artists/{id}", get(artist))
+        .route("/artists/image/{mbid}", get(artist_image))
         .route("/albums/{id}/monitor", post(toggle_monitor))
         .route("/library", get(library).post(scan_library))
         .route("/library/acoustid", post(save_acoustid_key))
@@ -69,7 +70,8 @@ async fn artists(user: User, State(s): State<AppState>, Query(sq): Query<SearchQ
     let q = sq.q.trim().to_owned();
     let (mut results, mut error) = (Vec::new(), None);
     if !q.is_empty() {
-        match mb::search_artists(&q).await {
+        let found = if metadata::use_lidarr(&s.db).await? { lidarr::search_artists(&q).await } else { mb::search_artists(&q).await };
+        match found {
             Ok(r) => results = r,
             Err(e) => error = Some(format!("{e:#}")),
         }
@@ -83,6 +85,14 @@ struct AddForm {
 }
 
 /// Name and albums come from MusicBrainz, not the form.
+/// Redirects to the artist's photo, or 404 so the `<img>` hides itself.
+async fn artist_image(_: User, Path(mbid): Path<Uuid>) -> Result<Response, AppError> {
+    Ok(match mb::artist_image(&mbid).await? {
+        Some(url) => ([(axum::http::header::CACHE_CONTROL, "max-age=604800")], Redirect::temporary(&url)).into_response(),
+        None => axum::http::StatusCode::NOT_FOUND.into_response(),
+    })
+}
+
 async fn add_artist(_: User, State(s): State<AppState>, Form(f): Form<AddForm>) -> Result<Response, AppError> {
     if let Some(id) = sqlx::query_scalar::<_, i64>("SELECT id FROM artists WHERE mbid = $1")
         .bind(f.mbid)
@@ -91,8 +101,11 @@ async fn add_artist(_: User, State(s): State<AppState>, Form(f): Form<AddForm>) 
     {
         return Ok(Redirect::to(&format!("/artists/{id}")).into_response());
     }
-    let a = mb::artist(&f.mbid).await?;
-    let groups = mb::release_groups(&f.mbid).await?;
+    let (a, groups) = if metadata::use_lidarr(&s.db).await? {
+        lidarr::artist(&f.mbid).await?
+    } else {
+        (mb::artist(&f.mbid).await?, mb::release_groups(&f.mbid).await?)
+    };
 
     let mut tx = s.db.begin().await?;
     let id: i64 = sqlx::query_scalar(
@@ -197,11 +210,11 @@ async fn save_acoustid_key(_: User, State(s): State<AppState>, Form(f): Form<Key
     Ok(Redirect::to("/library").into_response())
 }
 
-async fn setting(db: &PgPool, key: &str) -> Result<Option<String>, sqlx::Error> {
+pub(crate) async fn setting(db: &PgPool, key: &str) -> Result<Option<String>, sqlx::Error> {
     sqlx::query_scalar("SELECT value FROM settings WHERE key = $1").bind(key).fetch_optional(db).await
 }
 
-async fn set_setting(db: &PgPool, key: &str, value: &str) -> Result<(), sqlx::Error> {
+pub(crate) async fn set_setting(db: &PgPool, key: &str, value: &str) -> Result<(), sqlx::Error> {
     sqlx::query("INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = $2")
         .bind(key)
         .bind(value)
