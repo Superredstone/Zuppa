@@ -94,6 +94,11 @@ async fn login(
         return render(LoginPage { user: None, setup: false, error: Some("Wrong username or password.") });
     }
 
+    start_session(&s, jar, user_id, "/").await
+}
+
+/// Creates a session for `user_id`, sets the cookie and redirects to `to`.
+async fn start_session(s: &AppState, jar: CookieJar, user_id: i64, to: &str) -> Result<Response, AppError> {
     sqlx::query("DELETE FROM sessions WHERE expires_at < now()").execute(&s.db).await?;
     let token = Uuid::new_v4();
     sqlx::query("INSERT INTO sessions (token, user_id, expires_at) VALUES ($1, $2, now() + interval '30 days')")
@@ -106,7 +111,7 @@ async fn login(
         .http_only(true)
         .same_site(SameSite::Lax)
         .path("/");
-    Ok((jar.add(cookie), Redirect::to("/")).into_response())
+    Ok((jar.add(cookie), Redirect::to(to)).into_response())
 }
 
 async fn logout(State(s): State<AppState>, jar: CookieJar) -> Result<Response, AppError> {
@@ -123,7 +128,11 @@ async fn setup_page(State(s): State<AppState>) -> Result<Response, AppError> {
     render(LoginPage { user: None, setup: true, error: None })
 }
 
-async fn setup(State(s): State<AppState>, Form(c): Form<Credentials>) -> Result<Response, AppError> {
+async fn setup(
+    State(s): State<AppState>,
+    jar: CookieJar,
+    Form(c): Form<Credentials>,
+) -> Result<Response, AppError> {
     let username = c.username.trim().to_owned();
     if username.is_empty() || c.password.len() < 8 {
         return render(LoginPage {
@@ -134,15 +143,18 @@ async fn setup(State(s): State<AppState>, Form(c): Form<Credentials>) -> Result<
     }
     let hash = tokio::task::spawn_blocking(move || hash(&c.password)).await??;
     // Only creates the first user: once anyone exists this inserts nothing, even under a race.
-    sqlx::query(
+    let id: Option<i64> = sqlx::query_scalar(
         "INSERT INTO users (username, password_hash)
-         SELECT $1, $2 WHERE NOT EXISTS (SELECT 1 FROM users)",
+         SELECT $1, $2 WHERE NOT EXISTS (SELECT 1 FROM users) RETURNING id",
     )
     .bind(username)
     .bind(hash)
-    .execute(&s.db)
+    .fetch_optional(&s.db)
     .await?;
-    Ok(Redirect::to("/login").into_response())
+    match id {
+        Some(id) => start_session(&s, jar, id, "/setup/qbittorrent").await,
+        None => Ok(Redirect::to("/login").into_response()),
+    }
 }
 
 fn hash(password: &str) -> Result<String, argon2::password_hash::Error> {

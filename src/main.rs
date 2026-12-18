@@ -1,4 +1,6 @@
 mod auth;
+mod setup;
+mod sources;
 
 use askama::Template;
 use axum::{
@@ -31,6 +33,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/", get(dashboard))
         .route("/health", get(health))
         .merge(auth::routes())
+        .merge(setup::routes())
         .layer(tower_http::trace::TraceLayer::new_for_http())
         .with_state(AppState { db });
 

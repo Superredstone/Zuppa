@@ -4,7 +4,8 @@ COPY . .
 RUN cargo build --release
 
 FROM debian:trixie-slim
-RUN useradd --system zuppa
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
+    && useradd --system zuppa
 COPY --from=build /src/target/release/zuppa /usr/local/bin/zuppa
 USER zuppa
 EXPOSE 8080

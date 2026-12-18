@@ -7,6 +7,7 @@
       <div class="card-header bg-2 flex-row align-items-center">
         <i class="fas {% if setup %}fa-user-plus{% else %}fa-right-to-bracket{% endif %} me-2"></i>
         <h5 class="mb-0">{% if setup %}Create the admin account{% else %}Log in{% endif %}</h5>
+        {% if setup %}<span class="ms-auto fg-3 small">Step 1 of 2</span>{% endif %}
       </div>
       <div class="card-body">
         {% if let Some(e) = error %}<div class="alert theme-danger" role="alert">{{ e }}</div>{% endif %}
