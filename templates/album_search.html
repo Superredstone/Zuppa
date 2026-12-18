@@ -1,0 +1,34 @@
+<div class="modal is-active" id="search-modal">
+  <div class="modal-background" onclick="this.parentNode.remove()"></div>
+  <div class="modal-card is-wide">
+    <header class="modal-card-head">
+      <p class="modal-card-title">Interactive search</p>
+      <button class="delete" aria-label="close" onclick="document.getElementById('search-modal').remove()"></button>
+    </header>
+    <section class="modal-card-body">
+  {% if let Some(e) = error %}
+  <div class="notification is-danger is-light">{{ e }}</div>
+  {% else if results.is_empty() %}
+  <div class="notification">The indexer found nothing.</div>
+  {% else %}
+  <div class="table-container">
+    <table class="table is-fullwidth is-hoverable is-narrow">
+      <thead><tr><th>Score</th><th>Title</th><th>Indexer</th><th>Size</th><th>Seeders</th><th></th></tr></thead>
+      <tbody>
+        {% for (score, r) in results %}
+        <tr{% if score.is_none() %} class="has-text-grey"{% endif %}>
+          <td>{% if let Some(sc) = score %}<span class="tag is-info">{{ sc }}</span>{% else %}<span class="tag" title="Title doesn't name artist and album, or no seeders">Rejected</span>{% endif %}</td>
+          <td>{{ r.title }}</td>
+          <td>{% if let Some(i) = r.indexer %}{{ i }}{% endif %}</td>
+          <td class="is-size-7">{{ "{:.1}"|format(r.size as f64 / 1048576.0) }} MiB</td>
+          <td>{% if let Some(n) = r.seeders %}{{ n }}{% endif %}</td>
+          <td><a class="button is-small" href="{{ r.link }}" title="Download torrent"><span class="icon"><i class="fas fa-download"></i></span></a></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+    </section>
+  </div>
+</div>

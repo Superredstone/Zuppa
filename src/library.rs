@@ -28,6 +28,7 @@ pub fn routes() -> Router<AppState> {
         .route("/albums/cover/{mbid}", get(album_cover))
         .route("/albums/{id}", get(album))
         .route("/albums/{id}/monitor", post(toggle_monitor))
+        .route("/albums/{id}/search", get(interactive_search))
         .route("/library", get(library).post(scan_library))
         .route("/library/preview", get(preview).post(save_template))
         .route("/library/apply", post(apply))
@@ -326,6 +327,35 @@ async fn album(
         _ => {}
     }
     render(AlbumPage { user: Some(user), artist_id, artist, album, rows, show: q.show, missing, imported, tracklist_error })
+}
+
+#[derive(Template)]
+#[template(path = "album_search.html")]
+struct SearchResults {
+    error: Option<String>,
+    /// (score, release); None score = rejected (title doesn't match, or no seeders).
+    results: Vec<(Option<i32>, crate::sources::torznab::Release)>,
+}
+
+/// htmx fragment: every indexer result for the album, matches first by score.
+async fn interactive_search(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+    use crate::sources::torznab;
+    let (artist, album): (String, String) = sqlx::query_as(
+        "SELECT a.name, r.title FROM release_groups r JOIN artists a ON a.id = r.artist_id WHERE r.id = $1",
+    )
+    .bind(id)
+    .fetch_one(&s.db)
+    .await?;
+    let (Some(url), Some(key)) = (setting(&s.db, "indexer.url").await?, setting(&s.db, "indexer.api_key").await?) else {
+        return render(SearchResults { error: Some("No indexer configured; set one up in Settings.".into()), results: vec![] });
+    };
+    let found = match torznab::search(&url, &key, &format!("{artist} {album}")).await {
+        Ok(r) => r,
+        Err(e) => return render(SearchResults { error: Some(format!("{e:#}")), results: vec![] }),
+    };
+    let mut results: Vec<_> = found.into_iter().map(|r| (torznab::score(&r, &artist, &album), r)).collect();
+    results.sort_by_key(|(s, _)| std::cmp::Reverse(*s)); // Some(_) > None, so rejected go last
+    render(SearchResults { error: None, results })
 }
 
 /// Tracklist from `tracks`, fetched from MusicBrainz and stored on first use.
