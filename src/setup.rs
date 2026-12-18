@@ -8,10 +8,12 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::{AppError, AppState, auth::User, render, sources::qbittorrent::Qbit};
+use crate::{AppError, AppState, auth::User, render, sources::{qbittorrent::Qbit, torznab}};
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/setup/qbittorrent", get(qbit_page).post(qbit_save))
+    Router::new()
+        .route("/setup/qbittorrent", get(qbit_page).post(qbit_save))
+        .route("/setup/indexer", get(indexer_page).post(indexer_save))
 }
 
 #[derive(Template)]
@@ -60,6 +62,43 @@ async fn qbit_save(
         ("qbittorrent.username", &f.username),
         ("qbittorrent.password", &f.password),
     ] {
+        sqlx::query("INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = $2")
+            .bind(key)
+            .bind(value)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(Redirect::to("/").into_response())
+}
+
+#[derive(Template)]
+#[template(path = "setup_indexer.html")]
+struct IndexerPage {
+    user: Option<User>,
+    url: String,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct IndexerForm {
+    url: String,
+    api_key: String,
+}
+
+async fn indexer_page(user: User, State(s): State<AppState>) -> Result<Response, AppError> {
+    let url = crate::library::setting(&s.db, "indexer.url").await?.unwrap_or_default();
+    render(IndexerPage { user: Some(user), url, error: None })
+}
+
+/// Saves only after the feed answers its capabilities, so a broken indexer is never stored.
+async fn indexer_save(user: User, State(s): State<AppState>, Form(f): Form<IndexerForm>) -> Result<Response, AppError> {
+    let api_key = f.api_key.trim();
+    if let Err(e) = torznab::test(&f.url, api_key).await {
+        return render(IndexerPage { user: Some(user), url: f.url, error: Some(format!("{e:#}")) });
+    }
+    let mut tx = s.db.begin().await?;
+    for (key, value) in [("indexer.url", f.url.trim().trim_end_matches('/')), ("indexer.api_key", api_key)] {
         sqlx::query("INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = $2")
             .bind(key)
             .bind(value)

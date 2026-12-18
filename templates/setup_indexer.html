@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Indexer · Zuppa{% endblock %}
+{% block content %}
+<div class="columns">
+  <div class="column is-two-thirds-tablet is-half-desktop">
+    <h1 class="title">Indexer</h1>
+    <p class="subtitle is-6 has-text-grey">Zuppa searches for releases through a Torznab feed. In Prowlarr, copy an indexer's Torznab URL (it ends in <code>/api</code>); in Jackett, use the "all" feed to search every indexer at once.</p>
+    <div class="box">
+      {% if let Some(e) = error %}<div class="notification is-danger" role="alert">{{ e }}</div>{% endif %}
+      <form method="post" action="/setup/indexer">
+        <div class="field">
+          <label class="label" for="url">Torznab URL</label>
+          <div class="control has-icons-left"><input class="input" id="url" name="url" type="url" value="{{ url }}" placeholder="http://prowlarr:9696/1/api" required><span class="icon is-left"><i class="fas fa-link"></i></span></div>
+        </div>
+        <div class="field">
+          <label class="label" for="api_key">API key</label>
+          <div class="control has-icons-left"><input class="input" id="api_key" name="api_key" type="password" autocomplete="off" required><span class="icon is-left"><i class="fas fa-key"></i></span></div>
+        </div>
+        <div class="buttons is-right">
+          <a class="button is-text" href="/">Cancel</a>
+          <button class="button is-primary"><span class="icon"><i class="fas fa-plug"></i></span><span>Test and save</span></button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}
