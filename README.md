@@ -35,7 +35,7 @@ services:
       POSTGRES_PASSWORD: zuppa
 ```
 
-(Compose file not yet in the repo; this shows the intended setup.)
+Milestone 1 is in place: run `docker compose up -d --build`, open http://localhost:8080 and create the admin account. The `/data` mount above arrives with the library milestones.
 
 ## Stack
 
@@ -145,3 +145,7 @@ Milestones 2–4 already make Zuppa useful as a tagger/organizer without downloa
 
 - Verify current crate versions and Bootstrap 6 release state when scaffolding.
 - Torrent fetching legal risk is the user's responsibility.
+
+## Contributing
+
+Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/): `type(scope): summary`, e.g. `feat(auth): add login`, `fix(importer): keep seeding files`. Types: `feat`, `fix`, `docs`, `refactor`, `test`, `chore`, `build`, `ci`.
