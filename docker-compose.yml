@@ -1,0 +1,23 @@
+services:
+  zuppa:
+    build: .
+    environment:
+      DATABASE_URL: postgres://zuppa:zuppa@db/zuppa
+    ports: ["8080:8080"]
+    depends_on:
+      db: { condition: service_healthy }
+    restart: unless-stopped
+
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: zuppa
+      POSTGRES_PASSWORD: zuppa
+    volumes: [db:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "zuppa"]
+      interval: 5s
+    restart: unless-stopped
+
+volumes:
+  db:

@@ -1,0 +1,75 @@
+mod auth;
+
+use askama::Template;
+use axum::{
+    Router,
+    extract::State,
+    http::StatusCode,
+    response::{Html, IntoResponse, Response},
+    routing::get,
+};
+use sqlx::PgPool;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub db: PgPool,
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "zuppa=info,tower_http=info".into()),
+        )
+        .init();
+
+    let db = PgPool::connect(&std::env::var("DATABASE_URL")?).await?;
+    sqlx::migrate!().run(&db).await?;
+
+    let app = Router::new()
+        .route("/", get(dashboard))
+        .route("/health", get(health))
+        .merge(auth::routes())
+        .layer(tower_http::trace::TraceLayer::new_for_http())
+        .with_state(AppState { db });
+
+    let bind = std::env::var("BIND").unwrap_or_else(|_| "0.0.0.0:8080".into());
+    tracing::info!("listening on {bind}");
+    axum::serve(tokio::net::TcpListener::bind(bind).await?, app).await?;
+    Ok(())
+}
+
+#[derive(Template)]
+#[template(path = "dashboard.html")]
+struct Dashboard {
+    user: Option<auth::User>,
+}
+
+async fn dashboard(user: auth::User) -> Result<Response, AppError> {
+    render(Dashboard { user: Some(user) })
+}
+
+async fn health(State(s): State<AppState>) -> Result<&'static str, AppError> {
+    sqlx::query("SELECT 1").execute(&s.db).await?;
+    Ok("ok")
+}
+
+pub fn render(t: impl Template) -> Result<Response, AppError> {
+    Ok(Html(t.render()?).into_response())
+}
+
+pub struct AppError(anyhow::Error);
+
+impl<E: Into<anyhow::Error>> From<E> for AppError {
+    fn from(e: E) -> Self {
+        Self(e.into())
+    }
+}
+
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        tracing::error!("{:#}", self.0);
+        (StatusCode::INTERNAL_SERVER_ERROR, "Internal server error").into_response()
+    }
+}
