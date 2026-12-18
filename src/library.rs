@@ -25,6 +25,7 @@ pub fn routes() -> Router<AppState> {
         .route("/artists", get(artists).post(add_artist))
         .route("/artists/{id}", get(artist))
         .route("/artists/image/{mbid}", get(artist_image))
+        .route("/albums/{id}", get(album))
         .route("/albums/{id}/monitor", post(toggle_monitor))
         .route("/library", get(library).post(scan_library))
         .route("/library/preview", get(preview).post(save_template))
@@ -172,6 +173,120 @@ async fn artist(user: User, State(s): State<AppState>, Path(id): Path<i64>) -> R
     .fetch_all(&s.db)
     .await?;
     render(ArtistPage { user: Some(user), name, disambiguation, albums })
+}
+
+#[derive(sqlx::FromRow)]
+struct TrackFile {
+    disc: Option<i32>,
+    track: Option<i32>,
+    title: Option<String>,
+    format: String,
+    path: String,
+    mb_recording_id: Option<String>,
+}
+
+/// A row of the album page: a MusicBrainz track, a file, or both.
+struct TrackRow {
+    disc: Option<i32>,
+    track: Option<i32>,
+    title: String,
+    file: Option<(String, String)>,
+}
+
+#[derive(Deserialize)]
+struct AlbumQuery {
+    /// "missing", "imported", or anything else for all songs.
+    #[serde(default)]
+    show: String,
+}
+
+#[derive(Template)]
+#[template(path = "album.html")]
+struct AlbumPage {
+    user: Option<User>,
+    artist_id: i64,
+    artist: String,
+    album: AlbumRow,
+    rows: Vec<TrackRow>,
+    show: String,
+    missing: usize,
+    imported: usize,
+    tracklist_error: bool,
+}
+
+/// Pairs tracks with files by MusicBrainz recording ID, else by disc and track number.
+/// Files that match no track are appended.
+fn merge_tracks(tracks: Vec<mb::Track>, mut files: Vec<TrackFile>) -> Vec<TrackRow> {
+    let mut rows: Vec<TrackRow> = tracks
+        .into_iter()
+        .map(|t| {
+            let i = files
+                .iter()
+                .position(|f| f.mb_recording_id.as_deref() == Some(t.recording_id.as_str()))
+                .or_else(|| files.iter().position(|f| f.disc.unwrap_or(1) == t.disc && f.track == Some(t.position)));
+            TrackRow {
+                disc: Some(t.disc),
+                track: Some(t.position),
+                title: t.title,
+                file: i.map(|i| files.remove(i)).map(|f| (f.format, f.path)),
+            }
+        })
+        .collect();
+    rows.extend(files.into_iter().map(|f| TrackRow {
+        disc: f.disc,
+        track: f.track,
+        title: f.title.unwrap_or_default(),
+        file: Some((f.format, f.path)),
+    }));
+    rows
+}
+
+async fn album(
+    user: User,
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+    Query(q): Query<AlbumQuery>,
+) -> Result<Response, AppError> {
+    let Some((artist_id, artist)) = sqlx::query_as::<_, (i64, String)>(
+        "SELECT a.id, a.name FROM release_groups r JOIN artists a ON a.id = r.artist_id WHERE r.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&s.db)
+    .await?
+    else {
+        return Ok(Redirect::to("/artists").into_response());
+    };
+    let album: AlbumRow = sqlx::query_as(
+        "SELECT r.id, r.mbid::text AS mbid, r.title, r.primary_type, r.first_release_date, r.monitored, count(f.id) AS files
+         FROM release_groups r LEFT JOIN files f ON f.release_group_id = r.id WHERE r.id = $1 GROUP BY r.id",
+    )
+    .bind(id)
+    .fetch_one(&s.db)
+    .await?;
+    let files = sqlx::query_as(
+        "SELECT disc, track, title, format, path, mb_recording_id FROM files WHERE release_group_id = $1
+         ORDER BY disc NULLS LAST, track NULLS LAST, path",
+    )
+    .bind(id)
+    .fetch_all(&s.db)
+    .await?;
+    // shortcut: tracklist fetched live on every view (1 req/s MusicBrainz limit), store it if pages get slow.
+    let (tracks, tracklist_error) = match mb::tracklist(&album.mbid).await {
+        Ok(t) => (t, false),
+        Err(e) => {
+            tracing::warn!("tracklist for {}: {e:#}", album.mbid);
+            (Vec::new(), true)
+        }
+    };
+    let mut rows = merge_tracks(tracks, files);
+    let missing = rows.iter().filter(|r| r.file.is_none()).count();
+    let imported = rows.len() - missing;
+    match q.show.as_str() {
+        "missing" => rows.retain(|r| r.file.is_none()),
+        "imported" => rows.retain(|r| r.file.is_some()),
+        _ => {}
+    }
+    render(AlbumPage { user: Some(user), artist_id, artist, album, rows, show: q.show, missing, imported, tracklist_error })
 }
 
 async fn toggle_monitor(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
@@ -777,6 +892,21 @@ async fn save_template(_: User, State(s): State<AppState>, Form(f): Form<Templat
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn merge_tracks_pairs_by_recording_then_position() {
+        use super::{TrackFile, mb::Track};
+        let t = |n: i32, rec: &str| Track { disc: 1, position: n, title: format!("t{n}"), recording_id: rec.into() };
+        let f = |n: Option<i32>, rec: Option<&str>, p: &str| TrackFile {
+            disc: None, track: n, title: None, format: "flac".into(), path: p.into(), mb_recording_id: rec.map(Into::into),
+        };
+        let rows = super::merge_tracks(
+            vec![t(1, "a"), t(2, "b"), t(3, "c")],
+            vec![f(Some(9), Some("b"), "by-rec"), f(Some(3), None, "by-pos"), f(None, None, "extra")],
+        );
+        let paths: Vec<_> = rows.iter().map(|r| r.file.as_ref().map(|f| f.1.as_str())).collect();
+        assert_eq!(paths, [None, Some("by-rec"), Some("by-pos"), Some("extra")]);
+    }
+
     #[test]
     fn render_path_fills_and_sanitizes() {
         let f = super::PathFields { artist: "AC/DC", album: "...Baby?", year: "1999", disc: 1, track: 3, title: "A: B " };

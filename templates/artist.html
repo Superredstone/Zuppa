@@ -19,12 +19,12 @@
   <div class="column is-half-mobile is-one-third-tablet is-one-quarter-desktop is-2-widescreen">
     <div class="card">
       <div class="card-image">
-        <figure class="image is-square">
+        <a href="/albums/{{ a.id }}"><figure class="image is-square">
           <img src="https://coverartarchive.org/release-group/{{ a.mbid }}/front-250" alt="" loading="lazy" onerror="this.remove()">
-        </figure>
+        </figure></a>
       </div>
       <div class="card-content p-3">
-        <p class="has-text-weight-semibold is-size-6" title="{{ a.title }}">{{ a.title }}</p>
+        <p class="has-text-weight-semibold is-size-6" title="{{ a.title }}"><a href="/albums/{{ a.id }}">{{ a.title }}</a></p>
         <p class="is-size-7 has-text-grey mb-2">{{ a.first_release_date|truncate(4) }} · {{ a.primary_type }}</p>
         <div class="tags">
           {% if a.files > 0 %}<span class="tag is-success">{{ a.files }} files</span>{% else %}<span class="tag">No files</span>{% endif %}
@@ -49,7 +49,7 @@
     <tbody>
       {% for a in albums %}
       <tr>
-        <td>{{ a.title }}</td>
+        <td><a href="/albums/{{ a.id }}">{{ a.title }}</a></td>
         <td>{{ a.first_release_date|truncate(4) }}</td>
         <td>{{ a.primary_type }}</td>
         <td>{% if a.files > 0 %}<span class="tag is-success">{{ a.files }} files</span>{% else %}<span class="tag">No files</span>{% endif %}</td>

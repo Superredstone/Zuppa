@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}{{ album.title }} · {{ artist }} · Zuppa{% endblock %}
+{% block content %}
+<nav class="breadcrumb" aria-label="breadcrumbs">
+  <ul>
+    <li><a href="/artists">Artists</a></li>
+    <li><a href="/artists/{{ artist_id }}">{{ artist }}</a></li>
+    <li class="is-active"><a href="#" aria-current="page">{{ album.title }}</a></li>
+  </ul>
+</nav>
+<div class="media mb-5">
+  <figure class="media-left image is-128x128">
+    <img src="https://coverartarchive.org/release-group/{{ album.mbid }}/front-250" alt="" onerror="this.remove()">
+  </figure>
+  <div class="media-content">
+    <h1 class="title">{{ album.title }}</h1>
+    <p class="subtitle is-6 has-text-grey">{{ artist }} · {{ album.first_release_date|truncate(4) }} · {{ album.primary_type }}</p>
+    <div class="buttons">
+      <form method="post" action="/albums/{{ album.id }}/monitor">
+        {% if album.monitored %}
+        <button class="button is-small has-text-success"><span class="icon"><i class="fas fa-eye"></i></span><span>Monitored</span></button>
+        {% else %}
+        <button class="button is-small has-text-grey"><span class="icon"><i class="fas fa-eye-slash"></i></span><span>Monitor</span></button>
+        {% endif %}
+      </form>
+      <a class="button is-small" href="https://musicbrainz.org/release-group/{{ album.mbid }}"><span class="icon"><i class="fas fa-up-right-from-square"></i></span><span>MusicBrainz</span></a>
+    </div>
+  </div>
+</div>
+
+{% if tracklist_error %}
+<div class="notification is-warning">Could not load the tracklist from MusicBrainz; showing imported files only.</div>
+{% endif %}
+<div class="tabs is-toggle is-small">
+  <ul>
+    <li{% if show != "missing" && show != "imported" %} class="is-active"{% endif %}><a href="?">All songs</a></li>
+    <li{% if show == "imported" %} class="is-active"{% endif %}><a href="?show=imported">Imported ({{ imported }})</a></li>
+    <li{% if show == "missing" %} class="is-active"{% endif %}><a href="?show=missing">Not imported ({{ missing }})</a></li>
+  </ul>
+</div>
+{% if rows.is_empty() %}
+<div class="notification">{% if show == "missing" %}Every song is imported.{% else if show == "imported" %}No songs imported yet.{% else %}No songs known for this album.{% endif %}</div>
+{% else %}
+<div class="table-container">
+  <table class="table is-fullwidth is-hoverable">
+    <thead><tr><th>Disc</th><th>#</th><th>Title</th><th>Status</th><th>Path</th></tr></thead>
+    <tbody>
+      {% for t in rows %}
+      <tr>
+        <td>{% if let Some(d) = t.disc %}{{ d }}{% endif %}</td>
+        <td>{% if let Some(n) = t.track %}{{ n }}{% endif %}</td>
+        <td>{{ t.title }}</td>
+        {% if let Some((format, path)) = t.file %}
+        <td><span class="tag is-success">{{ format }}</span></td>
+        <td class="is-size-7 has-text-grey">{{ path }}</td>
+        {% else %}
+        <td><span class="tag">Missing</span></td>
+        <td></td>
+        {% endif %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+{% endblock %}

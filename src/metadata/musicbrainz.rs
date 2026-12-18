@@ -134,3 +134,59 @@ pub async fn artist_image(mbid: &uuid::Uuid) -> anyhow::Result<Option<String>> {
             u.to_string()
         }))
 }
+
+pub struct Track {
+    pub disc: i32,
+    pub position: i32,
+    pub title: String,
+    pub recording_id: String,
+}
+
+/// Tracklist of a release group, taken from its earliest official release.
+pub async fn tracklist(release_group: &str) -> anyhow::Result<Vec<Track>> {
+    #[derive(Deserialize)]
+    struct Res {
+        releases: Vec<Release>,
+    }
+    #[derive(Deserialize)]
+    struct Release {
+        #[serde(default)]
+        date: String,
+        media: Vec<Medium>,
+    }
+    #[derive(Deserialize)]
+    struct Medium {
+        position: i32,
+        #[serde(default)]
+        tracks: Vec<RTrack>,
+    }
+    #[derive(Deserialize)]
+    struct RTrack {
+        position: i32,
+        title: String,
+        recording: Rec,
+    }
+    #[derive(Deserialize)]
+    struct Rec {
+        id: String,
+    }
+    let res: Res = get(
+        "release",
+        &[("release-group", release_group), ("status", "official"), ("inc", "recordings"), ("limit", "25")],
+    )
+    .await?;
+    let Some(r) = res.releases.into_iter().min_by_key(|r| (r.date.is_empty(), r.date.clone())) else {
+        return Ok(Vec::new());
+    };
+    Ok(r.media
+        .into_iter()
+        .flat_map(|m| {
+            m.tracks.into_iter().map(move |t| Track {
+                disc: m.position,
+                position: t.position,
+                title: t.title,
+                recording_id: t.recording.id,
+            })
+        })
+        .collect())
+}
