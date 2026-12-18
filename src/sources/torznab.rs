@@ -134,10 +134,17 @@ fn parse_results(body: &str) -> anyhow::Result<Vec<Release>> {
     Ok(out)
 }
 
-/// Lowercase words joined by single spaces, padded so `contains(" word ")` matches whole words.
-// shortcut: no accent folding ("Beyoncé" ≠ "Beyonce"); add it if real searches miss.
+/// Lowercase words without accents ("Beyoncé" → "beyonce"), joined by single spaces and padded
+/// so `contains(" word ")` matches whole words.
+// shortcut: only splits off accents; letters like ø, ß, æ stay as they are, add a table if searches miss.
 fn words(s: &str) -> String {
-    let s: String = s.chars().map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { ' ' }).collect();
+    use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+    let s: String = s
+        .nfd()
+        .filter(|c| !is_combining_mark(*c))
+        .flat_map(char::to_lowercase)
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect();
     format!(" {} ", s.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
@@ -173,6 +180,15 @@ pub fn rank(results: Vec<Release>, artist: &str, album: &str) -> Vec<(i32, Relea
 mod tests {
     fn rel(title: &str, seeders: Option<i32>) -> super::Release {
         super::Release { title: title.into(), link: "x".into(), size: 0, seeders, indexer: None }
+    }
+
+    #[test]
+    fn score_ignores_accents_and_case() {
+        let r = rel("BEYONCE - Renaissance [FLAC]", Some(10));
+        assert_eq!(super::score(&r, "Beyoncé", "RENAISSANCE"), Some(310));
+        let r = rel("Sigur Rós - Ágætis byrjun FLAC", Some(1));
+        assert_eq!(super::score(&r, "Sigur Ros", "Agaetis Byrjun"), None); // æ isn't split by NFD
+        assert_eq!(super::score(&r, "Sigur Ros", "Ágætis byrjun"), Some(301));
     }
 
     #[test]
