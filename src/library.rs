@@ -189,14 +189,15 @@ struct AlbumRow {
 #[template(path = "artist.html")]
 struct ArtistPage {
     user: Option<User>,
+    mbid: String,
     name: String,
     disambiguation: String,
     albums: Vec<AlbumRow>,
 }
 
 async fn artist(user: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
-    let Some((name, disambiguation)) =
-        sqlx::query_as::<_, (String, String)>("SELECT name, disambiguation FROM artists WHERE id = $1")
+    let Some((mbid, name, disambiguation)) =
+        sqlx::query_as::<_, (String, String, String)>("SELECT mbid::text, name, disambiguation FROM artists WHERE id = $1")
             .bind(id)
             .fetch_optional(&s.db)
             .await?
@@ -211,7 +212,7 @@ async fn artist(user: User, State(s): State<AppState>, Path(id): Path<i64>) -> R
     .bind(id)
     .fetch_all(&s.db)
     .await?;
-    render(ArtistPage { user: Some(user), name, disambiguation, albums })
+    render(ArtistPage { user: Some(user), mbid, name, disambiguation, albums })
 }
 
 #[derive(sqlx::FromRow)]
