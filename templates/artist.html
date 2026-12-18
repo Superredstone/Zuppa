@@ -4,15 +4,25 @@
 <nav class="breadcrumb" aria-label="breadcrumbs">
   <ul><li><a href="/artists">Artists</a></li><li class="is-active"><a href="#" aria-current="page">{{ name }}</a></li></ul>
 </nav>
-<h1 class="title">{{ name }}</h1>
-<p class="subtitle is-6 has-text-grey">{{ disambiguation }}&nbsp;</p>
+<div class="media mb-5">
+  <figure class="media-left image is-128x128">
+    <img src="/artists/image/{{ mbid }}" alt="" style="object-fit: cover; height: 128px" onerror="this.remove()">
+  </figure>
+  <div class="media-content">
+    <h1 class="title">{{ name }}</h1>
+    <p class="subtitle is-6 has-text-grey">{{ disambiguation }}&nbsp;</p>
+  </div>
+</div>
 
 {% if albums.is_empty() %}
 <div class="notification">MusicBrainz lists no albums or EPs for this artist.</div>
 {% else %}
-<div class="buttons has-addons is-right">
-  <button class="button view-btn" data-view="cards" aria-label="Card view"><span class="icon"><i class="fas fa-grip"></i></span></button>
-  <button class="button view-btn" data-view="list" aria-label="List view"><span class="icon"><i class="fas fa-list"></i></span></button>
+<div class="level mb-4">
+  <div class="level-left"></div>
+  <div class="level-right"><div class="buttons has-addons mb-0">
+  <button class="button is-small mb-0 view-btn" data-view="cards" aria-label="Card view"><span class="icon"><i class="fas fa-grip"></i></span></button>
+  <button class="button is-small mb-0 view-btn" data-view="list" aria-label="List view"><span class="icon"><i class="fas fa-list"></i></span></button>
+  </div></div>
 </div>
 <div class="columns is-multiline is-mobile album-view" data-view="cards">
   {% for a in albums %}

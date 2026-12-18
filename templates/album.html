@@ -31,12 +31,16 @@
 {% if tracklist_error %}
 <div class="notification is-warning">Could not load the tracklist from MusicBrainz; showing imported files only.</div>
 {% endif %}
-<div class="tabs is-toggle is-small">
+<div class="level mb-4">
+  <div class="level-left">
+<div class="tabs is-toggle is-small mb-0">
   <ul>
     <li{% if show != "missing" && show != "imported" %} class="is-active"{% endif %}><a href="?">All songs</a></li>
     <li{% if show == "imported" %} class="is-active"{% endif %}><a href="?show=imported">Imported ({{ imported }})</a></li>
     <li{% if show == "missing" %} class="is-active"{% endif %}><a href="?show=missing">Not imported ({{ missing }})</a></li>
   </ul>
+</div>
+  </div>
 </div>
 {% if rows.is_empty() %}
 <div class="notification">{% if show == "missing" %}Every song is imported.{% else if show == "imported" %}No songs imported yet.{% else %}No songs known for this album.{% endif %}</div>
