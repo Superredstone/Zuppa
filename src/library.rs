@@ -25,6 +25,7 @@ pub fn routes() -> Router<AppState> {
         .route("/artists", get(artists).post(add_artist))
         .route("/artists/{id}", get(artist))
         .route("/artists/image/{mbid}", get(artist_image))
+        .route("/albums/cover/{mbid}", get(album_cover))
         .route("/albums/{id}", get(album))
         .route("/albums/{id}/monitor", post(toggle_monitor))
         .route("/library", get(library).post(scan_library))
@@ -85,11 +86,49 @@ struct AddForm {
 }
 
 /// Name and albums come from MusicBrainz, not the form.
-/// Redirects to the artist's photo, or 404 so the `<img>` hides itself.
-async fn artist_image(_: User, Path(mbid): Path<Uuid>) -> Result<Response, AppError> {
-    Ok(match mb::artist_image(&mbid).await? {
-        Some(url) => ([(axum::http::header::CACHE_CONTROL, "max-age=604800")], Redirect::temporary(&url)).into_response(),
-        None => axum::http::StatusCode::NOT_FOUND.into_response(),
+/// Artist photo, fetched once and kept in `images`; 404 so the `<img>` hides itself.
+async fn artist_image(_: User, State(s): State<AppState>, Path(mbid): Path<Uuid>) -> Result<Response, AppError> {
+    let lidarr = metadata::use_lidarr(&s.db).await?;
+    cached_image(&s.db, format!("artist:{mbid}"), async {
+        let url = if lidarr { lidarr::artist(&mbid).await?.0.image } else { mb::artist_image(&mbid).await? };
+        Ok(match url {
+            Some(url) => mb::download(&url).await?,
+            None => None,
+        })
+    })
+    .await
+}
+
+async fn album_cover(_: User, State(s): State<AppState>, Path(mbid): Path<Uuid>) -> Result<Response, AppError> {
+    let url = format!("https://coverartarchive.org/release-group/{mbid}/front-250");
+    cached_image(&s.db, format!("cover:{mbid}"), mb::download(&url)).await
+}
+
+async fn cached_image(
+    db: &PgPool,
+    key: String,
+    fetch: impl Future<Output = anyhow::Result<Option<(Vec<u8>, String)>>>,
+) -> Result<Response, AppError> {
+    use axum::http::{StatusCode, header};
+    let row: Option<(Option<Vec<u8>>, String)> =
+        sqlx::query_as("SELECT data, content_type FROM images WHERE key = $1").bind(&key).fetch_optional(db).await?;
+    let (data, ct) = match row {
+        Some(r) => r,
+        None => {
+            // Network errors are not cached, so the next view retries.
+            let (data, ct) = fetch.await?.map_or((None, String::new()), |(d, c)| (Some(d), c));
+            sqlx::query("INSERT INTO images (key, data, content_type) VALUES ($1, $2, $3) ON CONFLICT (key) DO NOTHING")
+                .bind(&key)
+                .bind(&data)
+                .bind(&ct)
+                .execute(db)
+                .await?;
+            (data, ct)
+        }
+    };
+    Ok(match data {
+        Some(d) => ([(header::CONTENT_TYPE, ct), (header::CACHE_CONTROL, "max-age=604800".into())], d).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
     })
 }
 
@@ -270,8 +309,7 @@ async fn album(
     .bind(id)
     .fetch_all(&s.db)
     .await?;
-    // shortcut: tracklist fetched live on every view (1 req/s MusicBrainz limit), store it if pages get slow.
-    let (tracks, tracklist_error) = match mb::tracklist(&album.mbid).await {
+    let (tracks, tracklist_error) = match cached_tracklist(&s.db, id, &album.mbid).await {
         Ok(t) => (t, false),
         Err(e) => {
             tracing::warn!("tracklist for {}: {e:#}", album.mbid);
@@ -287,6 +325,30 @@ async fn album(
         _ => {}
     }
     render(AlbumPage { user: Some(user), artist_id, artist, album, rows, show: q.show, missing, imported, tracklist_error })
+}
+
+/// Tracklist from `tracks`, fetched from MusicBrainz and stored on first use.
+async fn cached_tracklist(db: &PgPool, id: i64, mbid: &str) -> anyhow::Result<Vec<mb::Track>> {
+    let q = "SELECT disc, position, title, recording_id FROM tracks WHERE release_group_id = $1 ORDER BY disc, position";
+    let fetched: bool = sqlx::query_scalar("SELECT tracks_fetched FROM release_groups WHERE id = $1").bind(id).fetch_one(db).await?;
+    if fetched {
+        return Ok(sqlx::query_as(q).bind(id).fetch_all(db).await?);
+    }
+    let tracks = mb::tracklist(mbid).await?;
+    let mut tx = db.begin().await?;
+    for t in &tracks {
+        sqlx::query("INSERT INTO tracks VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING")
+            .bind(id)
+            .bind(t.disc)
+            .bind(t.position)
+            .bind(&t.title)
+            .bind(&t.recording_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("UPDATE release_groups SET tracks_fetched = true WHERE id = $1").bind(id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(tracks)
 }
 
 async fn toggle_monitor(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {

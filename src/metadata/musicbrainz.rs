@@ -135,6 +135,7 @@ pub async fn artist_image(mbid: &uuid::Uuid) -> anyhow::Result<Option<String>> {
         }))
 }
 
+#[derive(sqlx::FromRow)]
 pub struct Track {
     pub disc: i32,
     pub position: i32,
@@ -189,4 +190,15 @@ pub async fn tracklist(release_group: &str) -> anyhow::Result<Vec<Track>> {
             })
         })
         .collect())
+}
+
+/// Downloads an image; `None` when the source answers 404.
+pub async fn download(url: &str) -> anyhow::Result<Option<(Vec<u8>, String)>> {
+    let res = HTTP.get(url).send().await?;
+    if res.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let res = res.error_for_status()?;
+    let ct = res.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("image/jpeg").to_owned();
+    Ok(Some((res.bytes().await?.to_vec(), ct)))
 }
