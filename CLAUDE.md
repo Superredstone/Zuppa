@@ -1,0 +1,34 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project
+
+Zuppa: self-hosted music organizer (Lidarr-like). One Rust binary (Axum + Askama + SQLx/Postgres), server-rendered HTML with htmx + Bootstrap 6, no frontend build step. README.md holds the full plan: stack, data model, core flows, target repo layout and milestones. Milestone 1 (skeleton, auth, setup wizard) is done; later milestones follow the README.
+
+## Commands
+
+```bash
+docker compose up -d --build      # full stack, app on http://localhost:8080
+cargo build
+cargo clippy
+cargo test                        # no tests yet; single test: cargo test <name>
+DATABASE_URL=postgres://zuppa:zuppa@localhost/zuppa cargo run
+```
+
+Compose does not publish the Postgres port; for `cargo run` against it, expose `5432` or run your own Postgres. Env: `DATABASE_URL` (required), `BIND` (default `0.0.0.0:8080`), `RUST_LOG`. Migrations in `migrations/` run automatically at startup (`sqlx::migrate!`); add new ones as `NNNN_name.sql`.
+
+## Architecture
+
+- `src/main.rs`: `AppState { db: PgPool }`, router, `render()` (Askama template → HTML response) and `AppError` (any `Into<anyhow::Error>` → logged 500). Handlers return `Result<Response, AppError>` and use `?` freely.
+- Each module exposes `routes() -> Router<AppState>`, merged in `main`.
+- Auth (`src/auth.rs`): argon2 passwords, session token (UUID) in the `zuppa_session` cookie, rows in `sessions`. Taking `auth::User` as a handler argument makes the route require login (the extractor redirects to `/login`). Every page template has a `user: Option<User>` field used by `templates/base.html`.
+- Setup wizard: step 1 (`/setup`, admin account) lives in `auth.rs`; later steps in `src/setup.rs` (e.g. `/setup/qbittorrent`, which saves only after a successful connection test).
+- Settings are key/value rows in the `settings` table (keys like `qbittorrent.url`); only infra config comes from env vars.
+- `src/sources/`: download clients. `qbittorrent.rs` is a small `reqwest` client (`Qbit`) for the Web API v2. README plans a `DownloadSource` trait once a second source arrives.
+- SQL uses runtime `sqlx::query`/`query_as`/`query_scalar` with `.bind()`, not the compile-time macros (no DB needed to build).
+
+## Conventions
+
+- Conventional Commits: `type(scope): summary`; types `feat`, `fix`, `docs`, `refactor`, `test`, `chore`, `build`, `ci`.
+- Never touch user library files without a preview/confirmation step (README rule); prefer hardlinks over moves so torrents keep seeding.
