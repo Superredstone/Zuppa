@@ -53,22 +53,12 @@
 {% endif %}
 
 <div class="box">
-  <p class="title is-6">Settings</p>
-  <form method="post" action="/library" class="field">
-    <label class="label" for="lib-path">Library folder</label>
-    <div class="field has-addons">
-      <div class="control is-expanded has-icons-left"><input class="input" id="lib-path" name="path" value="{{ path }}" required><span class="icon is-left"><i class="fas fa-folder"></i></span></div>
-      <div class="control"><button class="button is-primary"{% if scanning %} disabled{% endif %}><span class="icon"><i class="fas fa-rotate"></i></span><span>Save and scan</span></button></div>
-    </div>
-  </form>
-  <form method="post" action="/library/acoustid" class="field">
-    <label class="label" for="acoustid">AcoustID API key</label>
-    <div class="field has-addons mb-1">
-      <div class="control is-expanded has-icons-left"><input class="input" id="acoustid" name="key" type="password" autocomplete="off"
-             placeholder="{% if acoustid_key %}Saved; enter a new one to replace it{% else %}Optional{% endif %}"><span class="icon is-left"><i class="fas fa-fingerprint"></i></span></div>
-      <div class="control"><button class="button">Save key</button></div>
-    </div>
-    <p class="help">Get one at acoustid.org/new-application to match untagged files by fingerprint.</p>
+  <form method="post" action="/library" class="level">
+    <div class="level-left"><div class="level-item"><span class="icon"><i class="fas fa-folder"></i></span><span class="text-break">{{ path }}</span></div></div>
+    <div class="level-right"><div class="level-item">
+      <a class="button" href="/settings"><span class="icon"><i class="fas fa-gear"></i></span><span>Settings</span></a>
+      <button class="button is-primary ml-2"{% if scanning %} disabled{% endif %}><span class="icon"><i class="fas fa-rotate"></i></span><span>Scan</span></button>
+    </div></div>
   </form>
 </div>
 </div>

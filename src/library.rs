@@ -29,7 +29,6 @@ pub fn routes() -> Router<AppState> {
         .route("/artists/image/{mbid}", get(artist_image))
         .route("/albums/{id}/monitor", post(toggle_monitor))
         .route("/library", get(library).post(scan_library))
-        .route("/library/acoustid", post(save_acoustid_key))
         .route("/library/preview", get(preview).post(save_template))
         .route("/library/apply", post(apply))
         .route("/library/review", get(review))
@@ -196,20 +195,8 @@ struct LibraryPage {
     formats: Vec<(String, i64)>,
     /// (total, with artist+album+title, with MusicBrainz recording ID, matched to an album)
     tagged: (i64, i64, i64, i64),
-    acoustid_key: bool,
     /// (tag name, files) for unmatched files whose artist is not added yet.
     suggestions: Vec<(String, i64)>,
-}
-
-#[derive(Deserialize)]
-struct KeyForm {
-    key: String,
-}
-
-/// Saved as-is; a wrong key shows up as an error on the next scan.
-async fn save_acoustid_key(_: User, State(s): State<AppState>, Form(f): Form<KeyForm>) -> Result<Response, AppError> {
-    set_setting(&s.db, "acoustid.key", f.key.trim()).await?;
-    Ok(Redirect::to("/library").into_response())
 }
 
 pub(crate) async fn setting(db: &PgPool, key: &str) -> Result<Option<String>, sqlx::Error> {
@@ -235,7 +222,6 @@ async fn library(user: User, State(s): State<AppState>) -> Result<Response, AppE
         last_scan: setting(&s.db, "library.last_scan").await?.unwrap_or_default(),
         scanning: SCANNING.load(Ordering::SeqCst),
         formats,
-        acoustid_key: setting(&s.db, "acoustid.key").await?.is_some_and(|k| !k.is_empty()),
         suggestions: sqlx::query_as(
             "SELECT coalesce(f.album_artist, f.artist) AS name, count(*) FROM files f
              WHERE f.release_group_id IS NULL AND coalesce(f.album_artist, f.artist) <> ''
@@ -255,15 +241,9 @@ async fn library(user: User, State(s): State<AppState>) -> Result<Response, AppE
     })
 }
 
-#[derive(Deserialize)]
-struct ScanForm {
-    path: String,
-}
-
 /// Read-only: lists files, never changes them.
-async fn scan_library(_: User, State(s): State<AppState>, Form(f): Form<ScanForm>) -> Result<Response, AppError> {
-    let path = f.path.trim().to_owned();
-    set_setting(&s.db, "library.path", &path).await?;
+async fn scan_library(_: User, State(s): State<AppState>) -> Result<Response, AppError> {
+    let path = library_path(&s.db).await?;
     if !SCANNING.swap(true, Ordering::SeqCst) {
         tokio::spawn(async move {
             let msg = match scan(&s.db, path.into()).await {
@@ -288,7 +268,7 @@ async fn scan_library(_: User, State(s): State<AppState>, Form(f): Form<ScanForm
 
 const DEFAULT_PATH: &str = "/data/music";
 
-async fn library_path(db: &PgPool) -> Result<String, sqlx::Error> {
+pub(crate) async fn library_path(db: &PgPool) -> Result<String, sqlx::Error> {
     Ok(setting(db, "library.path").await?.unwrap_or_else(|| DEFAULT_PATH.into()))
 }
 

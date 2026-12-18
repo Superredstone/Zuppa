@@ -22,6 +22,18 @@
           </label>
         </div>
       </div>
+      <p class="heading mb-3 mt-5">Library</p>
+      <div class="field">
+        <label class="label" for="lib-path">Library folder</label>
+        <div class="control has-icons-left"><input class="input" id="lib-path" name="path" value="{{ path }}" required><span class="icon is-left"><i class="fas fa-folder"></i></span></div>
+        <p class="help">Scan it from the <a href="/library">Library</a> page.</p>
+      </div>
+      <div class="field">
+        <label class="label" for="acoustid">AcoustID API key</label>
+        <div class="control has-icons-left"><input class="input" id="acoustid" name="acoustid_key" type="password" autocomplete="off"
+               placeholder="{% if acoustid_key %}Saved; enter a new one to replace it{% else %}Optional{% endif %}"><span class="icon is-left"><i class="fas fa-fingerprint"></i></span></div>
+        <p class="help">Get one at acoustid.org/new-application to match untagged files by fingerprint.</p>
+      </div>
       <div class="buttons is-right">
         <button class="button is-primary"><span class="icon"><i class="fas fa-floppy-disk"></i></span><span>Save</span></button>
       </div>
