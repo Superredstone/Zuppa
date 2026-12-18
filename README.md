@@ -35,7 +35,7 @@ services:
       POSTGRES_PASSWORD: zuppa
 ```
 
-Milestone 1 is in place: run `docker compose up -d --build`, open http://localhost:8080 and follow the setup wizard (admin account, then qBittorrent connection). Milestone 2 adds Artists (MusicBrainz search, album monitoring) and Library (read-only scan of `/data/music`).
+Milestone 1 is in place: run `docker compose up -d --build`, open http://localhost:8080 and follow the setup wizard (admin account, then qBittorrent connection). Milestone 2 adds Artists (MusicBrainz search, album monitoring) and Library (read-only scan of `/data/music`). Milestone 3 adds tagging (lofty), AcoustID matching and rename templates with a preview; milestone 4 adds the review queue for low-confidence matches. Milestone 5 (fetching) is in progress: Torznab and qBittorrent settings with connection tests are in place.
 
 ## Stack
 
