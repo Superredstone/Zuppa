@@ -14,15 +14,11 @@
   <link rel="stylesheet" href="/static/css/fontawesome.min.css">
   <link rel="stylesheet" href="/static/css/solid.min.css">
   <script src="/static/js/htmx.min.js" defer></script>
-  <style>
-    body { min-height: 100vh; display: flex; flex-direction: column; }
-    main { flex: 1; }
-    dialog { border: none; max-width: 32rem; }
-    .text-break { word-break: break-all; }
-  </style>
+  <style>.text-break { word-break: break-all; }</style>
 </head>
 <body>
   <nav class="navbar has-shadow" aria-label="Main navigation">
+   <div class="container">
     <div class="navbar-brand">
       <a class="navbar-item has-text-weight-bold" href="/"><span class="icon"><i class="fas fa-bowl-food"></i></span> Zuppa</a>
       {% if user.is_some() %}
@@ -32,12 +28,16 @@
       {% endif %}
     </div>
     <div id="nav-menu" class="navbar-menu">
-      <div class="navbar-end">
-        {% if let Some(u) = user %}
+      {% if user.is_some() %}
+      <div class="navbar-start">
         <a class="navbar-item" href="/artists"><span class="icon"><i class="fas fa-users"></i></span> Artists</a>
         <a class="navbar-item" href="/library"><span class="icon"><i class="fas fa-folder-open"></i></span> Library</a>
-        <div class="navbar-item has-dropdown is-hoverable">
-          <a class="navbar-link"><span class="icon"><i class="fas fa-user"></i></span> {{ u.username }}</a>
+      </div>
+      {% endif %}
+      <div class="navbar-end">
+        {% if let Some(u) = user %}
+        <div class="navbar-item has-dropdown">
+          <a class="navbar-link" role="button" aria-haspopup="true"><span class="icon"><i class="fas fa-user"></i></span> {{ u.username }}</a>
           <div class="navbar-dropdown is-right">
             <button id="theme-toggle" class="navbar-item button is-ghost is-fullwidth is-justify-content-flex-start"><span class="icon"><i class="fas fa-circle-half-stroke"></i></span> Toggle theme</button>
             <form method="post" action="/logout">
@@ -52,6 +52,7 @@
         {% endif %}
       </div>
     </div>
+   </div>
   </nav>
 
   <main class="section"><div class="container">{% block content %}{% endblock %}</div></main>
@@ -67,6 +68,14 @@
       document.getElementById(b.dataset.target).classList.toggle("is-active", open);
       b.setAttribute("aria-expanded", open);
     }));
+    document.querySelectorAll(".has-dropdown > .navbar-link").forEach(l => l.addEventListener("click", e => {
+      e.stopPropagation();
+      l.parentElement.classList.toggle("is-active");
+    }));
+    document.addEventListener("click", () => document.querySelectorAll(".has-dropdown.is-active").forEach(d => d.classList.remove("is-active")));
+    document.querySelectorAll("[data-modal]").forEach(b => b.addEventListener("click", () => document.getElementById(b.dataset.modal).classList.add("is-active")));
+    document.querySelectorAll(".modal-background, .modal .delete, .modal [data-close]").forEach(b => b.addEventListener("click", () => b.closest(".modal").classList.remove("is-active")));
+    document.addEventListener("keydown", e => { if (e.key === "Escape") document.querySelectorAll(".modal.is-active").forEach(m => m.classList.remove("is-active")); });
   </script>
 </body>
 </html>

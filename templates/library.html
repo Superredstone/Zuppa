@@ -35,7 +35,7 @@
       <p class="mb-2"><span class="icon mr-1"><i class="fas fa-user-plus"></i></span>These artists are in your library but not added. Add them to match and monitor their albums:</p>
       <div class="buttons">
         {% for (name, n) in suggestions %}
-        <a class="button is-small is-primary is-outlined" href="/artists?q={{ name|urlencode }}">{{ name }} <span class="tag is-rounded ml-2">{{ n }}</span></a>
+        <a class="button is-small is-primary is-outlined" href="/artists?q={{ name|urlencode }}"><span>{{ name }}</span><span class="tag is-rounded ml-2">{{ n }}</span></a>
         {% endfor %}
       </div>
     </div>

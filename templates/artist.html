@@ -2,9 +2,9 @@
 {% block title %}{{ name }} · Zuppa{% endblock %}
 {% block content %}
 <div class="card">
-  <header class="card-header is-align-items-center">
+  <header class="card-header">
     <p class="card-header-title"><span class="icon mr-2"><i class="fas fa-user"></i></span> {{ name }} <span class="ml-2 has-text-grey has-text-weight-normal">{{ disambiguation }}</span></p>
-    <a class="button is-small mr-3" href="/artists"><span class="icon"><i class="fas fa-arrow-left"></i></span><span>Artists</span></a>
+    <a class="card-header-icon" href="/artists"><span class="button is-small"><span class="icon"><i class="fas fa-arrow-left"></i></span><span>Artists</span></span></a>
   </header>
   <div class="card-content">
     <div class="table-container">
@@ -18,7 +18,7 @@
             <td>{{ a.primary_type }}</td>
             <td>{% if a.files > 0 %}<span class="tag is-success">{{ a.files }}</span>{% else %}<span class="has-text-grey is-italic">None</span>{% endif %}</td>
             <td>{% if a.monitored %}<span class="tag is-success">Monitored</span>{% else %}<span class="has-text-grey is-italic">Not monitored</span>{% endif %}</td>
-            <td class="has-text-right">
+            <td class="is-narrow has-text-right">
               <form method="post" action="/albums/{{ a.id }}/monitor">
                 {% if a.monitored %}
                 <button class="button is-small is-warning is-outlined" title="Stop monitoring" aria-label="Stop monitoring {{ a.title }}"><span class="icon"><i class="fas fa-eye-slash"></i></span></button>

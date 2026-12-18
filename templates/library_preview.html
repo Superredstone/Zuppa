@@ -2,9 +2,9 @@
 {% block title %}Rename preview · Zuppa{% endblock %}
 {% block content %}
 <div class="card">
-  <header class="card-header is-align-items-center">
+  <header class="card-header">
     <p class="card-header-title"><span class="icon mr-2"><i class="fas fa-eye"></i></span> Rename preview</p>
-    <a class="button is-small mr-3" href="/library"><span class="icon"><i class="fas fa-arrow-left"></i></span><span>Library</span></a>
+    <a class="card-header-icon" href="/library"><span class="button is-small"><span class="icon"><i class="fas fa-arrow-left"></i></span><span>Library</span></span></a>
   </header>
   <div class="card-content">
     <p class="has-text-grey mb-4">Nothing changes until you apply. Placeholders: <code>{artist}</code> <code>{album}</code> <code>{year}</code> <code>{disc}</code> <code>{track}</code> <code>{title}</code>; the extension is added.</p>
@@ -16,25 +16,33 @@
     <div class="level is-mobile mb-4">
       <div class="level-left"><span class="level-item">{{ matched }} matched files · {{ rows.len() }} would change</span></div>
       {% if !rows.is_empty() %}
-      <div class="level-right"><button type="button" class="button is-primary level-item" onclick="document.getElementById('apply-dialog').showModal()"><span class="icon"><i class="fas fa-file-pen"></i></span><span>Apply changes</span></button></div>
+      <div class="level-right"><button type="button" class="button is-primary level-item" data-modal="apply-modal"><span class="icon"><i class="fas fa-file-pen"></i></span><span>Apply changes</span></button></div>
       {% endif %}
     </div>
-    <dialog class="box" id="apply-dialog">
-      <h5 class="title is-5">Apply {{ rows.len() }} changes?</h5>
-      <p class="mb-4">Files are moved inside the library and their tags are rewritten. Existing files are never overwritten. This can't be undone automatically.</p>
-      <div class="buttons is-right">
-        <button type="button" class="button" onclick="this.closest('dialog').close()"><span class="icon"><i class="fas fa-xmark"></i></span><span>Cancel</span></button>
-        <form method="post" action="/library/apply"><button class="button is-success"><span class="icon"><i class="fas fa-check"></i></span><span>Apply</span></button></form>
+    <div class="modal" id="apply-modal" role="dialog" aria-modal="true" aria-labelledby="apply-title">
+      <div class="modal-background"></div>
+      <div class="modal-card">
+        <header class="modal-card-head">
+          <p class="modal-card-title" id="apply-title">Apply {{ rows.len() }} changes?</p>
+          <button type="button" class="delete" aria-label="Close"></button>
+        </header>
+        <section class="modal-card-body">Files are moved inside the library and their tags are rewritten. Existing files are never overwritten. This can't be undone automatically.</section>
+        <footer class="modal-card-foot">
+          <form method="post" action="/library/apply" class="buttons">
+            <button class="button is-success"><span class="icon"><i class="fas fa-check"></i></span><span>Apply</span></button>
+            <button type="button" class="button" data-close><span class="icon"><i class="fas fa-xmark"></i></span><span>Cancel</span></button>
+          </form>
+        </footer>
       </div>
-    </dialog>
+    </div>
     <div class="table-container">
       <table class="table is-striped is-hoverable is-fullwidth">
         <thead><tr><th>Current path</th><th>New path</th><th>Tag changes</th><th>Match</th></tr></thead>
         <tbody>
           {% for r in rows %}
           <tr>
-            <td class="text-break">{{ r.from }}</td>
-            <td class="text-break">{% if let Some(to) = r.to %}{{ to }}{% else %}<span class="has-text-grey is-italic">Unchanged</span>{% endif %}</td>
+            <td class="text-break is-family-monospace is-size-7">{{ r.from }}</td>
+            <td class="text-break is-family-monospace is-size-7">{% if let Some(to) = r.to %}{{ to }}{% else %}<span class="has-text-grey is-italic">Unchanged</span>{% endif %}</td>
             <td>{% for (k, cur, new) in r.tags %}<div>{{ k }}: <span class="has-text-grey">{% if cur.is_empty() %}(none){% else %}{{ cur }}{% endif %}</span> → {{ new }}</div>{% else %}<span class="has-text-grey is-italic">None</span>{% endfor %}</td>
             <td>{% if r.confidence >= 1.0 %}<span class="tag is-success">MusicBrainz ID</span>{% else %}<span class="tag is-warning">By name</span>{% endif %}</td>
           </tr>

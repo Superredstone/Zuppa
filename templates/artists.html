@@ -19,7 +19,7 @@
             <td>{{ r.name }}</td>
             <td>{% if let Some(c) = r.country %}{{ c }}{% else %}<span class="has-text-grey is-italic">N/A</span>{% endif %}</td>
             <td class="has-text-grey">{{ r.disambiguation }}</td>
-            <td class="has-text-right">
+            <td class="is-narrow has-text-right">
               <form method="post" action="/artists">
                 <input type="hidden" name="mbid" value="{{ r.id }}">
                 <button class="button is-small is-primary is-outlined" title="Add {{ r.name }}" aria-label="Add {{ r.name }}"><span class="icon"><i class="fas fa-plus"></i></span></button>
