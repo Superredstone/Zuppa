@@ -14,65 +14,86 @@
   <link rel="stylesheet" href="/static/css/fontawesome.min.css">
   <link rel="stylesheet" href="/static/css/solid.min.css">
   <script src="/static/js/htmx.min.js" defer></script>
-  <style>.text-break { word-break: break-all; }</style>
+  <style>
+    .text-break { word-break: break-all; }
+    .app-sidebar { min-height: calc(100vh - 3.25rem); border-right: 1px solid var(--bulma-border-weak); }
+    .app-sidebar .menu { width: 13rem; }
+  </style>
 </head>
 <body>
-  <nav class="navbar has-shadow" aria-label="Main navigation">
-   <div class="container">
+  {% if let Some(u) = user %}
+  <nav class="navbar is-primary" aria-label="Main navigation">
     <div class="navbar-brand">
-      <a class="navbar-item has-text-weight-bold" href="/"><span class="icon"><i class="fas fa-bowl-food"></i></span> Zuppa</a>
-      {% if user.is_some() %}
+      <a class="navbar-item is-size-5 has-text-weight-bold" href="/"><span class="icon"><i class="fas fa-bowl-food"></i></span><span>Zuppa</span></a>
       <a role="button" class="navbar-burger" aria-label="Open menu" aria-expanded="false" data-target="nav-menu">
         <span aria-hidden="true"></span><span aria-hidden="true"></span><span aria-hidden="true"></span><span aria-hidden="true"></span>
       </a>
-      {% endif %}
     </div>
     <div id="nav-menu" class="navbar-menu">
-      {% if user.is_some() %}
-      <div class="navbar-start">
-        <a class="navbar-item" href="/artists"><span class="icon"><i class="fas fa-users"></i></span> Artists</a>
-        <a class="navbar-item" href="/library"><span class="icon"><i class="fas fa-folder-open"></i></span> Library</a>
+      <div class="navbar-start is-hidden-tablet">
+        <a class="navbar-item" href="/"><span class="icon"><i class="fas fa-house"></i></span><span>Home</span></a>
+        <a class="navbar-item" href="/artists"><span class="icon"><i class="fas fa-users"></i></span><span>Artists</span></a>
+        <a class="navbar-item" href="/library"><span class="icon"><i class="fas fa-folder-open"></i></span><span>Library</span></a>
       </div>
-      {% endif %}
       <div class="navbar-end">
-        {% if let Some(u) = user %}
-        <div class="navbar-item has-dropdown">
-          <a class="navbar-link" role="button" aria-haspopup="true"><span class="icon"><i class="fas fa-user"></i></span> {{ u.username }}</a>
-          <div class="navbar-dropdown is-right">
-            <button id="theme-toggle" class="navbar-item button is-ghost is-fullwidth is-justify-content-flex-start"><span class="icon"><i class="fas fa-circle-half-stroke"></i></span> Toggle theme</button>
+        <div class="navbar-item">
+          <div class="buttons">
+            <button class="button is-primary theme-toggle" title="Toggle theme" aria-label="Toggle theme"><span class="icon"><i class="fas fa-circle-half-stroke"></i></span></button>
             <form method="post" action="/logout">
-              <button class="navbar-item button is-ghost is-fullwidth is-justify-content-flex-start"><span class="icon"><i class="fas fa-right-from-bracket"></i></span> Log out</button>
+              <button class="button is-primary" title="Log out {{ u.username }}"><span class="icon"><i class="fas fa-right-from-bracket"></i></span><span>{{ u.username }}</span></button>
             </form>
           </div>
         </div>
-        {% else %}
-        <div class="navbar-item">
-          <button id="theme-toggle" class="button" aria-label="Toggle theme"><span class="icon"><i class="fas fa-circle-half-stroke"></i></span></button>
-        </div>
-        {% endif %}
       </div>
     </div>
-   </div>
   </nav>
-
-  <main class="section"><div class="container">{% block content %}{% endblock %}</div></main>
+  <div class="columns is-gapless mb-0">
+    <aside class="column is-narrow is-hidden-mobile app-sidebar">
+      <div class="menu p-4">
+        <p class="menu-label">Music</p>
+        <ul class="menu-list">
+          <li><a href="/"><span class="icon"><i class="fas fa-house"></i></span> Home</a></li>
+          <li><a href="/artists"><span class="icon"><i class="fas fa-users"></i></span> Artists</a></li>
+        </ul>
+        <p class="menu-label">Files</p>
+        <ul class="menu-list">
+          <li><a href="/library"><span class="icon"><i class="fas fa-folder-open"></i></span> Library</a></li>
+          <li><a href="/library/preview"><span class="icon"><i class="fas fa-file-pen"></i></span> Rename</a></li>
+        </ul>
+        <p class="menu-label">System</p>
+        <ul class="menu-list">
+          <li><a href="/setup/qbittorrent"><span class="icon"><i class="fas fa-download"></i></span> qBittorrent</a></li>
+        </ul>
+      </div>
+    </aside>
+    <main class="column"><div class="section">
+  {% else %}
+  <section class="hero is-fullheight is-primary">
+    <div class="hero-head">
+      <div class="level is-mobile p-4">
+        <div class="level-left"><span class="level-item title is-4"><span class="icon mr-2"><i class="fas fa-bowl-food"></i></span>Zuppa</span></div>
+        <div class="level-right"><button class="level-item button is-primary theme-toggle" aria-label="Toggle theme"><span class="icon"><i class="fas fa-circle-half-stroke"></i></span></button></div>
+      </div>
+    </div>
+    <div class="hero-body"><div class="container">
+  {% endif %}
+  {% block content %}{% endblock %}
+  {% if user.is_some() %}</div></main></div>{% else %}</div></div></section>{% endif %}
 
   <script>
-    document.getElementById("theme-toggle").addEventListener("click", () => {
+    document.querySelectorAll(".theme-toggle").forEach(b => b.addEventListener("click", () => {
       const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
       document.documentElement.dataset.theme = t;
       try { localStorage.theme = t; } catch (e) {}
-    });
+    }));
     document.querySelectorAll(".navbar-burger").forEach(b => b.addEventListener("click", () => {
       const open = b.classList.toggle("is-active");
       document.getElementById(b.dataset.target).classList.toggle("is-active", open);
       b.setAttribute("aria-expanded", open);
     }));
-    document.querySelectorAll(".has-dropdown > .navbar-link").forEach(l => l.addEventListener("click", e => {
-      e.stopPropagation();
-      l.parentElement.classList.toggle("is-active");
-    }));
-    document.addEventListener("click", () => document.querySelectorAll(".has-dropdown.is-active").forEach(d => d.classList.remove("is-active")));
+    document.querySelectorAll(".menu-list a").forEach(a => {
+      if (a.pathname === location.pathname) { a.classList.add("is-active"); a.setAttribute("aria-current", "page"); }
+    });
     document.querySelectorAll("[data-modal]").forEach(b => b.addEventListener("click", () => document.getElementById(b.dataset.modal).classList.add("is-active")));
     document.querySelectorAll(".modal-background, .modal .delete, .modal [data-close]").forEach(b => b.addEventListener("click", () => b.closest(".modal").classList.remove("is-active")));
     document.addEventListener("keydown", e => { if (e.key === "Escape") document.querySelectorAll(".modal.is-active").forEach(m => m.classList.remove("is-active")); });

@@ -1,35 +1,33 @@
 {% extends "base.html" %}
 {% block title %}Connect qBittorrent · Zuppa{% endblock %}
 {% block content %}
-<div class="columns is-centered">
+<div class="columns">
   <div class="column is-two-thirds-tablet is-half-desktop">
-    <div class="card">
-      <header class="card-header">
-        <p class="card-header-title"><span class="icon mr-2"><i class="fas fa-download"></i></span> Connect qBittorrent</p>
-        <span class="card-header-icon"><span class="tag">Step 2 of 2</span></span>
-      </header>
-      <div class="card-content">
-        <p class="has-text-grey mb-4">Zuppa sends torrents to qBittorrent and imports them when they finish. Enable the Web UI in qBittorrent first.</p>
-        {% if let Some(e) = error %}<div class="notification is-danger" role="alert">{{ e }}</div>{% endif %}
-        <form method="post" action="/setup/qbittorrent">
-          <div class="field">
-            <label class="label" for="url">Web UI address</label>
-            <div class="control"><input class="input" id="url" name="url" type="url" value="{{ url }}" required></div>
-          </div>
-          <div class="field">
+    <span class="tag is-primary mb-3">Step 2 of 2</span>
+    <h1 class="title">Connect qBittorrent</h1>
+    <p class="subtitle is-6 has-text-grey">Zuppa sends torrents to qBittorrent and imports them when they finish. Enable the Web UI in qBittorrent first.</p>
+    <div class="box">
+      {% if let Some(e) = error %}<div class="notification is-danger" role="alert">{{ e }}</div>{% endif %}
+      <form method="post" action="/setup/qbittorrent">
+        <div class="field">
+          <label class="label" for="url">Web UI address</label>
+          <div class="control has-icons-left"><input class="input" id="url" name="url" type="url" value="{{ url }}" required><span class="icon is-left"><i class="fas fa-link"></i></span></div>
+        </div>
+        <div class="columns">
+          <div class="column field mb-0">
             <label class="label" for="username">Username</label>
             <div class="control"><input class="input" id="username" name="username" value="{{ username }}" autocomplete="off"></div>
           </div>
-          <div class="field">
+          <div class="column field">
             <label class="label" for="password">Password</label>
             <div class="control"><input class="input" id="password" name="password" type="password" autocomplete="off"></div>
           </div>
-          <div class="field is-grouped is-grouped-right">
-            <div class="control"><a class="button is-text" href="/">Skip for now</a></div>
-            <div class="control"><button class="button is-primary"><span class="icon"><i class="fas fa-plug"></i></span><span>Test and save</span></button></div>
-          </div>
-        </form>
-      </div>
+        </div>
+        <div class="buttons is-right">
+          <a class="button is-text" href="/">Skip for now</a>
+          <button class="button is-primary"><span class="icon"><i class="fas fa-plug"></i></span><span>Test and save</span></button>
+        </div>
+      </form>
     </div>
   </div>
 </div>

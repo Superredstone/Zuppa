@@ -1,60 +1,65 @@
 {% extends "base.html" %}
 {% block title %}Artists · Zuppa{% endblock %}
 {% block content %}
-<div class="card mb-5">
-  <header class="card-header"><p class="card-header-title"><span class="icon mr-2"><i class="fas fa-magnifying-glass"></i></span> Add artist</p></header>
-  <div class="card-content">
-    <form method="get" action="/artists" class="field has-addons mb-4">
-      <div class="control is-expanded"><input class="input" name="q" value="{{ q }}" placeholder="Search MusicBrainz" aria-label="Artist name" required></div>
-      <div class="control"><button class="button is-primary"><span class="icon"><i class="fas fa-magnifying-glass"></i></span><span>Search</span></button></div>
+<div class="level">
+  <div class="level-left"><div class="level-item"><div>
+    <h1 class="title">Artists</h1>
+    <p class="subtitle is-6 has-text-grey">{{ artists.len() }} in your collection</p>
+  </div></div></div>
+  <div class="level-right"><div class="level-item">
+    <form method="get" action="/artists" class="field has-addons">
+      <div class="control has-icons-left"><input class="input" name="q" value="{{ q }}" placeholder="Add artist from MusicBrainz" aria-label="Artist name" required><span class="icon is-left"><i class="fas fa-magnifying-glass"></i></span></div>
+      <div class="control"><button class="button is-primary">Search</button></div>
     </form>
-    {% if let Some(e) = error %}<div class="notification is-danger" role="alert">{{ e }}</div>{% endif %}
-    {% if !results.is_empty() %}
-    <div class="table-container">
-      <table class="table is-striped is-hoverable is-fullwidth">
-        <thead><tr><th>Name</th><th>Country</th><th></th><th></th></tr></thead>
-        <tbody>
-          {% for r in results %}
-          <tr>
-            <td>{{ r.name }}</td>
-            <td>{% if let Some(c) = r.country %}{{ c }}{% else %}<span class="has-text-grey is-italic">N/A</span>{% endif %}</td>
-            <td class="has-text-grey">{{ r.disambiguation }}</td>
-            <td class="is-narrow has-text-right">
-              <form method="post" action="/artists">
-                <input type="hidden" name="mbid" value="{{ r.id }}">
-                <button class="button is-small is-primary is-outlined" title="Add {{ r.name }}" aria-label="Add {{ r.name }}"><span class="icon"><i class="fas fa-plus"></i></span></button>
-              </form>
-            </td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    {% else if !q.is_empty() && error.is_none() %}
-    <p class="has-text-grey">No artists found.</p>
-    {% endif %}
-  </div>
+  </div></div>
 </div>
 
-<div class="card">
-  <header class="card-header"><p class="card-header-title"><span class="icon mr-2"><i class="fas fa-users"></i></span> Artists</p></header>
-  <div class="card-content">
-    <div class="table-container">
-      <table class="table is-striped is-hoverable is-fullwidth">
-        <thead><tr><th>Name</th><th>Albums</th><th>Monitored</th></tr></thead>
-        <tbody>
-          {% for a in artists %}
-          <tr>
-            <td><a href="/artists/{{ a.id }}">{{ a.name }}</a> <span class="has-text-grey">{{ a.disambiguation }}</span></td>
-            <td>{{ a.albums }}</td>
-            <td>{{ a.monitored }}</td>
-          </tr>
-          {% else %}
-          <tr><td colspan="3" class="has-text-grey">No artists yet. Search above to add one.</td></tr>
-          {% endfor %}
-        </tbody>
-      </table>
+{% if let Some(e) = error %}<div class="notification is-danger" role="alert">{{ e }}</div>{% endif %}
+{% if !results.is_empty() %}
+<div class="box">
+  <p class="heading mb-3">Search results for “{{ q }}”</p>
+  {% for r in results %}
+  <article class="media">
+    <div class="media-left"><span class="icon is-medium has-text-grey"><i class="fas fa-user fa-lg"></i></span></div>
+    <div class="media-content">
+      <p><strong>{{ r.name }}</strong>{% if let Some(c) = r.country %} <span class="tag">{{ c }}</span>{% endif %}</p>
+      <p class="is-size-7 has-text-grey">{{ r.disambiguation }}</p>
     </div>
-  </div>
+    <div class="media-right">
+      <form method="post" action="/artists">
+        <input type="hidden" name="mbid" value="{{ r.id }}">
+        <button class="button is-small is-primary" aria-label="Add {{ r.name }}"><span class="icon"><i class="fas fa-plus"></i></span><span>Add</span></button>
+      </form>
+    </div>
+  </article>
+  {% endfor %}
 </div>
+{% else if !q.is_empty() && error.is_none() %}
+<div class="notification">No artists found for “{{ q }}”.</div>
+{% endif %}
+
+{% if artists.is_empty() %}
+<section class="hero is-medium">
+  <div class="hero-body has-text-centered">
+    <span class="icon is-large has-text-grey-light mb-4"><i class="fas fa-users fa-3x"></i></span>
+    <p class="title is-5">No artists yet</p>
+    <p class="subtitle is-6 has-text-grey">Search MusicBrainz above to add your first one.</p>
+  </div>
+</section>
+{% else %}
+<div class="columns is-multiline">
+  {% for a in artists %}
+  <div class="column is-half-tablet is-one-third-desktop is-one-quarter-widescreen">
+    <a class="box" href="/artists/{{ a.id }}">
+      <p class="title is-6 mb-1">{{ a.name }}</p>
+      <p class="is-size-7 has-text-grey mb-3">{{ a.disambiguation }}&nbsp;</p>
+      <div class="tags">
+        <span class="tag">{{ a.albums }} albums</span>
+        <span class="tag is-success">{{ a.monitored }} monitored</span>
+      </div>
+    </a>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
 {% endblock %}

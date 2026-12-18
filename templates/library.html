@@ -1,55 +1,75 @@
 {% extends "base.html" %}
 {% block title %}Library · Zuppa{% endblock %}
 {% block content %}
-<div class="card">
-  <header class="card-header"><p class="card-header-title"><span class="icon mr-2"><i class="fas fa-folder-open"></i></span> Library</p></header>
-  <div class="card-content">
-    <p class="has-text-grey mb-4">Scanning only reads the folder; Zuppa does not change your files.</p>
-    <form method="post" action="/library" class="field has-addons">
-      <div class="control is-expanded"><input class="input" name="path" value="{{ path }}" aria-label="Library folder" required></div>
-      <div class="control"><button class="button is-primary"{% if scanning %} disabled{% endif %}><span class="icon"><i class="fas fa-rotate"></i></span><span>Save and scan</span></button></div>
-    </form>
-    <form method="post" action="/library/acoustid" class="field has-addons mb-4">
-      <div class="control is-expanded"><input class="input" name="key" type="password" autocomplete="off" aria-label="AcoustID API key"
-             placeholder="{% if acoustid_key %}AcoustID key saved; enter a new one to replace it{% else %}AcoustID API key (optional, from acoustid.org/new-application){% endif %}"></div>
-      <div class="control"><button class="button is-primary is-outlined"><span class="icon"><i class="fas fa-fingerprint"></i></span><span>Save key</span></button></div>
-    </form>
-    {% if scanning %}
-    <div hx-get="/library" hx-trigger="every 3s" hx-select="main" hx-target="main" hx-swap="outerHTML">
-      <span class="tag is-info">Scanning…</span>
-    </div>
-    {% else if !last_scan.is_empty() %}
-    <p class="mb-4">{{ last_scan }}</p>
-    {% endif %}
-    {% if tagged.0 > 0 %}
-    <p class="mb-4">
-      {{ tagged.0 }} files · {{ tagged.1 }} with artist, album and title
-      {% if tagged.1 < tagged.0 %}<span class="tag is-warning">{{ tagged.0 - tagged.1 }} need tags</span>{% endif %}
-      · {{ tagged.2 }} with MusicBrainz IDs
-      · {{ tagged.3 }} matched to an <a href="/artists">added artist's</a> album
-      {% if tagged.3 > 0 %}· <a href="/library/preview">Preview rename</a>{% endif %}
-    </p>
-    {% endif %}
-    {% if !suggestions.is_empty() %}
-    <div class="notification is-info is-light">
-      <p class="mb-2"><span class="icon mr-1"><i class="fas fa-user-plus"></i></span>These artists are in your library but not added. Add them to match and monitor their albums:</p>
-      <div class="buttons">
-        {% for (name, n) in suggestions %}
-        <a class="button is-small is-primary is-outlined" href="/artists?q={{ name|urlencode }}"><span>{{ name }}</span><span class="tag is-rounded ml-2">{{ n }}</span></a>
-        {% endfor %}
-      </div>
-    </div>
-    {% endif %}
-    {% if !formats.is_empty() %}
-    <div class="table-container">
-      <table class="table is-striped is-hoverable is-fullwidth">
-        <thead><tr><th>Format</th><th>Files</th></tr></thead>
-        <tbody>
-          {% for (f, n) in formats %}<tr><td>{{ f }}</td><td>{{ n }}</td></tr>{% endfor %}
-        </tbody>
-      </table>
-    </div>
-    {% endif %}
+<div id="library">
+<div class="level">
+  <div class="level-left"><div class="level-item"><div>
+    <h1 class="title">Library</h1>
+    <p class="subtitle is-6 has-text-grey">Scanning only reads the folder; Zuppa does not change your files.</p>
+  </div></div></div>
+  {% if tagged.3 > 0 %}
+  <div class="level-right"><div class="level-item"><a class="button is-primary" href="/library/preview"><span class="icon"><i class="fas fa-file-pen"></i></span><span>Preview rename</span></a></div></div>
+  {% endif %}
+</div>
+
+{% if scanning %}
+<div hx-get="/library" hx-trigger="every 3s" hx-select="#library" hx-target="#library" hx-swap="outerHTML">
+  <div class="notification is-info"><span class="icon"><i class="fas fa-rotate fa-spin"></i></span> Scanning your library…</div>
+  <progress class="progress is-small is-info mb-5" max="100"></progress>
+</div>
+{% else if !last_scan.is_empty() %}
+<div class="notification">{{ last_scan }}</div>
+{% endif %}
+
+{% if tagged.0 > 0 %}
+<div class="box">
+  <nav class="level">
+    <div class="level-item has-text-centered"><div><p class="heading">Files</p><p class="title">{{ tagged.0 }}</p></div></div>
+    <div class="level-item has-text-centered"><div><p class="heading">Fully tagged</p><p class="title">{{ tagged.1 }}</p>
+      {% if tagged.1 < tagged.0 %}<span class="tag is-warning">{{ tagged.0 - tagged.1 }} need tags</span>{% endif %}</div></div>
+    <div class="level-item has-text-centered"><div><p class="heading">MusicBrainz IDs</p><p class="title">{{ tagged.2 }}</p></div></div>
+    <div class="level-item has-text-centered"><div><p class="heading">Matched to <a href="/artists">artists</a></p><p class="title">{{ tagged.3 }}</p></div></div>
+  </nav>
+  {% if !formats.is_empty() %}
+  <div class="field is-grouped is-grouped-multiline is-justify-content-center">
+    {% for (f, n) in formats %}
+    <div class="control"><div class="tags has-addons"><span class="tag is-primary">{{ f }}</span><span class="tag">{{ n }}</span></div></div>
+    {% endfor %}
   </div>
+  {% endif %}
+</div>
+{% endif %}
+
+{% if !suggestions.is_empty() %}
+<div class="box">
+  <p class="title is-6"><span class="icon has-text-info"><i class="fas fa-user-plus"></i></span> Found in your library</p>
+  <p class="subtitle is-7 has-text-grey">These artists aren't added yet. Add them to match and monitor their albums.</p>
+  <div class="buttons">
+    {% for (name, n) in suggestions %}
+    <a class="button is-small" href="/artists?q={{ name|urlencode }}"><span>{{ name }}</span><span class="tag is-rounded is-info ml-2">{{ n }}</span></a>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
+<div class="box">
+  <p class="title is-6">Settings</p>
+  <form method="post" action="/library" class="field">
+    <label class="label" for="lib-path">Library folder</label>
+    <div class="field has-addons">
+      <div class="control is-expanded has-icons-left"><input class="input" id="lib-path" name="path" value="{{ path }}" required><span class="icon is-left"><i class="fas fa-folder"></i></span></div>
+      <div class="control"><button class="button is-primary"{% if scanning %} disabled{% endif %}><span class="icon"><i class="fas fa-rotate"></i></span><span>Save and scan</span></button></div>
+    </div>
+  </form>
+  <form method="post" action="/library/acoustid" class="field">
+    <label class="label" for="acoustid">AcoustID API key</label>
+    <div class="field has-addons mb-1">
+      <div class="control is-expanded has-icons-left"><input class="input" id="acoustid" name="key" type="password" autocomplete="off"
+             placeholder="{% if acoustid_key %}Saved; enter a new one to replace it{% else %}Optional{% endif %}"><span class="icon is-left"><i class="fas fa-fingerprint"></i></span></div>
+      <div class="control"><button class="button">Save key</button></div>
+    </div>
+    <p class="help">Get one at acoustid.org/new-application to match untagged files by fingerprint.</p>
+  </form>
+</div>
 </div>
 {% endblock %}

@@ -3,27 +3,23 @@
 {% block content %}
 <div class="columns is-centered">
   <div class="column is-half-tablet is-one-third-desktop">
-    <div class="card">
-      <header class="card-header">
-        <p class="card-header-title"><span class="icon mr-2"><i class="fas {% if setup %}fa-user-plus{% else %}fa-right-to-bracket{% endif %}"></i></span>
-          {% if setup %}Create the admin account{% else %}Log in{% endif %}</p>
-        {% if setup %}<span class="card-header-icon"><span class="tag">Step 1 of 2</span></span>{% endif %}
-      </header>
-      <div class="card-content">
-        {% if let Some(e) = error %}<div class="notification is-danger" role="alert">{{ e }}</div>{% endif %}
-        <form method="post" action="{% if setup %}/setup{% else %}/login{% endif %}">
-          <div class="field">
-            <label class="label" for="username">Username</label>
-            <div class="control has-icons-left"><input class="input" id="username" name="username" autocomplete="username" required autofocus><span class="icon is-left"><i class="fas fa-user"></i></span></div>
-          </div>
-          <div class="field">
-            <label class="label" for="password">Password</label>
-            <div class="control has-icons-left"><input class="input" id="password" name="password" type="password" required
-                   {% if setup %}minlength="8" autocomplete="new-password"{% else %}autocomplete="current-password"{% endif %}><span class="icon is-left"><i class="fas fa-lock"></i></span></div>
-          </div>
-          <button class="button is-primary is-fullwidth"><span class="icon"><i class="fas fa-check"></i></span><span>{% if setup %}Create{% else %}Log in{% endif %}</span></button>
-        </form>
-      </div>
+    <h1 class="title has-text-centered">{% if setup %}Welcome{% else %}Welcome back{% endif %}</h1>
+    <p class="subtitle has-text-centered">{% if setup %}Step 1 of 2 · create the admin account{% else %}Log in to continue{% endif %}</p>
+    <div class="box">
+      {% if let Some(e) = error %}<div class="notification is-danger" role="alert">{{ e }}</div>{% endif %}
+      <form method="post" action="{% if setup %}/setup{% else %}/login{% endif %}">
+        <div class="field">
+          <label class="label" for="username">Username</label>
+          <div class="control has-icons-left"><input class="input" id="username" name="username" autocomplete="username" required autofocus><span class="icon is-left"><i class="fas fa-user"></i></span></div>
+        </div>
+        <div class="field">
+          <label class="label" for="password">Password</label>
+          <div class="control has-icons-left"><input class="input" id="password" name="password" type="password" required
+                 {% if setup %}minlength="8" autocomplete="new-password"{% else %}autocomplete="current-password"{% endif %}><span class="icon is-left"><i class="fas fa-lock"></i></span></div>
+          {% if setup %}<p class="help">At least 8 characters.</p>{% endif %}
+        </div>
+        <div class="field mt-5"><button class="button is-primary is-fullwidth">{% if setup %}Create account{% else %}Log in{% endif %}</button></div>
+      </form>
     </div>
   </div>
 </div>

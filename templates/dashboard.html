@@ -1,7 +1,23 @@
 {% extends "base.html" %}
 {% block content %}
-<div class="card">
-  <header class="card-header"><p class="card-header-title"><span class="icon mr-2"><i class="fas fa-gauge"></i></span> Dashboard</p></header>
-  <div class="card-content has-text-grey">Add <a href="/artists">artists</a> to monitor their albums, or <a href="/library">scan</a> your existing library.</div>
+<h1 class="title">Welcome to Zuppa</h1>
+<p class="subtitle has-text-grey">Your music, organized.</p>
+<div class="columns">
+  <div class="column">
+    <a class="box" href="/artists">
+      <article class="media">
+        <div class="media-left"><span class="icon is-large has-text-primary"><i class="fas fa-users fa-2x"></i></span></div>
+        <div class="media-content"><p class="title is-5">Artists</p><p class="has-text-grey">Add artists and monitor their albums.</p></div>
+      </article>
+    </a>
+  </div>
+  <div class="column">
+    <a class="box" href="/library">
+      <article class="media">
+        <div class="media-left"><span class="icon is-large has-text-primary"><i class="fas fa-folder-open fa-2x"></i></span></div>
+        <div class="media-content"><p class="title is-5">Library</p><p class="has-text-grey">Scan your existing music folder.</p></div>
+      </article>
+    </a>
+  </div>
 </div>
 {% endblock %}
