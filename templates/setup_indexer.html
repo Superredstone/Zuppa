@@ -7,6 +7,7 @@
     <p class="subtitle is-6 has-text-grey">Zuppa searches for releases through a Torznab feed. In Prowlarr, copy an indexer's Torznab URL (it ends in <code>/api</code>); in Jackett, use the "all" feed to search every indexer at once.</p>
     <div class="box">
       {% if let Some(e) = error %}<div class="notification is-danger" role="alert">{{ e }}</div>{% endif %}
+      {% if let Some(m) = ok %}<div class="notification is-success" role="status">{{ m }}</div>{% endif %}
       <form method="post" action="/setup/indexer">
         <div class="field">
           <label class="label" for="url">Torznab URL</label>
@@ -14,11 +15,12 @@
         </div>
         <div class="field">
           <label class="label" for="api_key">API key</label>
-          <div class="control has-icons-left"><input class="input" id="api_key" name="api_key" type="password" autocomplete="off" required><span class="icon is-left"><i class="fas fa-key"></i></span></div>
+          <div class="control has-icons-left"><input class="input" id="api_key" name="api_key" type="password" autocomplete="off"{% if saved %} placeholder="Saved, leave blank to keep"{% else %} required{% endif %}><span class="icon is-left"><i class="fas fa-key"></i></span></div>
         </div>
         <div class="buttons is-right">
           <a class="button is-text" href="/">Cancel</a>
-          <button class="button is-primary"><span class="icon"><i class="fas fa-plug"></i></span><span>Test and save</span></button>
+          <button class="button" name="action" value="test"><span class="icon"><i class="fas fa-plug"></i></span><span>Test</span></button>
+          <button class="button is-primary" name="action" value="save"><span class="icon"><i class="fas fa-floppy-disk"></i></span><span>Save</span></button>
         </div>
       </form>
     </div>

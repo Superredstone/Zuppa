@@ -8,6 +8,7 @@
     <p class="subtitle is-6 has-text-grey">Zuppa sends torrents to qBittorrent and imports them when they finish. Enable the Web UI in qBittorrent first.</p>
     <div class="box">
       {% if let Some(e) = error %}<div class="notification is-danger" role="alert">{{ e }}</div>{% endif %}
+      {% if let Some(m) = ok %}<div class="notification is-success" role="status">{{ m }}</div>{% endif %}
       <form method="post" action="/setup/qbittorrent">
         <div class="field">
           <label class="label" for="url">Web UI address</label>
@@ -20,12 +21,13 @@
           </div>
           <div class="column field">
             <label class="label" for="password">Password</label>
-            <div class="control"><input class="input" id="password" name="password" type="password" autocomplete="off"></div>
+            <div class="control"><input class="input" id="password" name="password" type="password" autocomplete="off"{% if saved %} placeholder="Saved, leave blank to keep"{% endif %}></div>
           </div>
         </div>
         <div class="buttons is-right">
           <a class="button is-text" href="/">Skip for now</a>
-          <button class="button is-primary"><span class="icon"><i class="fas fa-plug"></i></span><span>Test and save</span></button>
+          <button class="button" name="action" value="test"><span class="icon"><i class="fas fa-plug"></i></span><span>Test</span></button>
+          <button class="button is-primary" name="action" value="save"><span class="icon"><i class="fas fa-floppy-disk"></i></span><span>Save</span></button>
         </div>
       </form>
     </div>
