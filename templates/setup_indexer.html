@@ -17,6 +17,16 @@
           <label class="label" for="api_key">API key</label>
           <div class="control has-icons-left"><input class="input" id="api_key" name="api_key" type="password" autocomplete="off"{% if saved %} placeholder="Saved, leave blank to keep"{% else %} required{% endif %}><span class="icon is-left"><i class="fas fa-key"></i></span></div>
         </div>
+        {% if !indexers.is_empty() %}
+        <div class="field">
+          <input type="hidden" name="listed" value="1">
+          <label class="label">Search these Prowlarr indexers</label>
+          {% for (i, name, on) in indexers %}
+          <label class="checkbox is-block"><input type="checkbox" name="ids" value="{{ i }}"{% if on %} checked{% endif %}> {{ name }}</label>
+          {% endfor %}
+          <p class="help">Album searches query each ticked indexer and merge the results.</p>
+        </div>
+        {% endif %}
         <div class="buttons is-right">
           <a class="button is-text" href="/">Cancel</a>
           <button class="button" name="action" value="test"><span class="icon"><i class="fas fa-plug"></i></span><span>Test</span></button>

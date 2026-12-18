@@ -3,7 +3,7 @@ use anyhow::Context;
 use askama::Template;
 use axum::{
     Form, Router,
-    extract::{Path, Query, RawQuery, State},
+    extract::{Path, Query, State},
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
@@ -335,29 +335,22 @@ async fn album(
 #[template(path = "album_search.html")]
 struct SearchModal {
     id: i64,
-    /// Prowlarr indexers as (id, name); empty for other Torznab feeds.
-    indexers: Vec<(i64, String)>,
-    error: Option<String>,
 }
 
-/// Prowlarr base URL and its enabled indexers, when the configured feed is a Prowlarr one.
-async fn prowlarr(url: &str, key: &str) -> anyhow::Result<Option<(String, Vec<(i64, String)>)>> {
+/// For a Prowlarr feed: its base URL and enabled indexers as (id, name, used), where
+/// `indexer.ids` (comma-separated, set on the Indexer page) picks the used ones; unset means all.
+pub async fn prowlarr_indexers(db: &PgPool, url: &str, key: &str) -> anyhow::Result<Option<(String, Vec<(i64, String, bool)>)>> {
     use crate::sources::torznab;
     let Some(base) = torznab::prowlarr_base(url) else { return Ok(None) };
     let list = torznab::prowlarr_indexers(base, key).await.context("Could not list Prowlarr indexers")?;
+    let picked: Option<Vec<i64>> = setting(db, "indexer.ids").await?.map(|v| v.split(',').filter_map(|i| i.parse().ok()).collect());
+    let list = list.into_iter().map(|(i, n)| { let on = picked.as_ref().is_none_or(|p| p.contains(&i)); (i, n, on) }).collect();
     Ok(Some((base.to_owned(), list)))
 }
 
-/// htmx fragment: the search modal with indexer checkboxes; it loads its results itself.
-async fn search_modal(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
-    let mut page = SearchModal { id, indexers: vec![], error: None };
-    if let (Some(url), Some(key)) = (setting(&s.db, "indexer.url").await?, setting(&s.db, "indexer.api_key").await?) {
-        match prowlarr(&url, &key).await {
-            Ok(p) => page.indexers = p.map(|(_, l)| l).unwrap_or_default(),
-            Err(e) => page.error = Some(format!("{e:#}; searching the configured feed only.")),
-        }
-    }
-    render(page)
+/// htmx fragment: the search modal; it loads its results itself so it opens at once.
+async fn search_modal(_: User, Path(id): Path<i64>) -> Result<Response, AppError> {
+    render(SearchModal { id })
 }
 
 #[derive(Template)]
@@ -369,13 +362,7 @@ struct SearchResults {
 }
 
 /// htmx fragment: results for the album, matches first by score.
-/// With Prowlarr, `?ids=2&ids=3` limits the search to those indexers.
-async fn interactive_search(
-    _: User,
-    State(s): State<AppState>,
-    Path(id): Path<i64>,
-    RawQuery(q): RawQuery,
-) -> Result<Response, AppError> {
+async fn interactive_search(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
     use crate::sources::torznab;
     let (artist, album): (String, String) = sqlx::query_as(
         "SELECT a.name, r.title FROM release_groups r JOIN artists a ON a.id = r.artist_id WHERE r.id = $1",
@@ -388,14 +375,17 @@ async fn interactive_search(
         page.errors.push("No indexer configured; set one up in Settings.".into());
         return render(page);
     };
-    // (label, feed URL) to search; the modal already reported a failed Prowlarr listing
+    // (label, feed URL) to search: the indexers picked on the Indexer page, or the feed itself
     let mut feeds = vec![("Indexer".to_string(), url.clone())];
-    if let Ok(Some((base, list))) = prowlarr(&url, &key).await {
-        let picked: Vec<i64> = q.unwrap_or_default().split('&').filter_map(|p| p.strip_prefix("ids=")?.parse().ok()).collect();
-        feeds = list.into_iter().filter(|(i, _)| picked.contains(i)).map(|(i, n)| (n, format!("{base}/{i}/api"))).collect();
-        if feeds.is_empty() {
-            page.errors.push("Tick at least one indexer.".into());
+    match prowlarr_indexers(&s.db, &url, &key).await {
+        Ok(Some((base, list))) => {
+            feeds = list.into_iter().filter(|x| x.2).map(|(i, n, _)| (n, format!("{base}/{i}/api"))).collect();
+            if feeds.is_empty() {
+                page.errors.push("No indexer is selected; pick some on the Indexer page.".into());
+            }
         }
+        Ok(None) => {}
+        Err(e) => page.errors.push(format!("{e:#}; searching the configured feed only.")),
     }
     let query = format!("{artist} {album}");
     let mut jobs = tokio::task::JoinSet::new();

@@ -6,15 +6,7 @@
       <button class="delete" aria-label="close" onclick="document.getElementById('search-modal').remove()"></button>
     </header>
     <section class="modal-card-body">
-  {% if let Some(e) = error %}<div class="notification is-warning is-light">{{ e }}</div>{% endif %}
-  <form class="field is-grouped is-grouped-multiline is-align-items-center mb-4" hx-get="/albums/{{ id }}/search/results" hx-target="#search-table" hx-trigger="load, submit" hx-indicator="#search-loading">
-    {% for (i, name) in indexers %}
-    <label class="checkbox control"><input type="checkbox" name="ids" value="{{ i }}" checked> {{ name }}</label>
-    {% endfor %}
-    {% if !indexers.is_empty() %}
-    <div class="control"><button class="button is-small"><span class="icon"><i class="fas fa-magnifying-glass"></i></span><span>Search</span></button></div>
-    {% endif %}
-  </form>
+  <div hx-get="/albums/{{ id }}/search/results" hx-trigger="load" hx-target="#search-table" hx-indicator="#search-loading"></div>
   <progress id="search-loading" class="progress is-small is-primary htmx-indicator" aria-label="Searching"></progress>
   <div id="search-table"></div>
     </section>
