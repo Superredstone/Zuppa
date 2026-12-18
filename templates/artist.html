@@ -9,10 +9,11 @@
   <div class="card-content">
     <div class="table-container">
       <table class="table is-striped is-hoverable is-fullwidth">
-        <thead><tr><th>Year</th><th>Title</th><th>Type</th><th>Files</th><th>Status</th><th></th></tr></thead>
+        <thead><tr><th></th><th>Year</th><th>Title</th><th>Type</th><th>Files</th><th>Status</th><th></th></tr></thead>
         <tbody>
           {% for a in albums %}
           <tr>
+            <td class="is-narrow"><figure class="image is-48x48"><img src="https://coverartarchive.org/release-group/{{ a.mbid }}/front-250" alt="" loading="lazy" onerror="this.remove()"></figure></td>
             <td>{{ a.first_release_date|truncate(4) }}</td>
             <td>{{ a.title }}</td>
             <td>{{ a.primary_type }}</td>
@@ -29,7 +30,7 @@
             </td>
           </tr>
           {% else %}
-          <tr><td colspan="6" class="has-text-grey">MusicBrainz lists no albums or EPs for this artist.</td></tr>
+          <tr><td colspan="7" class="has-text-grey">MusicBrainz lists no albums or EPs for this artist.</td></tr>
           {% endfor %}
         </tbody>
       </table>

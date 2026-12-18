@@ -125,6 +125,7 @@ async fn add_artist(_: User, State(s): State<AppState>, Form(f): Form<AddForm>) 
 #[derive(sqlx::FromRow)]
 struct AlbumRow {
     id: i64,
+    mbid: String,
     title: String,
     primary_type: String,
     first_release_date: String,
@@ -151,7 +152,7 @@ async fn artist(user: User, State(s): State<AppState>, Path(id): Path<i64>) -> R
         return Ok(Redirect::to("/artists").into_response());
     };
     let albums = sqlx::query_as(
-        "SELECT r.id, r.title, r.primary_type, r.first_release_date, r.monitored, count(f.id) AS files
+        "SELECT r.id, r.mbid::text AS mbid, r.title, r.primary_type, r.first_release_date, r.monitored, count(f.id) AS files
          FROM release_groups r LEFT JOIN files f ON f.release_group_id = r.id
          WHERE r.artist_id = $1 GROUP BY r.id ORDER BY r.first_release_date, r.title",
     )
