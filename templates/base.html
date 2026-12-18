@@ -19,17 +19,24 @@
   <nav class="navbar lg:navbar-expand bg-2">
     <div class="container-fluid">
       <a class="navbar-brand d-flex align-items-center" href="/"><i class="fas fa-bowl-food me-2"></i> Zuppa</a>
-      <div class="d-flex align-items-center gap-2 ms-auto">
-        <button id="theme-toggle" class="btn-outline theme-secondary" aria-label="Toggle theme"><i class="fas fa-circle-half-stroke"></i></button>
-        {% if let Some(u) = user %}
-        <a class="btn-text theme-secondary" href="/artists"><i class="fas fa-users"></i> Artists</a>
-        <a class="btn-text theme-secondary" href="/library"><i class="fas fa-folder-open"></i> Library</a>
-        <span class="fg-3">{{ u.username }}</span>
-        <form method="post" action="/logout">
-          <button class="btn-outline theme-secondary"><i class="fas fa-right-from-bracket"></i> Log out</button>
-        </form>
-        {% endif %}
-      </div>
+      {% if let Some(u) = user %}
+      <button class="navbar-toggler btn-icon ms-auto" data-bs-toggle="drawer" data-bs-target="#nav-drawer" aria-label="Open menu"><i class="fas fa-bars"></i></button>
+      <dialog id="nav-drawer" class="drawer drawer-end flex-grow-1">
+        <div class="drawer-body d-flex flex-column lg:flex-row lg:align-items-center lg:justify-content-end gap-2">
+          <a class="btn-text theme-secondary" href="/artists"><i class="fas fa-users"></i> Artists</a>
+          <a class="btn-text theme-secondary" href="/library"><i class="fas fa-folder-open"></i> Library</a>
+          <button class="btn-outline theme-secondary" data-bs-toggle="menu"><span class="avatar avatar-xs avatar-subtle"><i class="fas fa-user"></i></span> {{ u.username }}</button>
+          <div class="menu">
+            <button id="theme-toggle" class="menu-item"><i class="fas fa-circle-half-stroke"></i> Toggle theme</button>
+            <form method="post" action="/logout">
+              <button class="menu-item"><i class="fas fa-right-from-bracket"></i> Log out</button>
+            </form>
+          </div>
+        </div>
+      </dialog>
+      {% else %}
+      <button id="theme-toggle" class="btn-outline theme-secondary ms-auto" aria-label="Toggle theme"><i class="fas fa-circle-half-stroke"></i></button>
+      {% endif %}
     </div>
   </nav>
 
