@@ -166,6 +166,8 @@ struct LibraryPage {
     last_scan: String,
     scanning: bool,
     formats: Vec<(String, i64)>,
+    /// (total, with artist+album+title, with MusicBrainz recording ID)
+    tagged: (i64, i64, i64),
 }
 
 async fn setting(db: &PgPool, key: &str) -> Result<Option<String>, sqlx::Error> {
@@ -191,6 +193,12 @@ async fn library(user: User, State(s): State<AppState>) -> Result<Response, AppE
         last_scan: setting(&s.db, "library.last_scan").await?.unwrap_or_default(),
         scanning: SCANNING.load(Ordering::SeqCst),
         formats,
+        tagged: sqlx::query_as(
+            "SELECT count(*), count(*) FILTER (WHERE artist IS NOT NULL AND album IS NOT NULL AND title IS NOT NULL),
+                    count(mb_recording_id) FROM files",
+        )
+        .fetch_one(&s.db)
+        .await?,
     })
 }
 
@@ -219,34 +227,102 @@ async fn scan_library(_: User, State(s): State<AppState>, Form(f): Form<ScanForm
     Ok(Redirect::to("/library").into_response())
 }
 
-/// Syncs the `files` table with the audio files under `root`.
+/// Tags read from one file; every field is None when missing or unreadable.
+#[derive(Default, Debug)]
+struct Tags {
+    artist: Option<String>,
+    album_artist: Option<String>,
+    album: Option<String>,
+    title: Option<String>,
+    track: Option<i32>,
+    disc: Option<i32>,
+    year: Option<String>,
+    mb_recording_id: Option<String>,
+    mb_release_group_id: Option<String>,
+}
+
+fn read_tags(path: &std::path::Path) -> Tags {
+    use lofty::prelude::*;
+    let file = match lofty::read_from_path(path) {
+        Ok(f) => f,
+        Err(e) => {
+            tracing::warn!("reading tags of {}: {e}", path.display());
+            return Tags::default();
+        }
+    };
+    let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) else { return Tags::default() };
+    let s = |k| tag.get_string(k).map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned);
+    Tags {
+        artist: s(ItemKey::TrackArtist),
+        album_artist: s(ItemKey::AlbumArtist),
+        album: s(ItemKey::AlbumTitle),
+        title: s(ItemKey::TrackTitle),
+        track: tag.track().map(|n| n as i32),
+        disc: tag.disk().map(|n| n as i32),
+        year: s(ItemKey::RecordingDate).or_else(|| s(ItemKey::Year)).map(|d| d.chars().take(4).collect()),
+        mb_recording_id: s(ItemKey::MusicBrainzRecordingId),
+        mb_release_group_id: s(ItemKey::MusicBrainzReleaseGroupId),
+    }
+}
+
+/// Syncs the `files` table with the audio files and their tags under `root`.
+// shortcut: re-reads every file's tags on each scan; skip files whose size/mtime are unchanged once libraries get large.
 async fn scan(db: &PgPool, root: std::path::PathBuf) -> anyhow::Result<usize> {
     let found = tokio::task::spawn_blocking(move || {
         let mut out = Vec::new();
         walk(&root, &mut out)?;
-        anyhow::Ok(out)
+        anyhow::Ok(out.into_iter().map(|(p, size, fmt)| {
+            let t = read_tags(p.as_ref());
+            (p, size, fmt, t)
+        }).collect::<Vec<_>>())
     })
     .await??;
-    let (mut paths, mut sizes, mut formats) = (Vec::new(), Vec::new(), Vec::new());
-    for (p, size, fmt) in &found {
-        paths.push(p.clone());
-        sizes.push(*size);
-        formats.push(fmt.clone());
+    let n = found.len();
+    let (mut path, mut size, mut format) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
+    let (mut artist, mut album_artist, mut album, mut title) = (vec![], vec![], vec![], vec![]);
+    let (mut track, mut disc, mut year, mut rec, mut rg) = (vec![], vec![], vec![], vec![], vec![]);
+    for (p, sz, fmt, t) in found {
+        path.push(p);
+        size.push(sz);
+        format.push(fmt);
+        artist.push(t.artist);
+        album_artist.push(t.album_artist);
+        album.push(t.album);
+        title.push(t.title);
+        track.push(t.track);
+        disc.push(t.disc);
+        year.push(t.year);
+        rec.push(t.mb_recording_id);
+        rg.push(t.mb_release_group_id);
     }
     let mut tx = db.begin().await?;
     sqlx::query(
-        "INSERT INTO files (path, size, format) SELECT * FROM UNNEST($1::text[], $2::bigint[], $3::text[])
-         ON CONFLICT (path) DO UPDATE SET size = EXCLUDED.size, format = EXCLUDED.format, seen_at = now()",
+        "INSERT INTO files (path, size, format, artist, album_artist, album, title, track, disc, year, mb_recording_id, mb_release_group_id)
+         SELECT * FROM UNNEST($1::text[], $2::bigint[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[],
+                              $8::int[], $9::int[], $10::text[], $11::text[], $12::text[])
+         ON CONFLICT (path) DO UPDATE SET size = EXCLUDED.size, format = EXCLUDED.format, artist = EXCLUDED.artist,
+             album_artist = EXCLUDED.album_artist, album = EXCLUDED.album, title = EXCLUDED.title, track = EXCLUDED.track,
+             disc = EXCLUDED.disc, year = EXCLUDED.year, mb_recording_id = EXCLUDED.mb_recording_id,
+             mb_release_group_id = EXCLUDED.mb_release_group_id, seen_at = now()",
     )
-    .bind(&paths)
-    .bind(&sizes)
-    .bind(&formats)
+    .bind(&path)
+    .bind(&size)
+    .bind(&format)
+    .bind(&artist)
+    .bind(&album_artist)
+    .bind(&album)
+    .bind(&title)
+    .bind(&track)
+    .bind(&disc)
+    .bind(&year)
+    .bind(&rec)
+    .bind(&rg)
     .execute(&mut *tx)
     .await?;
     // now() is fixed for the transaction, so every file seen above has seen_at = now().
     sqlx::query("DELETE FROM files WHERE seen_at < now()").execute(&mut *tx).await?;
     tx.commit().await?;
-    Ok(found.len())
+    Ok(n)
 }
 
 /// Collects (path, size, format) of audio files. Unreadable subfolders are skipped with a warning.
@@ -288,5 +364,44 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert!(out[0].0.ends_with("2.mp3") && out[0].1 == 2 && out[0].2 == "mp3");
         assert_eq!(out[1].2, "flac");
+    }
+
+    /// Writes an ID3v2 tag into a minimal WAV, then reads it back.
+    #[test]
+    fn read_tags_from_wav() {
+        use lofty::{config::WriteOptions, prelude::*, tag::{Tag, TagType}};
+        let p = std::env::temp_dir().join(format!("zuppa-tags-{}.wav", std::process::id()));
+        let data = [0u8; 8];
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + data.len() as u32).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend(1u16.to_le_bytes()); // PCM
+        wav.extend(1u16.to_le_bytes()); // mono
+        wav.extend(8000u32.to_le_bytes());
+        wav.extend(16000u32.to_le_bytes());
+        wav.extend(2u16.to_le_bytes());
+        wav.extend(16u16.to_le_bytes());
+        wav.extend(b"data");
+        wav.extend((data.len() as u32).to_le_bytes());
+        wav.extend(data);
+        std::fs::write(&p, wav).unwrap();
+
+        let mut tag = Tag::new(TagType::Id3v2);
+        tag.insert_text(ItemKey::TrackArtist, "Artist".into());
+        tag.insert_text(ItemKey::AlbumTitle, "Album".into());
+        tag.insert_text(ItemKey::TrackTitle, "  Song ".into());
+        tag.insert_text(ItemKey::RecordingDate, "1999-05-01".into());
+        tag.set_track(3);
+        tag.save_to_path(&p, WriteOptions::default()).unwrap();
+
+        let t = super::read_tags(&p);
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!(t.artist.as_deref(), Some("Artist"));
+        assert_eq!(t.album.as_deref(), Some("Album"));
+        assert_eq!(t.title.as_deref(), Some("Song"));
+        assert_eq!(t.year.as_deref(), Some("1999"));
+        assert_eq!(t.track, Some(3));
+        assert_eq!(t.album_artist, None);
     }
 }
