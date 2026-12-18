@@ -2,6 +2,12 @@
 services:
   zuppa:
     build: { context: ., dockerfile: Dockerfile.dev }
+    environment:
+      TORZNAB_URL: http://prowlarr:9696/1/api
+      TORZNAB_API_KEY: zuppadevprowlarrkey0000000000000
+      QBITTORRENT_URL: http://qbittorrent:8090
+      QBITTORRENT_USERNAME: admin
+      QBITTORRENT_PASSWORD: zuppadev
     volumes:
       - .:/src
       - target:/src/target          # incremental build cache, kept across restarts
@@ -9,6 +15,46 @@ services:
       - ./data:/data
     restart: "no"
 
+  # Dev indexer, UI on http://localhost:9696 (no login from local addresses).
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr:latest
+    environment:
+      PROWLARR__AUTH__APIKEY: zuppadevprowlarrkey0000000000000
+      PROWLARR__AUTH__METHOD: Forms
+      PROWLARR__AUTH__REQUIRED: DisabledForLocalAddresses
+    volumes: [prowlarr:/config]
+    ports: ["9696:9696"]
+
+  prowlarr-init:
+    image: alpine:3
+    environment:
+      PROWLARR_API_KEY: zuppadevprowlarrkey0000000000000
+    volumes: ["./dev/prowlarr-init.sh:/init.sh:ro"]
+    command: /init.sh
+    depends_on: [prowlarr]
+    restart: "no"
+
+  # Dev download client, UI on http://localhost:8090 (admin / zuppadev). Downloads land in ./data/downloads,
+  # the same mount as the library, so imports can hardlink.
+  qbittorrent:
+    image: lscr.io/linuxserver/qbittorrent:latest
+    environment:
+      PUID: 1000
+      PGID: 1000
+      WEBUI_PORT: 8090
+    volumes: [qbittorrent:/config, ./data:/data]
+    ports: ["8090:8090"]
+    depends_on:
+      qbittorrent-init: { condition: service_completed_successfully }
+
+  qbittorrent-init:
+    image: alpine:3
+    volumes: [qbittorrent:/config, "./dev/qbittorrent-init.sh:/init.sh:ro"]
+    command: /init.sh
+    restart: "no"
+
 volumes:
   target:
   cargo:
+  prowlarr:
+  qbittorrent:

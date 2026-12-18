@@ -33,6 +33,19 @@ async fn main() -> anyhow::Result<()> {
     let db = PgPool::connect(&std::env::var("DATABASE_URL")?).await?;
     sqlx::migrate!().run(&db).await?;
     library::ensure_root(&db).await?;
+    // Set env vars win over the setup pages, so containers can be configured up front; not connection-tested.
+    for (var, key) in [
+        ("TORZNAB_URL", "indexer.url"),
+        ("TORZNAB_API_KEY", "indexer.api_key"),
+        ("QBITTORRENT_URL", "qbittorrent.url"),
+        ("QBITTORRENT_USERNAME", "qbittorrent.username"),
+        ("QBITTORRENT_PASSWORD", "qbittorrent.password"),
+    ] {
+        if let Ok(v) = std::env::var(var) {
+            let v = if key.ends_with(".url") { v.trim().trim_end_matches('/') } else { &v };
+            library::set_setting(&db, key, v).await?;
+        }
+    }
     jobs::start(db.clone()).await?;
 
     let app = Router::new()

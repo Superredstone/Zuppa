@@ -17,7 +17,7 @@ cargo test                        # unit tests in src/; single test: cargo test 
 DATABASE_URL=postgres://zuppa:zuppa@localhost/zuppa cargo run
 ```
 
-Compose does not publish the Postgres port; for `cargo run` against it, expose `5432` or run your own Postgres. Env: `DATABASE_URL` (required), `BIND` (default `0.0.0.0:8080`), `RUST_LOG`. Migrations in `migrations/` run automatically at startup (`sqlx::migrate!`); add new ones as `NNNN_name.sql`.
+Compose does not publish the Postgres port; for `cargo run` against it, expose `5432` or run your own Postgres. Env: `DATABASE_URL` (required), `BIND` (default `0.0.0.0:8080`), `RUST_LOG`, optional `TORZNAB_URL`/`TORZNAB_API_KEY` and `QBITTORRENT_URL`/`QBITTORRENT_USERNAME`/`QBITTORRENT_PASSWORD` (overwrite the setup-page settings at startup; dev compose sets them for its own Prowlarr on :9696 and qBittorrent on :8090, admin / zuppadev, both configured by init jobs in `dev/`). Migrations in `migrations/` run automatically at startup (`sqlx::migrate!`); add new ones as `NNNN_name.sql`.
 
 ## Architecture
 
