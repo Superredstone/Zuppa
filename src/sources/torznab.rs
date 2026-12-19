@@ -197,6 +197,49 @@ pub async fn prowlarr_indexers(base: &str, api_key: &str) -> anyhow::Result<Vec<
     Ok(list.into_iter().filter(|i| i.enable).map(|i| (i.id, i.name)).collect())
 }
 
+/// An `indexers` row: a Torznab feed, and for a Prowlarr feed the Prowlarr indexers (`ids`) to search through it.
+#[derive(sqlx::FromRow, Clone)]
+pub struct IndexerRow {
+    pub id: i64,
+    pub name: String,
+    pub url: String,
+    pub api_key: String,
+    pub enabled: bool,
+    /// Comma-separated Prowlarr indexer ids; None = all.
+    pub ids: Option<String>,
+}
+
+impl IndexerRow {
+    pub async fn all(db: &sqlx::PgPool) -> sqlx::Result<Vec<Self>> {
+        sqlx::query_as("SELECT * FROM indexers ORDER BY id").fetch_all(db).await
+    }
+
+    /// For a Prowlarr feed: its base URL and enabled Prowlarr indexers as (id, name, picked).
+    pub async fn sources(&self) -> anyhow::Result<Option<(String, Vec<(i64, String, bool)>)>> {
+        let Some(base) = prowlarr_base(&self.url) else { return Ok(None) };
+        let list = prowlarr_indexers(base, &self.api_key).await.context("Could not list Prowlarr indexers")?;
+        let picked: Option<Vec<i64>> = self.ids.as_ref().map(|v| v.split(',').filter_map(|i| i.parse().ok()).collect());
+        let list = list.into_iter().map(|(i, n)| {
+            let on = picked.as_ref().is_none_or(|p| p.contains(&i));
+            (i, n, on)
+        });
+        Ok(Some((base.to_owned(), list.collect())))
+    }
+
+    /// (label, feed URL) to search, plus a problem to show: the picked Prowlarr indexers, or the feed itself.
+    pub async fn feeds(&self) -> (Vec<(String, String)>, Option<String>) {
+        match self.sources().await {
+            Ok(Some((base, list))) => {
+                let feeds: Vec<_> = list.into_iter().filter(|x| x.2).map(|(i, n, _)| (n, format!("{base}/{i}/api"))).collect();
+                let err = feeds.is_empty().then(|| format!("{}: no Prowlarr indexer is ticked; pick some on the Indexers page.", self.name));
+                (feeds, err)
+            }
+            Ok(None) => (vec![(self.name.clone(), self.url.clone())], None),
+            Err(e) => (vec![(self.name.clone(), self.url.clone())], Some(format!("{}: {e:#}; searching the feed itself.", self.name))),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

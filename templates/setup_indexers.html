@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}Indexers · Zuppa{% endblock %}
+{% block content %}
+<h1 class="title">Indexers</h1>
+<p class="subtitle is-6 has-text-grey">Album searches query every enabled indexer and merge the results. Add a Prowlarr feed once and tick the Prowlarr indexers to search through it; Jackett's "all" feed or any other Torznab feed works too.</p>
+{% if !indexers.is_empty() %}
+<div class="table-container">
+  <table class="table is-fullwidth is-hoverable">
+    <thead><tr><th>Name</th><th>Torznab URL</th><th>Status</th><th></th></tr></thead>
+    <tbody>
+      {% for i in indexers %}
+      <tr>
+        <td>{{ i.name }}</td>
+        <td>{{ i.url }}</td>
+        <td>{% if i.enabled %}<span class="tag is-success">Enabled</span>{% else %}<span class="tag">Disabled</span>{% endif %}</td>
+        <td>
+          <div class="buttons is-right">
+            <a class="button is-small" href="/setup/indexers?edit={{ i.id }}"><span class="icon"><i class="fas fa-pen"></i></span><span>Edit</span></a>
+            <form method="post" action="/setup/indexers/{{ i.id }}/delete" onsubmit="return confirm('Remove {{ i.name }}?')"><button class="button is-small is-danger is-light"><span class="icon"><i class="fas fa-trash"></i></span><span>Remove</span></button></form>
+          </div>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+<div class="columns">
+  <div class="column is-two-thirds-tablet is-half-desktop">
+    <div class="box">
+      <h2 class="title is-5">{% if form.id == 0 %}Add an indexer{% else %}Edit {{ form.name }}{% endif %}</h2>
+      {% if let Some(e) = error %}<div class="notification is-danger" role="alert">{{ e }}</div>{% endif %}
+      {% if let Some(m) = ok %}<div class="notification is-success" role="status">{{ m }}</div>{% endif %}
+      <form method="post" action="/setup/indexers">
+        <input type="hidden" name="id" value="{{ form.id }}">
+        <div class="field">
+          <label class="label" for="name">Name</label>
+          <div class="control"><input class="input" id="name" name="name" value="{{ form.name }}" placeholder="e.g. Prowlarr" required></div>
+        </div>
+        <div class="field">
+          <label class="label" for="url">Torznab URL</label>
+          <div class="control has-icons-left"><input class="input" id="url" name="url" type="url" value="{{ form.url }}" placeholder="http://prowlarr:9696/1/api" required><span class="icon is-left"><i class="fas fa-link"></i></span></div>
+          <p class="help">In Prowlarr, copy any indexer's Torznab URL (it ends in <code>/api</code>); Zuppa then lists all of Prowlarr's indexers below.</p>
+        </div>
+        <div class="field">
+          <label class="label" for="api_key">API key</label>
+          <div class="control has-icons-left"><input class="input" id="api_key" name="api_key" type="password" autocomplete="off"{% if !form.api_key.is_empty() %} placeholder="Saved, leave blank to keep"{% else %} required{% endif %}><span class="icon is-left"><i class="fas fa-key"></i></span></div>
+        </div>
+        {% if !sources.is_empty() %}
+        <div class="field">
+          <input type="hidden" name="listed" value="1">
+          <label class="label">Search these Prowlarr indexers</label>
+          {% for (i, name, on) in sources %}
+          <label class="checkbox is-block"><input type="checkbox" name="ids" value="{{ i }}"{% if on %} checked{% endif %}> {{ name }}</label>
+          {% endfor %}
+        </div>
+        {% endif %}
+        <div class="field">
+          <label class="checkbox"><input type="checkbox" name="enabled" value="on"{% if form.enabled %} checked{% endif %}> Enabled</label>
+        </div>
+        <div class="buttons is-right">
+          {% if form.id != 0 %}<a class="button is-text" href="/setup/indexers">Cancel</a>{% endif %}
+          <button class="button" name="action" value="test"><span class="icon"><i class="fas fa-plug"></i></span><span>Test</span></button>
+          <button class="button is-primary" name="action" value="save"><span class="icon"><i class="fas fa-floppy-disk"></i></span><span>Save</span></button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}

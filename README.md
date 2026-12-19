@@ -7,7 +7,7 @@ Self-hosted music organizer, like Lidarr but better. Zuppa finds music, download
 ## Features (planned)
 
 - Add artists from MusicBrainz and monitor albums
-- Search indexers via Torznab (Prowlarr/Jackett) and Soulseek via slskd, and send to any number of download clients (qBittorrent, slskd)
+- Search any number of Torznab indexers (Prowlarr/Jackett, each Prowlarr with its own picked sources) and Soulseek via slskd, and send to any number of download clients (qBittorrent, slskd)
 - Auto-import: AcoustID fingerprinting → MusicBrainz match → tag → rename → hardlink (keeps seeding)
 - Review queue for low-confidence matches
 - Rename templates with live preview, dry-run before any file change
@@ -96,7 +96,7 @@ One binary and one container, plus Postgres. Workers run as tokio tasks; no micr
 
 ## UI pages (htmx partials)
 
-Dashboard · Artists · Artist detail (album monitor toggles) · Wanted · Downloads (live status via `hx-trigger="every 3s"`) · **Review queue** · Settings (paths, download clients, indexers, rename template, quality) · Logs.
+Dashboard · Artists · Artist detail (album monitor toggles) · Wanted · Downloads (live status via `hx-trigger="every 3s"`) · **Review queue** · Settings (paths, download clients, indexers (System → Indexers), rename template, quality) · Logs.
 
 ## Recommendations
 

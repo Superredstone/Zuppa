@@ -35,14 +35,16 @@ async fn main() -> anyhow::Result<()> {
     sqlx::migrate!().run(&db).await?;
     library::ensure_root(&db).await?;
     // Set env vars win over the setup pages, so containers can be configured up front; not connection-tested.
-    for (var, key) in [
-        ("TORZNAB_URL", "indexer.url"),
-        ("TORZNAB_API_KEY", "indexer.api_key"),
-    ] {
-        if let Ok(v) = std::env::var(var) {
-            let v = if key.ends_with(".url") { v.trim().trim_end_matches('/') } else { &v };
-            library::set_setting(&db, key, v).await?;
-        }
+    // TORZNAB_URL (plus optional TORZNAB_API_KEY) adds or updates an indexer named "Indexer".
+    if let Ok(url) = std::env::var("TORZNAB_URL") {
+        sqlx::query(
+            "INSERT INTO indexers (name, url, api_key) VALUES ('Indexer', $1, $2)
+             ON CONFLICT (name) DO UPDATE SET url = $1, api_key = $2",
+        )
+        .bind(url.trim().trim_end_matches('/'))
+        .bind(std::env::var("TORZNAB_API_KEY").unwrap_or_default())
+        .execute(&db)
+        .await?;
     }
     // <PREFIX>_URL (plus optional _USERNAME/_PASSWORD) adds or updates a download client with that name.
     for (prefix, kind, name) in [("QBITTORRENT", "qbittorrent", "qBittorrent"), ("SLSKD", "slskd", "slskd")] {

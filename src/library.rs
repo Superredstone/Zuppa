@@ -337,17 +337,6 @@ struct SearchModal {
     id: i64,
 }
 
-/// For a Prowlarr feed: its base URL and enabled indexers as (id, name, used), where
-/// `indexer.ids` (comma-separated, set on the Indexer page) picks the used ones; unset means all.
-pub async fn prowlarr_indexers(db: &PgPool, url: &str, key: &str) -> anyhow::Result<Option<(String, Vec<(i64, String, bool)>)>> {
-    use crate::sources::torznab;
-    let Some(base) = torznab::prowlarr_base(url) else { return Ok(None) };
-    let list = torznab::prowlarr_indexers(base, key).await.context("Could not list Prowlarr indexers")?;
-    let picked: Option<Vec<i64>> = setting(db, "indexer.ids").await?.map(|v| v.split(',').filter_map(|i| i.parse().ok()).collect());
-    let list = list.into_iter().map(|(i, n)| { let on = picked.as_ref().is_none_or(|p| p.contains(&i)); (i, n, on) }).collect();
-    Ok(Some((base.to_owned(), list)))
-}
-
 /// htmx fragment: the search modal; it loads its results itself so it opens at once.
 async fn search_modal(_: User, Path(id): Path<i64>) -> Result<Response, AppError> {
     render(SearchModal { id })
@@ -396,27 +385,18 @@ pub(crate) async fn search_album(
             (c.name.clone(), found.await)
         });
     }
-    let (Some(url), Some(key)) = (setting(db, "indexer.url").await?, setting(db, "indexer.api_key").await?) else {
-        if slskd.is_empty() {
-            errors.push("No indexer configured; set one up in Settings.".into());
-        }
-        collect(&mut jobs, &mut results, &mut errors, &artist, &album).await?;
-        return Ok((results, errors));
-    };
-    // (label, feed URL) to search: the indexers picked on the Indexer page, or the feed itself
-    let mut feeds = vec![("Indexer".to_string(), url.clone())];
-    match prowlarr_indexers(db, &url, &key).await {
-        Ok(Some((base, list))) => {
-            feeds = list.into_iter().filter(|x| x.2).map(|(i, n, _)| (n, format!("{base}/{i}/api"))).collect();
-            if feeds.is_empty() {
-                errors.push("No indexer is selected; pick some on the Indexer page.".into());
-            }
-        }
-        Ok(None) => {}
-        Err(e) => errors.push(format!("{e:#}; searching the configured feed only.")),
+    let indexers: Vec<_> = torznab::IndexerRow::all(db).await?.into_iter().filter(|i| i.enabled).collect();
+    if indexers.is_empty() && slskd.is_empty() {
+        errors.push("No indexer is set up; add one on the Indexers page.".into());
     }
-    for (label, feed) in feeds {
-        let (key, query) = (key.clone(), query.clone());
+    let mut feeds = Vec::new();
+    for ix in indexers {
+        let (found, err) = ix.feeds().await;
+        errors.extend(err);
+        feeds.extend(found.into_iter().map(|(label, url)| (label, url, ix.api_key.clone())));
+    }
+    for (label, feed, key) in feeds {
+        let query = query.clone();
         jobs.spawn(async move { (label, torznab::search(&feed, &key, &query).await) });
     }
     collect(&mut jobs, &mut results, &mut errors, &artist, &album).await?;
@@ -440,6 +420,9 @@ async fn collect(
             (label, Err(e)) => errors.push(format!("{label}: {e:#}")),
         }
     }
+    // Two indexers can reach the same tracker; keep one result per link.
+    let mut seen = std::collections::HashSet::new();
+    results.retain(|(_, r)| seen.insert(r.link.clone()));
     results.sort_by_key(|(s, _)| std::cmp::Reverse(*s)); // Some(_) > None, so rejected go last
     Ok(())
 }
