@@ -198,20 +198,29 @@ async fn bulk_add(_: User, State(s): State<AppState>, Form(f): Form<Vec<(String,
     Ok(Redirect::to("/artists").into_response())
 }
 
-/// Lowercase alphanumerics only, like the SQL comparison in `library` (minus unaccent).
-fn norm(s: &str) -> String {
-    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+/// Confident only when exactly one result's key equals `key`; otherwise the top result as a guess.
+/// Keys come from `norm_keys`, so they match the SQL comparison exactly.
+fn resolve(key: &str, results: Vec<(String, mb::Artist)>) -> (Option<mb::Artist>, Option<mb::Artist>) {
+    let mut exact = results.iter().filter(|(k, _)| k == key);
+    if let (Some((_, a)), None) = (exact.next(), exact.next()) {
+        return (Some(a.clone()), None);
+    }
+    (None, results.into_iter().next().map(|(_, a)| a))
 }
 
-/// Confident only when exactly one result has the same name; otherwise the top result as a guess.
-fn resolve(name: &str, results: Vec<mb::Artist>) -> (Option<mb::Artist>, Option<mb::Artist>) {
-    let n = norm(name);
-    let exact: Vec<_> = results.iter().filter(|a| norm(&a.name) == n).collect();
-    if exact.len() == 1 {
-        return (Some(exact[0].clone()), None);
-    }
-    (None, results.into_iter().next())
+/// Same normalization as `SUGGESTIONS_SQL` (unaccent, alphanumerics, lowercase).
+async fn norm_keys(db: &PgPool, names: &[&str]) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT lower(regexp_replace(unaccent(n), '[^[:alnum:]]+', '', 'g')) FROM unnest($1::text[]) WITH ORDINALITY AS t(n, i) ORDER BY i",
+    )
+    .bind(names)
+    .fetch_all(db)
+    .await
 }
+
+/// shortcut: in-memory, lost on restart and never expires; move to a table if stale results matter.
+static SEARCH_CACHE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Vec<mb::Artist>>>> =
+    std::sync::LazyLock::new(Default::default);
 
 #[derive(Template)]
 #[template(path = "library_suggestions.html")]
@@ -228,8 +237,25 @@ async fn suggestions(_: User, State(s): State<AppState>) -> Result<Response, App
     let lidarr = metadata::use_lidarr(&s.db).await?;
     let (mut confident, mut unsure) = (Vec::new(), Vec::new());
     for (name, n) in names {
-        let found = if lidarr { lidarr::search_artists(&name).await } else { mb::search_artists(&name).await };
-        match resolve(&name, found.unwrap_or_default()) {
+        let cached = SEARCH_CACHE.lock().unwrap().get(&name).cloned();
+        let found = match cached {
+            Some(r) => r,
+            None => {
+                let r = if lidarr { lidarr::search_artists(&name).await } else { mb::search_artists(&name).await };
+                // Errors are not cached, so the next visit retries.
+                let Ok(r) = r else {
+                    unsure.push((name, n, None));
+                    continue;
+                };
+                SEARCH_CACHE.lock().unwrap().insert(name.clone(), r.clone());
+                r
+            }
+        };
+        let mut keys = norm_keys(&s.db, &[name.as_str()]).await?;
+        let key = keys.pop().unwrap_or_default();
+        let names: Vec<&str> = found.iter().map(|a| a.name.as_str()).collect();
+        let keyed = norm_keys(&s.db, &names).await?.into_iter().zip(found).collect();
+        match resolve(&key, keyed) {
             (Some(a), _) => confident.push((name, n, a)),
             (None, guess) => unsure.push((name, n, guess)),
         }
@@ -1187,14 +1213,14 @@ async fn save_template(_: User, State(s): State<AppState>, Form(f): Form<Templat
 #[cfg(test)]
 mod tests {
     #[test]
-    fn resolve_needs_one_exact_name() {
+    fn resolve_needs_one_exact_key() {
         use super::{mb::Artist, resolve};
-        let a = |id: &str, name: &str| Artist { id: id.into(), name: name.into(), sort_name: name.into(), disambiguation: String::new(), country: None, image: None };
-        let (c, g) = resolve("AC/DC", vec![a("1", "ACDC Tribute"), a("2", "AC-DC")]);
+        let a = |id: &str, key: &str| (key.to_string(), Artist { id: id.into(), name: key.into(), sort_name: key.into(), disambiguation: String::new(), country: None, image: None });
+        let (c, g) = resolve("acdc", vec![a("1", "acdctribute"), a("2", "acdc")]);
         assert_eq!((c.map(|x| x.id), g.is_none()), (Some("2".into()), true));
-        let (c, g) = resolve("Nirvana", vec![a("1", "Nirvana"), a("2", "Nirvana")]);
+        let (c, g) = resolve("nirvana", vec![a("1", "nirvana"), a("2", "nirvana")]);
         assert!(c.is_none() && g.unwrap().id == "1");
-        let (c, g) = resolve("Beatles", vec![a("1", "The Beatles")]);
+        let (c, g) = resolve("beatles", vec![a("1", "thebeatles")]);
         assert!(c.is_none() && g.unwrap().id == "1");
         assert_eq!(resolve("x", vec![]).1.map(|a| a.id), None);
     }
