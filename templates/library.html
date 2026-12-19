@@ -40,12 +40,29 @@
 </div>
 {% endif %}
 
-{% if !suggestions.is_empty() %}
+{% if suggestions > 0 %}
 <div class="box">
-  <p class="title is-6"><span class="icon has-text-info"><i class="fas fa-user-plus"></i></span> Found in your library</p>
-  <div hx-get="/library/suggestions" hx-trigger="load">
-    <p class="has-text-grey"><span class="icon"><i class="fas fa-spinner fa-spin"></i></span> Looking up {{ suggestions.len() }} artists…</p>
-  </div>
+  <form method="post" action="/artists/bulk">
+    <div class="level">
+      <div class="level-left"><div class="level-item">
+        <p class="title is-6"><span class="icon has-text-info"><i class="fas fa-user-plus"></i></span> Found in your library <span class="tag is-rounded ml-2">{{ suggestions }}</span></p>
+      </div></div>
+      <div class="level-right"><div class="level-item">
+        <button class="button is-primary is-small"><span class="icon"><i class="fas fa-user-plus"></i></span><span>Add selected</span></button>
+      </div></div>
+    </div>
+    <p class="subtitle is-7 has-text-grey">Artists in your tags that aren't added yet. Confident matches are preselected; pick the right artist for the rest or leave them on Skip.</p>
+    <div class="table-container">
+      <table class="table is-fullwidth is-narrow is-hoverable">
+        <thead><tr><th>In your tags</th><th>Files</th><th>Add as</th></tr></thead>
+        <tbody>
+          <tr hx-get="/library/suggestions" hx-trigger="load" hx-swap="outerHTML">
+            <td colspan="3" class="has-text-grey"><span class="icon"><i class="fas fa-spinner fa-spin"></i></span> Looking up artists…</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </form>
 </div>
 {% endif %}
 

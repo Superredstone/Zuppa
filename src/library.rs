@@ -18,6 +18,14 @@ use crate::{
     render,
 };
 
+/// Compile-time SQL (sqlx rejects `format!`ed strings); used through `concat!`.
+macro_rules! suggestions_sql { () => { "SELECT coalesce(f.album_artist, f.artist) AS name, count(*) FROM files f
+     WHERE f.release_group_id IS NULL AND coalesce(f.album_artist, f.artist) <> ''
+       AND NOT EXISTS (SELECT 1 FROM artists a
+         WHERE lower(regexp_replace(unaccent(a.name), '[^[:alnum:]]+', '', 'g'))
+             = lower(regexp_replace(unaccent(coalesce(f.album_artist, f.artist)), '[^[:alnum:]]+', '', 'g')))
+     GROUP BY name ORDER BY count(*) DESC, name" }; }
+
 pub(crate) const AUDIO: &[&str] = &["flac", "mp3", "m4a", "ogg", "opus", "wav", "wv", "ape", "aiff", "aif"];
 
 pub fn routes() -> Router<AppState> {
@@ -208,7 +216,7 @@ fn resolve(key: &str, results: Vec<(String, mb::Artist)>) -> (Option<mb::Artist>
     (None, results.into_iter().next().map(|(_, a)| a))
 }
 
-/// Same normalization as `SUGGESTIONS_SQL` (unaccent, alphanumerics, lowercase).
+/// Same normalization as `suggestions_sql!` (unaccent, alphanumerics, lowercase).
 async fn norm_keys(db: &PgPool, names: &[&str]) -> Result<Vec<String>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT lower(regexp_replace(unaccent(n), '[^[:alnum:]]+', '', 'g')) FROM unnest($1::text[]) WITH ORDINALITY AS t(n, i) ORDER BY i",
@@ -222,45 +230,70 @@ async fn norm_keys(db: &PgPool, names: &[&str]) -> Result<Vec<String>, sqlx::Err
 static SEARCH_CACHE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Vec<mb::Artist>>>> =
     std::sync::LazyLock::new(Default::default);
 
+/// A tag name not yet added, with the artists it may be.
+struct Suggestion {
+    name: String,
+    files: i64,
+    /// Ticked when exactly one artist has the same name; it is then `choices[0]`.
+    confident: bool,
+    choices: Vec<mb::Artist>,
+}
+
 #[derive(Template)]
 #[template(path = "library_suggestions.html")]
 struct SuggestionsFragment {
-    /// (tag name, files, artist)
-    confident: Vec<(String, i64, mb::Artist)>,
-    /// (tag name, files, best guess)
-    unsure: Vec<(String, i64, Option<mb::Artist>)>,
+    rows: Vec<Suggestion>,
+    /// Offset of the next page, when there is one.
+    next: Option<i64>,
 }
 
-/// Loaded by htmx: one metadata search per name (MusicBrainz is throttled to 1/s).
-async fn suggestions(_: User, State(s): State<AppState>) -> Result<Response, AppError> {
-    let names: Vec<(String, i64)> = sqlx::query_as(SUGGESTIONS_SQL).fetch_all(&s.db).await?;
+#[derive(Deserialize)]
+struct PageQuery {
+    #[serde(default)]
+    offset: i64,
+}
+
+const PAGE: i64 = 20;
+
+/// Loaded by htmx a page at a time: one metadata search per name (MusicBrainz is throttled to 1/s).
+async fn suggestions(_: User, State(s): State<AppState>, Query(q): Query<PageQuery>) -> Result<Response, AppError> {
+    // One extra row tells whether there is a next page.
+    let mut names: Vec<(String, i64)> = sqlx::query_as(concat!(suggestions_sql!(), " LIMIT $1 OFFSET $2"))
+        .bind(PAGE + 1)
+        .bind(q.offset)
+        .fetch_all(&s.db)
+        .await?;
+    let next = (names.len() as i64 > PAGE).then_some(q.offset + PAGE);
+    names.truncate(PAGE as usize);
     let lidarr = metadata::use_lidarr(&s.db).await?;
-    let (mut confident, mut unsure) = (Vec::new(), Vec::new());
-    for (name, n) in names {
+    let mut rows = Vec::new();
+    for (name, files) in names {
         let cached = SEARCH_CACHE.lock().unwrap().get(&name).cloned();
         let found = match cached {
             Some(r) => r,
             None => {
                 let r = if lidarr { lidarr::search_artists(&name).await } else { mb::search_artists(&name).await };
-                // Errors are not cached, so the next visit retries.
-                let Ok(r) = r else {
-                    unsure.push((name, n, None));
-                    continue;
-                };
-                SEARCH_CACHE.lock().unwrap().insert(name.clone(), r.clone());
-                r
+                match r {
+                    Ok(r) => {
+                        SEARCH_CACHE.lock().unwrap().insert(name.clone(), r.clone());
+                        r
+                    }
+                    // Errors are not cached, so the next visit retries.
+                    Err(_) => Vec::new(),
+                }
             }
         };
-        let mut keys = norm_keys(&s.db, &[name.as_str()]).await?;
-        let key = keys.pop().unwrap_or_default();
-        let names: Vec<&str> = found.iter().map(|a| a.name.as_str()).collect();
-        let keyed = norm_keys(&s.db, &names).await?.into_iter().zip(found).collect();
-        match resolve(&key, keyed) {
-            (Some(a), _) => confident.push((name, n, a)),
-            (None, guess) => unsure.push((name, n, guess)),
-        }
+        let key = norm_keys(&s.db, &[name.as_str()]).await?.pop().unwrap_or_default();
+        let found_names: Vec<&str> = found.iter().map(|a| a.name.as_str()).collect();
+        let keyed = norm_keys(&s.db, &found_names).await?.into_iter().zip(found.iter().cloned()).collect();
+        let (pick, _) = resolve(&key, keyed);
+        let confident = pick.is_some();
+        let pick_id = pick.as_ref().map(|a| a.id.clone());
+        let mut choices: Vec<mb::Artist> = pick.into_iter().collect();
+        choices.extend(found.into_iter().filter(|a| pick_id.as_ref() != Some(&a.id)).take(5));
+        rows.push(Suggestion { name, files, confident, choices });
     }
-    render(SuggestionsFragment { confident, unsure })
+    render(SuggestionsFragment { rows, next })
 }
 
 
@@ -605,12 +638,6 @@ async fn toggle_monitor(_: User, State(s): State<AppState>, Path(id): Path<i64>)
     Ok(Redirect::to(&artist.map_or("/artists".into(), |a| format!("/artists/{a}"))).into_response())
 }
 
-const SUGGESTIONS_SQL: &str = "SELECT coalesce(f.album_artist, f.artist) AS name, count(*) FROM files f
-     WHERE f.release_group_id IS NULL AND coalesce(f.album_artist, f.artist) <> ''
-       AND NOT EXISTS (SELECT 1 FROM artists a
-         WHERE lower(regexp_replace(unaccent(a.name), '[^[:alnum:]]+', '', 'g'))
-             = lower(regexp_replace(unaccent(coalesce(f.album_artist, f.artist)), '[^[:alnum:]]+', '', 'g')))
-     GROUP BY name ORDER BY count(*) DESC, name LIMIT 20";
 
 #[derive(Template)]
 #[template(path = "library.html")]
@@ -622,8 +649,8 @@ struct LibraryPage {
     formats: Vec<(String, i64)>,
     /// (total, with artist+album+title, with MusicBrainz recording ID, matched to an album)
     tagged: (i64, i64, i64, i64),
-    /// (tag name, files) for unmatched files whose artist is not added yet.
-    suggestions: Vec<(String, i64)>,
+    /// Tag names of unmatched files whose artist is not added yet.
+    suggestions: i64,
 }
 
 pub(crate) async fn setting(db: &PgPool, key: &str) -> Result<Option<String>, sqlx::Error> {
@@ -649,9 +676,7 @@ async fn library(user: User, State(s): State<AppState>) -> Result<Response, AppE
         last_scan: setting(&s.db, "library.last_scan").await?.unwrap_or_default(),
         scanning: crate::jobs::is_active(&s.db, "library_scan").await?,
         formats,
-        suggestions: sqlx::query_as(SUGGESTIONS_SQL)
-        .fetch_all(&s.db)
-        .await?,
+        suggestions: sqlx::query_scalar(concat!("SELECT count(*) FROM (", suggestions_sql!(), ") x")).fetch_one(&s.db).await?,
         tagged: sqlx::query_as(
             "SELECT count(*), count(*) FILTER (WHERE artist IS NOT NULL AND album IS NOT NULL AND title IS NOT NULL),
                     count(mb_recording_id), count(release_group_id) FROM files",

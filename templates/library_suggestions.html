@@ -1,27 +1,27 @@
-{% if !confident.is_empty() %}
-<form method="post" action="/artists/bulk">
-  <p class="subtitle is-7 has-text-grey">Recognized with confidence. Untick any you don't want, then add them.</p>
-  {% for (name, n, a) in confident %}
-  <label class="checkbox is-block mb-1">
-    <input type="checkbox" name="mbid" value="{{ a.id }}" checked>
-    {{ a.name }}{% if !a.disambiguation.is_empty() %} <span class="has-text-grey">({{ a.disambiguation }})</span>{% endif %}
-    <span class="tag is-rounded is-info ml-1">{{ n }}</span>
-  </label>
-  {% endfor %}
-  <button class="button is-primary is-small mt-2"><span class="icon"><i class="fas fa-user-plus"></i></span><span>Add selected</span></button>
-</form>
-{% endif %}
-{% if !unsure.is_empty() %}
-<p class="subtitle is-7 has-text-grey mt-4">Not recognized for sure. Is it the suggested artist?</p>
-{% for (name, n, guess) in unsure %}
-<div class="field is-grouped is-align-items-center">
-  <div class="control"><span>{{ name }}</span> <span class="tag is-rounded ml-1">{{ n }}</span></div>
-  {% if let Some(a) = guess %}
-  <div class="control"><form method="post" action="/artists"><input type="hidden" name="mbid" value="{{ a.id }}">
-    <button class="button is-small"><span class="icon"><i class="fas fa-plus"></i></span><span>{{ a.name }}{% if !a.disambiguation.is_empty() %} ({{ a.disambiguation }}){% endif %}</span></button>
-  </form></div>
-  {% endif %}
-  <div class="control"><a class="button is-small is-text" href="/artists?q={{ name|urlencode }}">Search</a></div>
-</div>
+{% for r in rows %}
+<tr>
+  <td>
+    {% if r.confident %}<span class="icon has-text-success" title="Recognized"><i class="fas fa-circle-check"></i></span>{% else %}<span class="icon has-text-warning" title="Not recognized for sure"><i class="fas fa-circle-question"></i></span>{% endif %}
+    {{ r.name }}
+  </td>
+  <td>{{ r.files }}</td>
+  <td>
+    <div class="field has-addons">
+      <div class="control is-expanded">
+        <div class="select is-small is-fullwidth"><select name="mbid" aria-label="Artist to add for {{ r.name }}">
+          <option value=""{% if !r.confident %} selected{% endif %}>Skip</option>
+          {% for a in r.choices %}
+          <option value="{{ a.id }}"{% if r.confident && loop.first %} selected{% endif %}>{{ a.name }}{% if !a.disambiguation.is_empty() %} ({{ a.disambiguation }}){% endif %}{% if let Some(c) = a.country %} · {{ c }}{% endif %}</option>
+          {% endfor %}
+        </select></div>
+      </div>
+      <div class="control"><a class="button is-small" href="/artists?q={{ r.name|urlencode }}" title="Search" aria-label="Search for {{ r.name }}"><span class="icon"><i class="fas fa-magnifying-glass"></i></span></a></div>
+    </div>
+  </td>
+</tr>
 {% endfor %}
+{% if let Some(n) = next %}
+<tr hx-get="/library/suggestions?offset={{ n }}" hx-trigger="revealed" hx-swap="outerHTML">
+  <td colspan="3" class="has-text-grey"><span class="icon"><i class="fas fa-spinner fa-spin"></i></span> Looking up more artists…</td>
+</tr>
 {% endif %}
