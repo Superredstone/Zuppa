@@ -381,8 +381,26 @@ pub(crate) async fn search_album(
     .fetch_one(db)
     .await?;
     let (mut results, mut errors) = (vec![], vec![]);
+    let query = format!("{artist} {album}");
+    let mut jobs = tokio::task::JoinSet::new();
+    let slskd: Vec<_> = crate::sources::ClientRow::enabled(db).await?.into_iter().filter(|c| c.kind == "slskd").collect();
+    for c in &slskd {
+        let (c, query) = (c.clone(), query.clone());
+        jobs.spawn(async move {
+            let found = async {
+                match c.connect().await? {
+                    crate::sources::Client::Slskd(x) => x.search(&query, &c.name).await,
+                    _ => unreachable!("filtered to slskd"),
+                }
+            };
+            (c.name.clone(), found.await)
+        });
+    }
     let (Some(url), Some(key)) = (setting(db, "indexer.url").await?, setting(db, "indexer.api_key").await?) else {
-        errors.push("No indexer configured; set one up in Settings.".into());
+        if slskd.is_empty() {
+            errors.push("No indexer configured; set one up in Settings.".into());
+        }
+        collect(&mut jobs, &mut results, &mut errors, &artist, &album).await?;
         return Ok((results, errors));
     };
     // (label, feed URL) to search: the indexers picked on the Indexer page, or the feed itself
@@ -397,20 +415,33 @@ pub(crate) async fn search_album(
         Ok(None) => {}
         Err(e) => errors.push(format!("{e:#}; searching the configured feed only.")),
     }
-    let query = format!("{artist} {album}");
-    let mut jobs = tokio::task::JoinSet::new();
     for (label, feed) in feeds {
         let (key, query) = (key.clone(), query.clone());
         jobs.spawn(async move { (label, torznab::search(&feed, &key, &query).await) });
     }
+    collect(&mut jobs, &mut results, &mut errors, &artist, &album).await?;
+    Ok((results, errors))
+}
+
+type Found = (String, anyhow::Result<Vec<crate::sources::torznab::Release>>);
+
+/// Waits for every search job and scores what they found, best first, rejected last.
+async fn collect(
+    jobs: &mut tokio::task::JoinSet<Found>,
+    results: &mut Vec<(Option<i32>, crate::sources::torznab::Release)>,
+    errors: &mut Vec<String>,
+    artist: &str,
+    album: &str,
+) -> anyhow::Result<()> {
+    use crate::sources::torznab;
     while let Some(done) = jobs.join_next().await {
         match done? {
-            (_, Ok(found)) => results.extend(found.into_iter().map(|r| (torznab::score(&r, &artist, &album), r))),
+            (_, Ok(found)) => results.extend(found.into_iter().map(|r| (torznab::score(&r, artist, album), r))),
             (label, Err(e)) => errors.push(format!("{label}: {e:#}")),
         }
     }
     results.sort_by_key(|(s, _)| std::cmp::Reverse(*s)); // Some(_) > None, so rejected go last
-    Ok((results, errors))
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -441,15 +472,23 @@ async fn grab(_: User, State(s): State<AppState>, Form(f): Form<GrabForm>) -> Re
 /// Sends a release to the first enabled client that takes it, recorded in `downloads` (removed again if a client
 /// refuses, then the next client is tried).
 pub(crate) async fn send(db: &PgPool, album_id: i64, title: &str, link: &str) -> anyhow::Result<()> {
-    anyhow::ensure!(["http://", "https://", "magnet:"].iter().any(|p| link.starts_with(p)), "Not a torrent URL or magnet link");
-    let clients: Vec<_> = crate::sources::ClientRow::enabled(db).await?.into_iter().filter(|c| c.takes_torrents()).collect();
-    anyhow::ensure!(!clients.is_empty(), "No torrent client is set up; add one under Download clients.");
+    let enabled = crate::sources::ClientRow::enabled(db).await?;
+    let clients: Vec<_> = match crate::sources::slskd::parse_link(link) {
+        // A Soulseek result can only go to the slskd that found it.
+        Some((client, _, _)) => enabled.into_iter().filter(|c| c.id == client).collect(),
+        None => {
+            anyhow::ensure!(["http://", "https://", "magnet:"].iter().any(|p| link.starts_with(p)), "Not a torrent URL or magnet link");
+            enabled.into_iter().filter(|c| c.takes_torrents()).collect()
+        }
+    };
+    anyhow::ensure!(!clients.is_empty(), "No enabled download client takes this; check Download clients.");
     let mut errors = Vec::new();
     for c in clients {
-        let id: i64 = sqlx::query_scalar("INSERT INTO downloads (release_group_id, title, client_id) VALUES ($1, $2, $3) RETURNING id")
+        let id: i64 = sqlx::query_scalar("INSERT INTO downloads (release_group_id, title, client_id, link) VALUES ($1, $2, $3, $4) RETURNING id")
             .bind(album_id)
             .bind(title)
             .bind(c.id)
+            .bind(link)
             .fetch_one(db)
             .await?;
         match async { c.connect().await?.add(link, id).await }.await {

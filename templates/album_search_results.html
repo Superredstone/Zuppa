@@ -3,7 +3,7 @@
   {% endfor %}
   {% if results.is_empty() %}
   {% if errors.is_empty() %}
-  <div class="notification">The indexer found nothing.</div>
+  <div class="notification">Nothing found.</div>
   {% endif %}
   {% else %}
   <div class="table-container">
@@ -17,7 +17,7 @@
           <td>{% if let Some(i) = r.indexer %}{{ i }}{% endif %}</td>
           <td class="is-size-7">{{ "{:.1}"|format(r.size as f64 / 1048576.0) }} MiB</td>
           <td>{% if let Some(n) = r.seeders %}{{ n }}{% endif %}</td>
-          <td><form hx-post="/albums/grab" hx-swap="outerHTML"><input type="hidden" name="link" value="{{ r.link }}"><input type="hidden" name="album_id" value="{{ album_id }}"><input type="hidden" name="title" value="{{ r.title }}"><button class="button is-small" title="Send to qBittorrent" aria-label="Send to qBittorrent"><span class="icon"><i class="fas fa-download"></i></span></button></form></td>
+          <td><form hx-post="/albums/grab" hx-swap="outerHTML"><input type="hidden" name="link" value="{{ r.link }}"><input type="hidden" name="album_id" value="{{ album_id }}"><input type="hidden" name="title" value="{{ r.title }}"><button class="button is-small" title="Send to a download client" aria-label="Send to a download client"><span class="icon"><i class="fas fa-download"></i></span></button></form></td>
         </tr>
         {% endfor %}
       </tbody>

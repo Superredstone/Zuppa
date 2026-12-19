@@ -60,6 +60,7 @@
             <div class="control"><input class="input" id="password" name="password" type="password" autocomplete="off"{% if !form.password.is_empty() %} placeholder="Saved, leave blank to keep"{% endif %}></div>
           </div>
         </div>
+        <p class="help mb-3">For slskd, leave the username blank to use the password field as an API key.</p>
         <div class="field">
           <label class="checkbox"><input type="checkbox" name="enabled" value="on"{% if form.enabled %} checked{% endif %}> Enabled</label>
         </div>

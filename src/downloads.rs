@@ -74,8 +74,9 @@ async fn list(_: User, State(s): State<AppState>) -> Result<Response, AppError> 
 async fn all_items(db: &PgPool) -> anyhow::Result<(Vec<(i64, Torrent)>, Vec<String>)> {
     let mut jobs = tokio::task::JoinSet::new();
     for c in ClientRow::enabled(db).await? {
+        let db = db.clone();
         jobs.spawn(async move {
-            let items = async { c.connect().await?.items().await }.await;
+            let items = async { c.connect().await?.items(&db, c.id).await }.await;
             (c, items)
         });
     }
@@ -97,7 +98,7 @@ async fn all_items(db: &PgPool) -> anyhow::Result<(Vec<(i64, Torrent)>, Vec<Stri
 async fn import_anyway(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
     let client: Option<i64> = sqlx::query_scalar("SELECT client_id FROM downloads WHERE id = $1").bind(id).fetch_one(&s.db).await?;
     let c = ClientRow::all(&s.db).await?.into_iter().find(|c| Some(c.id) == client).context("its download client was removed")?;
-    let items = c.connect().await?.items().await?;
+    let items = c.connect().await?.items(&s.db, c.id).await?;
     let t = items.into_iter().find(|t| t.download_id() == Some(id)).with_context(|| format!("it is gone from {}", c.name))?;
     finish(&s.db, id, &t.content_path, true).await?;
     Ok(Redirect::to("/downloads").into_response())
