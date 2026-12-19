@@ -19,12 +19,16 @@ use crate::{
 };
 
 /// Compile-time SQL (sqlx rejects `format!`ed strings); used through `concat!`.
-macro_rules! suggestions_sql { () => { "SELECT coalesce(f.album_artist, f.artist) AS name, count(*) FROM files f
-     WHERE f.release_group_id IS NULL AND coalesce(f.album_artist, f.artist) <> ''
-       AND NOT EXISTS (SELECT 1 FROM artists a
-         WHERE lower(regexp_replace(unaccent(a.name), '[^[:alnum:]]+', '', 'g'))
-             = lower(regexp_replace(unaccent(coalesce(f.album_artist, f.artist)), '[^[:alnum:]]+', '', 'g')))
-     GROUP BY name ORDER BY count(*) DESC, name" }; }
+// Unmatched files whose credited artists (whole tag or any `credit_names` part) are all not added yet,
+// grouped per single credited name; ignored names are left out.
+// shortcut: a comma in a band name ("Earth, Wind & Fire") splits it; add such a band by search once and its files match.
+macro_rules! suggestions_sql { () => { "SELECT min(c) AS name, count(DISTINCT f.id) FROM files f
+     CROSS JOIN LATERAL credit_names(coalesce(f.album_artist, f.artist)) c
+     WHERE f.release_group_id IS NULL
+       AND NOT EXISTS (SELECT 1 FROM artists a WHERE norm_name(a.name) = norm_name(coalesce(f.album_artist, f.artist))
+                          OR norm_name(a.name) IN (SELECT norm_name(x) FROM credit_names(coalesce(f.album_artist, f.artist)) x))
+       AND norm_name(c) NOT IN (SELECT key FROM ignored_artist_names)
+     GROUP BY norm_name(c) ORDER BY count(DISTINCT f.id) DESC, name" }; }
 
 pub(crate) const AUDIO: &[&str] = &["flac", "mp3", "m4a", "ogg", "opus", "wav", "wv", "ape", "aiff", "aif"];
 
@@ -224,8 +228,15 @@ async fn insert_artist(db: &PgPool, mbid: Uuid) -> anyhow::Result<i64> {
 /// Ticked checkboxes arrive as repeated `mbid` fields.
 async fn bulk_add(_: User, State(s): State<AppState>, Form(f): Form<Vec<(String, String)>>) -> Result<Response, AppError> {
     for (k, v) in f {
+        if k != "mbid" {
+            continue;
+        }
+        if let Some(name) = v.strip_prefix("ignore:") {
+            sqlx::query("INSERT INTO ignored_artist_names SELECT norm_name($1) ON CONFLICT DO NOTHING").bind(name).execute(&s.db).await?;
+            continue;
+        }
         let Ok(mbid) = Uuid::parse_str(&v) else { continue };
-        if k == "mbid" {
+        {
             // One bad artist must not stop the rest.
             if let Err(e) = insert_artist(&s.db, mbid).await {
                 tracing::warn!("bulk add {mbid}: {e:#}");
@@ -285,6 +296,49 @@ struct PageQuery {
 
 const PAGE: i64 = 20;
 
+/// Metadata search for a tag name (cached): the confident pick, if any, and all results.
+async fn lookup_artist(db: &PgPool, lidarr: bool, name: &str) -> Result<(Option<mb::Artist>, Vec<mb::Artist>), sqlx::Error> {
+    let cached = SEARCH_CACHE.lock().unwrap().get(name).cloned();
+    let found = match cached {
+        Some(r) => r,
+        None => {
+            let r = if lidarr { lidarr::search_artists(name).await } else { mb::search_artists(name).await };
+            match r {
+                Ok(r) => {
+                    SEARCH_CACHE.lock().unwrap().insert(name.to_string(), r.clone());
+                    r
+                }
+                // Errors are not cached, so the next visit retries.
+                Err(_) => Vec::new(),
+            }
+        }
+    };
+    let key = norm_keys(db, &[name]).await?.pop().unwrap_or_default();
+    let found_names: Vec<&str> = found.iter().map(|a| a.name.as_str()).collect();
+    let keyed = norm_keys(db, &found_names).await?.into_iter().zip(found.iter().cloned()).collect();
+    Ok((resolve(&key, keyed).0, found))
+}
+
+/// After a scan: adds every suggested artist with a confident match; the rest wait on the Library page.
+async fn add_confident_artists(db: &PgPool) -> anyhow::Result<usize> {
+    let names: Vec<(String, i64)> = sqlx::query_as(suggestions_sql!()).fetch_all(db).await?;
+    let lidarr = metadata::use_lidarr(db).await?;
+    let mut added = 0;
+    for (name, _) in names {
+        let Some(a) = lookup_artist(db, lidarr, &name).await?.0 else { continue };
+        let Ok(id) = Uuid::parse_str(&a.id) else { continue };
+        // One failing artist must not stop the rest.
+        match insert_artist(db, id).await {
+            Ok(_) => added += 1,
+            Err(e) => tracing::warn!("auto-adding {name}: {e:#}"),
+        }
+    }
+    if added > 0 {
+        match_files(db).await?;
+    }
+    Ok(added)
+}
+
 /// Loaded by htmx a page at a time: one metadata search per name (MusicBrainz is throttled to 1/s).
 async fn suggestions(_: User, State(s): State<AppState>, Query(q): Query<PageQuery>) -> Result<Response, AppError> {
     // One extra row tells whether there is a next page.
@@ -298,25 +352,7 @@ async fn suggestions(_: User, State(s): State<AppState>, Query(q): Query<PageQue
     let lidarr = metadata::use_lidarr(&s.db).await?;
     let mut rows = Vec::new();
     for (name, files) in names {
-        let cached = SEARCH_CACHE.lock().unwrap().get(&name).cloned();
-        let found = match cached {
-            Some(r) => r,
-            None => {
-                let r = if lidarr { lidarr::search_artists(&name).await } else { mb::search_artists(&name).await };
-                match r {
-                    Ok(r) => {
-                        SEARCH_CACHE.lock().unwrap().insert(name.clone(), r.clone());
-                        r
-                    }
-                    // Errors are not cached, so the next visit retries.
-                    Err(_) => Vec::new(),
-                }
-            }
-        };
-        let key = norm_keys(&s.db, &[name.as_str()]).await?.pop().unwrap_or_default();
-        let found_names: Vec<&str> = found.iter().map(|a| a.name.as_str()).collect();
-        let keyed = norm_keys(&s.db, &found_names).await?.into_iter().zip(found.iter().cloned()).collect();
-        let (pick, _) = resolve(&key, keyed);
+        let (pick, found) = lookup_artist(&s.db, lidarr, &name).await?;
         let confident = pick.is_some();
         let pick_id = pick.as_ref().map(|a| a.id.clone());
         let mut choices: Vec<mb::Artist> = pick.into_iter().collect();
@@ -815,6 +851,11 @@ pub(crate) async fn run_scan(db: &PgPool) -> anyhow::Result<()> {
             if let Err(e) = identify(db).await {
                 msg += &format!(" AcoustID matching stopped: {e:#}");
             }
+            match add_confident_artists(db).await {
+                Ok(0) => {}
+                Ok(k) => msg += &format!(" {k} artists added from tag names."),
+                Err(e) => msg += &format!(" Adding artists from tag names stopped: {e:#}"),
+            }
             (msg, Ok(()))
         }
         Err(e) => (format!("Scan failed: {e:#}"), Err(e)),
@@ -893,8 +934,8 @@ pub async fn match_files(db: &PgPool) -> Result<(), sqlx::Error> {
          FROM release_groups r JOIN artists a ON a.id = r.artist_id
          WHERE f.release_group_id IS NULL
            AND lower(regexp_replace(unaccent(f.album), '[^[:alnum:]]+', '', 'g')) = lower(regexp_replace(unaccent(r.title), '[^[:alnum:]]+', '', 'g'))
-           AND lower(regexp_replace(unaccent(coalesce(f.album_artist, f.artist)), '[^[:alnum:]]+', '', 'g'))
-             = lower(regexp_replace(unaccent(a.name), '[^[:alnum:]]+', '', 'g'))",
+           AND (norm_name(a.name) = norm_name(coalesce(f.album_artist, f.artist))
+                OR norm_name(a.name) IN (SELECT norm_name(x) FROM credit_names(coalesce(f.album_artist, f.artist)) x))",
     )
     .execute(&mut *tx)
     .await?;
