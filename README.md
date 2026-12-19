@@ -170,6 +170,8 @@ Config from env vars (`DATABASE_URL`, `DATA_DIR`, ...); everything else in the D
 - [x] **Fetching:** Torznab search, result scoring, send to qBittorrent or slskd (any number of clients), download polling.
 - [x] **Auto-import:** finished download → match → tag → hardlink. Full loop end to end.
 - [ ] **Polish:** quality profiles, upgrades, notifications, media-server hooks.
+- [ ] **Pages:** Wanted page, Logs page.
+- [ ] **Extras:** file watching (`notify`) for finished downloads and manual drops, ReplayGain.
 
 Milestones 2–4 already make Zuppa useful as a tagger/organizer without downloading.
 
