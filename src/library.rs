@@ -342,6 +342,7 @@ struct AlbumRow {
 #[template(path = "artist.html")]
 struct ArtistPage {
     user: Option<User>,
+    id: i64,
     mbid: String,
     name: String,
     disambiguation: String,
@@ -366,7 +367,7 @@ async fn artist(user: User, State(s): State<AppState>, Path(id): Path<String>) -
     .bind(id)
     .fetch_all(&s.db)
     .await?;
-    render(ArtistPage { user: Some(user), mbid, name, disambiguation, albums })
+    render(ArtistPage { user: Some(user), id, mbid, name, disambiguation, albums })
 }
 
 #[derive(sqlx::FromRow)]

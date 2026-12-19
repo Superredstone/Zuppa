@@ -76,7 +76,7 @@ async fn save(_: User, State(s): State<AppState>, Form(f): Form<SettingsForm>) -
     if f.auto_search.is_some() {
         let db = s.db.clone();
         tokio::spawn(async move {
-            if let Err(e) = crate::downloads::search_wanted(&db).await {
+            if let Err(e) = crate::downloads::search_wanted(&db, false, None, None).await {
                 tracing::warn!("searching wanted albums: {e:#}");
             }
         });

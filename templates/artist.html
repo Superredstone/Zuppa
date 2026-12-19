@@ -18,7 +18,7 @@
 <div class="notification">MusicBrainz lists no albums or EPs for this artist.</div>
 {% else %}
 <div class="level mb-4">
-  <div class="level-left"></div>
+  <div class="level-left"><form method="post" action="/search?artist={{ id }}"><button class="button is-small mb-0"><span class="icon"><i class="fas fa-bolt"></i></span><span>Search wanted albums</span></button></form></div>
   <div class="level-right"><div class="buttons has-addons mb-0">
   <button class="button is-small mb-0 view-btn" data-view="cards" aria-label="Card view"><span class="icon"><i class="fas fa-grip"></i></span></button>
   <button class="button is-small mb-0 view-btn" data-view="list" aria-label="List view"><span class="icon"><i class="fas fa-list"></i></span></button>

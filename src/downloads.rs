@@ -23,6 +23,23 @@ pub fn routes() -> Router<AppState> {
         .route("/downloads", get(page))
         .route("/downloads/list", get(list))
         .route("/downloads/{id}/import", post(import_anyway))
+        .route("/search", post(search_now))
+}
+
+#[derive(serde::Deserialize)]
+struct SearchScope {
+    artist: Option<i64>,
+    album: Option<i64>,
+}
+
+/// Manual search: all wanted albums, one artist's, or one album (monitored or not), whatever `search.auto` says.
+async fn search_now(_: User, State(s): State<AppState>, axum::extract::Query(q): axum::extract::Query<SearchScope>) -> Response {
+    tokio::spawn(async move {
+        if let Err(e) = search_wanted(&s.db, true, q.artist, q.album).await {
+            tracing::warn!("searching wanted albums: {e:#}");
+        }
+    });
+    Redirect::to("/downloads").into_response()
 }
 
 #[derive(Template)]
@@ -109,7 +126,7 @@ pub fn start(db: PgPool) {
     let db2 = db.clone();
     tokio::spawn(async move {
         loop {
-            if let Err(e) = search_wanted(&db2).await {
+            if let Err(e) = search_wanted(&db2, false, None, None).await {
                 tracing::warn!("searching wanted albums: {e:#}");
             }
             tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
@@ -129,20 +146,24 @@ pub(crate) const AUTO_SEARCH: &str = "search.auto";
 
 /// Monitored, released albums with no matched files and no download that's running, imported or waiting
 /// for review (failed ones are retried): sends each one's best-scored result to a download client.
-pub(crate) async fn search_wanted(db: &PgPool) -> anyhow::Result<()> {
+/// `manual` skips the `search.auto` check; `artist`/`album` narrow the search (an album is searched even if unmonitored).
+pub(crate) async fn search_wanted(db: &PgPool, manual: bool, artist: Option<i64>, album: Option<i64>) -> anyhow::Result<()> {
     // One run at a time: the 6h loop and a Settings save can both start one.
     static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let Ok(_running) = RUNNING.try_lock() else { return Ok(()) };
-    if library::setting(db, AUTO_SEARCH).await?.as_deref() != Some("on") {
+    if !manual && library::setting(db, AUTO_SEARCH).await?.as_deref() != Some("on") {
         return Ok(());
     }
     let wanted: Vec<(i64, String)> = sqlx::query_as(
         "SELECT r.id, r.title FROM release_groups r
-         WHERE r.monitored AND r.first_release_date <> '' AND r.first_release_date <= to_char(now(), 'YYYY-MM-DD')
+         WHERE (r.monitored OR $2::bigint IS NOT NULL) AND ($1::bigint IS NULL OR r.artist_id = $1) AND ($2::bigint IS NULL OR r.id = $2)
+           AND r.first_release_date <> '' AND r.first_release_date <= to_char(now(), 'YYYY-MM-DD')
            AND NOT EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id)
            AND NOT EXISTS (SELECT 1 FROM downloads d WHERE d.release_group_id = r.id AND d.state <> 'failed')
          ORDER BY r.id",
     )
+    .bind(artist)
+    .bind(album)
     .fetch_all(db)
     .await?;
     for (id, title) in wanted {
