@@ -31,6 +31,7 @@ pub(crate) const AUDIO: &[&str] = &["flac", "mp3", "m4a", "ogg", "opus", "wav", 
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/artists", get(artists).post(add_artist))
+        .route("/artists/suggest", get(suggest_artists))
         .route("/artists/{id}", get(artist))
         .route("/artists/image/{mbid}", get(artist_image))
         .route("/albums/cover/{mbid}", get(album_cover))
@@ -67,6 +68,33 @@ struct ArtistsPage {
     artists: Vec<ArtistRow>,
     results: Vec<mb::Artist>,
     error: Option<String>,
+}
+
+impl ArtistsPage {
+    fn added(&self, mbid: &str) -> Option<&ArtistRow> {
+        self.artists.iter().find(|a| a.mbid == mbid)
+    }
+}
+
+#[derive(Template)]
+#[template(path = "artists_suggest.html")]
+struct ArtistsSuggest {
+    q: String,
+    artists: Vec<(i64, String)>,
+}
+
+/// Dropdown under the artist search: library matches first, then a link to search MusicBrainz.
+async fn suggest_artists(_: User, State(s): State<AppState>, Query(sq): Query<SearchQuery>) -> Result<Response, AppError> {
+    let q = sq.q.trim().to_owned();
+    let artists = if q.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as("SELECT id, name FROM artists WHERE name ILIKE '%' || $1 || '%' ORDER BY sort_name LIMIT 8")
+            .bind(q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))
+            .fetch_all(&s.db)
+            .await?
+    };
+    render(ArtistsSuggest { q, artists })
 }
 
 #[derive(Deserialize)]

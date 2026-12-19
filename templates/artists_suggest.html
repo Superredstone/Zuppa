@@ -1,0 +1,9 @@
+{% if !q.is_empty() %}
+<div class="dropdown-content">
+  {% for (id, name) in artists %}
+  <a class="dropdown-item" href="/artists/{{ id }}-{{ crate::library::slug(name) }}">{{ name }}</a>
+  {% endfor %}
+  {% if !artists.is_empty() %}<hr class="dropdown-divider">{% endif %}
+  <a class="dropdown-item" href="/artists?q={{ q|urlencode }}">Search MusicBrainz for “{{ q }}”</a>
+</div>
+{% endif %}

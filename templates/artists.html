@@ -8,7 +8,9 @@
   </div></div></div>
   <div class="level-right"><div class="level-item">
     <form method="get" action="/artists" class="field has-addons">
-      <div class="control has-icons-left"><input class="input" name="q" value="{{ q }}" placeholder="Add artist from MusicBrainz" aria-label="Artist name" required><span class="icon is-left"><i class="fas fa-magnifying-glass"></i></span></div>
+      <div class="control has-icons-left dropdown is-active"><input class="input" name="q" value="{{ q }}" placeholder="Add artist from MusicBrainz" aria-label="Artist name" required autocomplete="off"
+        hx-get="/artists/suggest" hx-trigger="input changed delay:250ms, focus" hx-target="#artist-suggest" aria-controls="artist-suggest"><span class="icon is-left"><i class="fas fa-magnifying-glass"></i></span>
+        <div class="dropdown-menu" id="artist-suggest" role="menu"></div></div>
       <div class="control"><button class="button is-primary">Search</button></div>
     </form>
   </div></div>
@@ -26,10 +28,14 @@
       <p class="is-size-7 has-text-grey">{{ r.disambiguation }}</p>
     </div>
     <div class="media-right">
+      {% if let Some(a) = self.added(r.id) %}
+      <a class="button is-small" href="/artists/{{ a.id }}-{{ crate::library::slug(a.name) }}"><span class="icon"><i class="fas fa-check"></i></span><span>Added</span></a>
+      {% else %}
       <form method="post" action="/artists">
         <input type="hidden" name="mbid" value="{{ r.id }}">
         <button class="button is-small is-primary" aria-label="Add {{ r.name }}"><span class="icon"><i class="fas fa-plus"></i></span><span>Add</span></button>
       </form>
+      {% endif %}
     </div>
   </article>
   {% endfor %}
