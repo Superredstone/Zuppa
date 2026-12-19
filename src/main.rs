@@ -87,10 +87,65 @@ async fn main() -> anyhow::Result<()> {
 #[template(path = "dashboard.html")]
 struct Dashboard {
     user: Option<auth::User>,
+    imported: i64,
+    /// (icon, label, value, link)
+    tiles: Vec<(&'static str, &'static str, String, &'static str)>,
+    /// (icon, label, count, link, Bulma color)
+    todo: Vec<(&'static str, &'static str, i64, &'static str, &'static str)>,
 }
 
-async fn dashboard(user: auth::User) -> Result<Response, AppError> {
-    render(Dashboard { user: Some(user) })
+#[derive(sqlx::FromRow)]
+struct Stats {
+    artists: i64,
+    albums: i64,
+    monitored: i64,
+    wanted: i64,
+    files: i64,
+    bytes: i64,
+    matched: i64,
+    to_review: i64,
+    downloading: i64,
+    download_review: i64,
+    failed: i64,
+    imported: i64,
+}
+
+async fn dashboard(user: auth::User, State(s): State<AppState>) -> Result<Response, AppError> {
+    let stats: Stats = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM artists) AS artists,
+                (SELECT count(*) FROM release_groups) AS albums,
+                (SELECT count(*) FROM release_groups WHERE monitored) AS monitored,
+                (SELECT count(*) FROM release_groups r WHERE monitored
+                   AND NOT EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id)) AS wanted,
+                (SELECT count(*) FROM files) AS files,
+                (SELECT coalesce(sum(size), 0)::BIGINT FROM files) AS bytes,
+                (SELECT count(*) FROM files WHERE release_group_id IS NOT NULL) AS matched,
+                (SELECT count(*) FROM files WHERE release_group_id IS NOT NULL AND match_confidence < $1) AS to_review,
+                (SELECT count(*) FROM downloads WHERE state = 'downloading') AS downloading,
+                (SELECT count(*) FROM downloads WHERE state = 'review') AS download_review,
+                (SELECT count(*) FROM downloads WHERE state = 'failed') AS failed,
+                (SELECT count(*) FROM downloads WHERE state = 'imported') AS imported",
+    )
+    .bind(library::review_below(&s.db).await?)
+    .fetch_one(&s.db)
+    .await?;
+    let to_rename = library::plan(&s.db).await?.2.len() as i64;
+    let tiles = vec![
+        ("fa-users", "Artists", stats.artists.to_string(), "/artists"),
+        ("fa-compact-disc", "Albums", stats.albums.to_string(), "/artists"),
+        ("fa-eye", "Monitored", stats.monitored.to_string(), "/artists"),
+        ("fa-music", "Files", stats.files.to_string(), "/library"),
+        ("fa-hard-drive", "Library size", downloads::human_bytes(stats.bytes), "/library"),
+        ("fa-link", "Matched files", stats.matched.to_string(), "/library"),
+    ];
+    let todo = vec![
+        ("fa-pen-to-square", "Files to rename", to_rename, "/library/preview", "is-info"),
+        ("fa-list-check", "Files to review", stats.to_review, "/library/review", "is-warning"),
+        ("fa-download", "Downloading", stats.downloading, "/downloads", "is-link"),
+        ("fa-triangle-exclamation", "Downloads to check", stats.download_review + stats.failed, "/downloads", "is-danger"),
+        ("fa-magnifying-glass", "Wanted albums", stats.wanted, "/artists", "is-primary"),
+    ];
+    render(Dashboard { user: Some(user), imported: stats.imported, tiles, todo })
 }
 
 async fn health(State(s): State<AppState>) -> Result<&'static str, AppError> {

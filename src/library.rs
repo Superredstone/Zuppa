@@ -1196,7 +1196,7 @@ async fn preview(user: User, State(s): State<AppState>) -> Result<Response, AppE
 }
 
 /// Computes the preview: (template, matched file count, files that would change).
-async fn plan(db: &PgPool) -> Result<(String, usize, Vec<PreviewRow>), sqlx::Error> {
+pub(crate) async fn plan(db: &PgPool) -> Result<(String, usize, Vec<PreviewRow>), sqlx::Error> {
     let s = db;
     let root = library_path(s).await?;
     let template = setting(s, "library.rename_template").await?.unwrap_or_else(|| DEFAULT_TEMPLATE.into());

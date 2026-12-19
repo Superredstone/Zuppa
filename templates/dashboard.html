@@ -2,22 +2,34 @@
 {% block content %}
 <h1 class="title">Welcome to Zuppa</h1>
 <p class="subtitle has-text-grey">Your music, organized.</p>
-<div class="columns">
-  <div class="column">
-    <a class="box" href="/artists">
-      <article class="media">
-        <div class="media-left"><span class="icon is-large has-text-primary"><i class="fas fa-users fa-2x"></i></span></div>
-        <div class="media-content"><p class="title is-5">Artists</p><p class="has-text-grey">Add artists and monitor their albums.</p></div>
-      </article>
+
+<div class="columns is-multiline">
+  {% for (icon, label, value, href) in tiles %}
+  <div class="column is-4-tablet is-2-desktop">
+    <a class="box has-text-centered" href="{{ href }}">
+      <span class="icon is-medium has-text-primary"><i class="fas {{ icon }} fa-lg"></i></span>
+      <p class="title is-4 mt-2">{{ value }}</p>
+      <p class="heading has-text-grey">{{ label }}</p>
     </a>
   </div>
-  <div class="column">
-    <a class="box" href="/library">
-      <article class="media">
-        <div class="media-left"><span class="icon is-large has-text-primary"><i class="fas fa-folder-open fa-2x"></i></span></div>
-        <div class="media-content"><p class="title is-5">Library</p><p class="has-text-grey">Scan your existing music folder.</p></div>
-      </article>
-    </a>
-  </div>
+  {% endfor %}
 </div>
+
+<h2 class="title is-5">Needs attention</h2>
+<div class="columns is-multiline">
+  {% for (icon, label, count, href, color) in todo %}
+  <div class="column is-6-tablet">
+    <a class="notification {% if *count > 0 %}{{ color }} is-light{% endif %} is-flex is-align-items-center" href="{{ href }}">
+      <span class="icon is-medium mr-3"><i class="fas {{ icon }} fa-lg"></i></span>
+      <span class="is-flex-grow-1">{{ label }}</span>
+      {% if *count > 0 %}
+      <span class="tag is-medium {{ color }}">{{ count }}</span>
+      {% else %}
+      <span class="icon has-text-success"><i class="fas fa-check"></i></span>
+      {% endif %}
+    </a>
+  </div>
+  {% endfor %}
+</div>
+<p class="has-text-grey is-size-7">{{ imported }} downloads imported so far.</p>
 {% endblock %}
