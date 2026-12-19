@@ -51,6 +51,7 @@ pub fn routes() -> Router<AppState> {
 #[derive(sqlx::FromRow)]
 struct ArtistRow {
     id: i64,
+    mbid: String,
     name: String,
     disambiguation: String,
     albums: i64,
@@ -75,7 +76,7 @@ struct SearchQuery {
 
 async fn artists(user: User, State(s): State<AppState>, Query(sq): Query<SearchQuery>) -> Result<Response, AppError> {
     let artists = sqlx::query_as(
-        "SELECT a.id, a.name, a.disambiguation, count(r.id) AS albums, count(r.id) FILTER (WHERE r.monitored) AS monitored
+        "SELECT a.id, a.mbid::text AS mbid, a.name, a.disambiguation, count(r.id) AS albums, count(r.id) FILTER (WHERE r.monitored) AS monitored
          FROM artists a LEFT JOIN release_groups r ON r.artist_id = a.id
          GROUP BY a.id ORDER BY a.sort_name",
     )
