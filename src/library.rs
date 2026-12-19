@@ -38,6 +38,7 @@ pub fn routes() -> Router<AppState> {
         .route("/albums/{id}/monitor", post(toggle_monitor))
         .route("/albums/{id}/search", get(search_modal))
         .route("/albums/{id}/search/results", get(interactive_search))
+        .route("/albums/{id}/search/source", get(search_source))
         .route("/albums/grab", post(grab))
         .route("/artists/bulk", post(bulk_add))
         .route("/library", get(library).post(scan_library))
@@ -463,63 +464,134 @@ async fn search_modal(_: User, Path(id): Path<i64>) -> Result<Response, AppError
     render(SearchModal { id })
 }
 
+/// One place to search: a slskd client or one indexer feed.
+enum Source {
+    Slskd(crate::sources::ClientRow),
+    /// (label, feed URL, API key)
+    Feed(String, String, String),
+}
+
+impl Source {
+    fn label(&self) -> &str {
+        match self {
+            Source::Slskd(c) => &c.name,
+            Source::Feed(l, ..) => l,
+        }
+    }
+
+    async fn search(self, query: &str) -> Found {
+        match self {
+            Source::Slskd(c) => {
+                let found = async {
+                    match c.connect().await? {
+                        crate::sources::Client::Slskd(x) => x.search(query, &c.name).await,
+                        _ => unreachable!("filtered to slskd"),
+                    }
+                };
+                (c.name.clone(), found.await)
+            }
+            Source::Feed(label, feed, key) => {
+                let found = crate::sources::torznab::search(&feed, &key, query).await;
+                (label, found)
+            }
+        }
+    }
+}
+
+/// Every enabled slskd client and indexer feed, plus problems to show (e.g. no indexer set up).
+async fn search_sources(db: &PgPool) -> anyhow::Result<(Vec<Source>, Vec<String>)> {
+    use crate::sources::torznab;
+    let mut sources: Vec<Source> = crate::sources::ClientRow::enabled(db)
+        .await?
+        .into_iter()
+        .filter(|c| c.kind == "slskd")
+        .map(Source::Slskd)
+        .collect();
+    let indexers: Vec<_> = torznab::IndexerRow::all(db).await?.into_iter().filter(|i| i.enabled).collect();
+    let mut errors = Vec::new();
+    if indexers.is_empty() && sources.is_empty() {
+        errors.push("No indexer is set up; add one on the Indexers page.".into());
+    }
+    for ix in indexers {
+        let (found, err) = ix.feeds().await;
+        errors.extend(err);
+        sources.extend(found.into_iter().map(|(label, url)| Source::Feed(label, url, ix.api_key.clone())));
+    }
+    Ok((sources, errors))
+}
+
+/// (artist, album) of a release group, as searched for.
+async fn album_names(db: &PgPool, id: i64) -> Result<(String, String), sqlx::Error> {
+    sqlx::query_as("SELECT a.name, r.title FROM release_groups r JOIN artists a ON a.id = r.artist_id WHERE r.id = $1")
+        .bind(id)
+        .fetch_one(db)
+        .await
+}
+
 #[derive(Template)]
 #[template(path = "album_search_results.html")]
 struct SearchResults {
     errors: Vec<String>,
+    /// Labels of the sources, each loaded by its index.
+    sources: Vec<String>,
+    album_id: i64,
+}
+
+/// htmx fragment: the results table, with one row per source that loads that source's results.
+async fn interactive_search(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+    let (sources, errors) = search_sources(&s.db).await?;
+    let sources = sources.iter().map(|x| x.label().to_owned()).collect();
+    render(SearchResults { errors, sources, album_id: id })
+}
+
+#[derive(Template)]
+#[template(path = "album_search_rows.html")]
+struct SearchRows {
+    label: String,
+    error: Option<String>,
     /// (score, release); None score = rejected (title doesn't match, or no seeders).
     results: Vec<(Option<i32>, crate::sources::torznab::Release)>,
     album_id: i64,
 }
 
-/// htmx fragment: results for the album, matches first by score.
-async fn interactive_search(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
-    let (results, errors) = search_album(&s.db, id).await?;
-    render(SearchResults { errors, results, album_id: id })
+#[derive(Deserialize)]
+struct SourceQuery {
+    source: usize,
 }
 
-/// Searches the configured indexers for one album: (results best first, rejected last; errors to show).
+/// htmx fragment: table rows for one source, so each shows up as soon as it answers.
+async fn search_source(
+    _: User,
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+    Query(q): Query<SourceQuery>,
+) -> Result<Response, AppError> {
+    let (artist, album) = album_names(&s.db, id).await?;
+    let Some(source) = search_sources(&s.db).await?.0.into_iter().nth(q.source) else {
+        return render(SearchRows { label: String::new(), error: Some("Indexers changed; search again.".into()), results: vec![], album_id: id });
+    };
+    let (label, found) = source.search(&format!("{artist} {album}")).await;
+    let (results, error) = match found {
+        Ok(f) => (f.into_iter().map(|r| (crate::sources::torznab::score(&r, &artist, &album), r)).collect(), None),
+        Err(e) => (vec![], Some(format!("{e:#}"))),
+    };
+    render(SearchRows { label, error, results, album_id: id })
+}
+
+/// Searches every source for one album: (results best first, rejected last; errors to show).
 pub(crate) async fn search_album(
     db: &PgPool,
     id: i64,
 ) -> anyhow::Result<(Vec<(Option<i32>, crate::sources::torznab::Release)>, Vec<String>)> {
-    use crate::sources::torznab;
-    let (artist, album): (String, String) = sqlx::query_as(
-        "SELECT a.name, r.title FROM release_groups r JOIN artists a ON a.id = r.artist_id WHERE r.id = $1",
-    )
-    .bind(id)
-    .fetch_one(db)
-    .await?;
-    let (mut results, mut errors) = (vec![], vec![]);
+    let (artist, album) = album_names(db, id).await?;
+    let (sources, mut errors) = search_sources(db).await?;
     let query = format!("{artist} {album}");
     let mut jobs = tokio::task::JoinSet::new();
-    let slskd: Vec<_> = crate::sources::ClientRow::enabled(db).await?.into_iter().filter(|c| c.kind == "slskd").collect();
-    for c in &slskd {
-        let (c, query) = (c.clone(), query.clone());
-        jobs.spawn(async move {
-            let found = async {
-                match c.connect().await? {
-                    crate::sources::Client::Slskd(x) => x.search(&query, &c.name).await,
-                    _ => unreachable!("filtered to slskd"),
-                }
-            };
-            (c.name.clone(), found.await)
-        });
-    }
-    let indexers: Vec<_> = torznab::IndexerRow::all(db).await?.into_iter().filter(|i| i.enabled).collect();
-    if indexers.is_empty() && slskd.is_empty() {
-        errors.push("No indexer is set up; add one on the Indexers page.".into());
-    }
-    let mut feeds = Vec::new();
-    for ix in indexers {
-        let (found, err) = ix.feeds().await;
-        errors.extend(err);
-        feeds.extend(found.into_iter().map(|(label, url)| (label, url, ix.api_key.clone())));
-    }
-    for (label, feed, key) in feeds {
+    for source in sources {
         let query = query.clone();
-        jobs.spawn(async move { (label, torznab::search(&feed, &key, &query).await) });
+        jobs.spawn(async move { source.search(&query).await });
     }
+    let mut results = vec![];
     collect(&mut jobs, &mut results, &mut errors, &artist, &album).await?;
     Ok((results, errors))
 }

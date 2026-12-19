@@ -1,0 +1,15 @@
+{% if let Some(e) = error %}
+<tr data-score="99999"><td colspan="6"><div class="notification is-danger is-light py-2 mb-0">{{ label }}: {{ e }}</div></td></tr>
+{% else if results.is_empty() %}
+<tr data-score="-2" class="has-text-grey"><td></td><td colspan="5">{{ label }}: nothing found</td></tr>
+{% endif %}
+{% for (score, r) in results %}
+<tr data-link="{{ r.link }}" data-score="{% if let Some(sc) = score %}{{ sc }}{% else %}-1{% endif %}"{% if score.is_none() %} class="has-text-grey"{% endif %}>
+  <td>{% if let Some(sc) = score %}<span class="tag is-info">{{ sc }}</span>{% else %}<span class="tag" title="Title doesn't name artist and album, or no seeders">Rejected</span>{% endif %}</td>
+  <td>{{ r.title }}</td>
+  <td>{% if let Some(i) = r.indexer %}{{ i }}{% else %}{{ label }}{% endif %}</td>
+  <td class="is-size-7">{{ "{:.1}"|format(r.size as f64 / 1048576.0) }} MiB</td>
+  <td>{% if let Some(n) = r.seeders %}{{ n }}{% endif %}</td>
+  <td><form hx-post="/albums/grab" hx-swap="outerHTML"><input type="hidden" name="link" value="{{ r.link }}"><input type="hidden" name="album_id" value="{{ album_id }}"><input type="hidden" name="title" value="{{ r.title }}"><button class="button is-small" title="Send to a download client" aria-label="Send to a download client"><span class="icon"><i class="fas fa-download"></i></span></button></form></td>
+</tr>
+{% endfor %}

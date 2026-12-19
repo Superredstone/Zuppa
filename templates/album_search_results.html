@@ -1,26 +1,37 @@
   {% for e in errors %}
   <div class="notification is-danger is-light">{{ e }}</div>
   {% endfor %}
-  {% if results.is_empty() %}
-  {% if errors.is_empty() %}
-  <div class="notification">Nothing found.</div>
-  {% endif %}
-  {% else %}
+  {% if !sources.is_empty() %}
   <div class="table-container">
     <table class="table is-fullwidth is-hoverable is-narrow">
       <thead><tr><th>Score</th><th>Title</th><th>Indexer</th><th>Size</th><th>Seeders</th><th></th></tr></thead>
-      <tbody>
-        {% for (score, r) in results %}
-        <tr{% if score.is_none() %} class="has-text-grey"{% endif %}>
-          <td>{% if let Some(sc) = score %}<span class="tag is-info">{{ sc }}</span>{% else %}<span class="tag" title="Title doesn't name artist and album, or no seeders">Rejected</span>{% endif %}</td>
-          <td>{{ r.title }}</td>
-          <td>{% if let Some(i) = r.indexer %}{{ i }}{% endif %}</td>
-          <td class="is-size-7">{{ "{:.1}"|format(r.size as f64 / 1048576.0) }} MiB</td>
-          <td>{% if let Some(n) = r.seeders %}{{ n }}{% endif %}</td>
-          <td><form hx-post="/albums/grab" hx-swap="outerHTML"><input type="hidden" name="link" value="{{ r.link }}"><input type="hidden" name="album_id" value="{{ album_id }}"><input type="hidden" name="title" value="{{ r.title }}"><button class="button is-small" title="Send to a download client" aria-label="Send to a download client"><span class="icon"><i class="fas fa-download"></i></span></button></form></td>
+      <tbody id="search-rows">
+        {% for label in sources %}
+        <tr data-score="100000" hx-get="/albums/{{ album_id }}/search/source?source={{ loop.index0 }}" hx-trigger="load" hx-swap="outerHTML">
+          <td><span class="icon has-text-grey"><i class="fas fa-spinner fa-spin"></i></span></td>
+          <td colspan="5" class="has-text-grey">Searching {{ label }}…</td>
         </tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
+  <script>
+    // Rows arrive per source; keep them best first and one per link.
+    if (!window.searchRowsSorter) {
+      window.searchRowsSorter = true;
+      document.body.addEventListener("htmx:afterSettle", () => {
+        const body = document.getElementById("search-rows");
+        if (!body) return;
+        const seen = new Set();
+        const rows = [...body.rows].filter(r => {
+          const link = r.dataset.link;
+          if (!link) return true;
+          if (seen.has(link)) { r.remove(); return false; }
+          seen.add(link);
+          return true;
+        });
+        rows.sort((a, b) => Number(b.dataset.score) - Number(a.dataset.score)).forEach(r => body.appendChild(r));
+      });
+    }
+  </script>
   {% endif %}
