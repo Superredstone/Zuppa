@@ -831,12 +831,12 @@ struct PreviewFile {
 }
 
 /// One file whose path or tags would change.
-struct PreviewRow {
-    from: String,
-    to: Option<String>,
+pub(crate) struct PreviewRow {
+    pub(crate) from: String,
+    pub(crate) to: Option<String>,
     /// (tag, current, new)
-    tags: Vec<(&'static str, String, String)>,
-    confidence: f32,
+    pub(crate) tags: Vec<(&'static str, String, String)>,
+    pub(crate) confidence: f32,
 }
 
 #[derive(Template)]
@@ -1032,7 +1032,7 @@ async fn apply(_: User, State(s): State<AppState>) -> Result<Response, AppError>
     Ok(Redirect::to("/library/preview").into_response())
 }
 
-fn apply_one(r: &PreviewRow) -> anyhow::Result<()> {
+pub(crate) fn apply_one(r: &PreviewRow) -> anyhow::Result<()> {
     use lofty::{config::WriteOptions, prelude::*, tag::Tag};
     let from = std::path::Path::new(&r.from);
     if let Some(to) = &r.to {

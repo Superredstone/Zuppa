@@ -178,18 +178,28 @@ async fn import(db: &PgPool, id: i64, content_path: &str, force: bool) -> anyhow
             let to = PathBuf::from(&root).join(library::render_path(&template, &fields, ext));
             anyhow::ensure!(!to.exists(), "{} already exists", to.display());
             anyhow::ensure!(taken.insert(to.clone()), "two files would go to {}", to.display());
-            plan.push((p, to));
+            plan.push((p, to, t));
         }
-        for (from, to) in &plan {
+        for (from, to, t) in &plan {
             std::fs::create_dir_all(to.parent().context("no parent folder")?).context("creating folder")?;
             // Hardlink so the torrent keeps seeding; copy when downloads and library are on different filesystems.
             if std::fs::hard_link(from, to).is_err() {
                 std::fs::copy(from, to).with_context(|| format!("copying {from} to {}", to.display()))?;
             }
+            // Fix album and album artist to the MusicBrainz names; apply_one unlinks first, so the torrent's copy stays as it was.
+            let tags: Vec<_> = [("Album artist", &t.album_artist, &artist), ("Album", &t.album, &album)]
+                .into_iter()
+                .filter(|(_, cur, new)| cur.as_deref() != Some(new.as_str()))
+                .map(|(k, cur, new)| (k, cur.clone().unwrap_or_default(), new.clone()))
+                .collect();
+            if !tags.is_empty() {
+                let row = library::PreviewRow { from: to.to_string_lossy().into_owned(), to: None, tags, confidence: 1.0 };
+                library::apply_one(&row).with_context(|| format!("tagging {}", to.display()))?;
+            }
         }
         let dir = plan[0].1.parent().map(|d| d.display().to_string()).unwrap_or_default();
         let msg = format!("{} files imported to {dir}", plan.len());
-        let paths = plan.into_iter().map(|(_, to)| to.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        let paths = plan.into_iter().map(|(_, to, _)| to.to_string_lossy().into_owned()).collect::<Vec<_>>();
         Ok(Ok((msg, paths)))
     })
     .await??;
