@@ -673,6 +673,11 @@ pub(crate) async fn run_scan(db: &PgPool) -> anyhow::Result<()> {
     let (msg, result) = match scan(db, path.into()).await {
         Ok(n) => {
             let mut msg = format!("{n} audio files found at {}.", chrono::Local::now().format("%Y-%m-%d %H:%M"));
+            match add_tagged_artists(db).await {
+                Ok(0) => {}
+                Ok(k) => msg += &format!(" {k} artists added from MusicBrainz IDs in tags."),
+                Err(e) => msg += &format!(" Adding tagged artists stopped: {e:#}"),
+            }
             if let Err(e) = identify(db).await {
                 msg += &format!(" AcoustID matching stopped: {e:#}");
             }
@@ -683,6 +688,28 @@ pub(crate) async fn run_scan(db: &PgPool) -> anyhow::Result<()> {
     tracing::info!("library scan: {msg}");
     set_setting(db, "library.last_scan", &msg).await?;
     result
+}
+
+/// Adds every artist whose MusicBrainz ID is in the tags but not yet added. Albums start unmonitored.
+async fn add_tagged_artists(db: &PgPool) -> anyhow::Result<usize> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT mb_artist_id FROM files f
+         WHERE mb_artist_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM artists a WHERE a.mbid = f.mb_artist_id)",
+    )
+    .fetch_all(db)
+    .await?;
+    let mut added = 0;
+    for id in ids {
+        // One unknown or failing ID must not stop the rest.
+        match insert_artist(db, id).await {
+            Ok(_) => added += 1,
+            Err(e) => tracing::warn!("adding tagged artist {id}: {e:#}"),
+        }
+    }
+    if added > 0 {
+        match_files(db).await?;
+    }
+    Ok(added)
 }
 
 const DEFAULT_PATH: &str = "/data/music";
@@ -798,6 +825,7 @@ pub(crate) struct Tags {
     pub(crate) year: Option<String>,
     pub(crate) mb_recording_id: Option<String>,
     pub(crate) mb_release_group_id: Option<String>,
+    pub(crate) mb_artist_id: Option<Uuid>,
 }
 
 pub(crate) fn read_tags(path: &std::path::Path) -> Tags {
@@ -821,7 +849,13 @@ pub(crate) fn read_tags(path: &std::path::Path) -> Tags {
         year: s(ItemKey::RecordingDate).or_else(|| s(ItemKey::Year)).map(|d| d.chars().take(4).collect()),
         mb_recording_id: s(ItemKey::MusicBrainzRecordingId),
         mb_release_group_id: s(ItemKey::MusicBrainzReleaseGroupId),
+        mb_artist_id: first_uuid(s(ItemKey::MusicBrainzReleaseArtistId)).or_else(|| first_uuid(s(ItemKey::MusicBrainzArtistId))),
     }
+}
+
+/// The first ID of a tag that may hold several ("id1; id2", "id1/id2").
+fn first_uuid(v: Option<String>) -> Option<Uuid> {
+    Uuid::parse_str(v?.split(|c: char| !(c.is_ascii_hexdigit() || c == '-')).next()?).ok()
 }
 
 /// Syncs the `files` table with the audio files and their tags under `root`.
@@ -840,6 +874,7 @@ async fn scan(db: &PgPool, root: std::path::PathBuf) -> anyhow::Result<usize> {
     let (mut path, mut size, mut format) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
     let (mut artist, mut album_artist, mut album, mut title) = (vec![], vec![], vec![], vec![]);
     let (mut track, mut disc, mut year, mut rec, mut rg) = (vec![], vec![], vec![], vec![], vec![]);
+    let mut aid = vec![];
     for (p, sz, fmt, t) in found {
         path.push(p);
         size.push(sz);
@@ -853,16 +888,17 @@ async fn scan(db: &PgPool, root: std::path::PathBuf) -> anyhow::Result<usize> {
         year.push(t.year);
         rec.push(t.mb_recording_id);
         rg.push(t.mb_release_group_id);
+        aid.push(t.mb_artist_id);
     }
     let mut tx = db.begin().await?;
     sqlx::query(
-        "INSERT INTO files (path, size, format, artist, album_artist, album, title, track, disc, year, mb_recording_id, mb_release_group_id)
+        "INSERT INTO files (path, size, format, artist, album_artist, album, title, track, disc, year, mb_recording_id, mb_release_group_id, mb_artist_id)
          SELECT * FROM UNNEST($1::text[], $2::bigint[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[],
-                              $8::int[], $9::int[], $10::text[], $11::text[], $12::text[])
+                              $8::int[], $9::int[], $10::text[], $11::text[], $12::text[], $13::uuid[])
          ON CONFLICT (path) DO UPDATE SET size = EXCLUDED.size, format = EXCLUDED.format, artist = EXCLUDED.artist,
              album_artist = EXCLUDED.album_artist, album = EXCLUDED.album, title = EXCLUDED.title, track = EXCLUDED.track,
              disc = EXCLUDED.disc, year = EXCLUDED.year, mb_recording_id = EXCLUDED.mb_recording_id,
-             mb_release_group_id = EXCLUDED.mb_release_group_id, seen_at = now()",
+             mb_release_group_id = EXCLUDED.mb_release_group_id, mb_artist_id = EXCLUDED.mb_artist_id, seen_at = now()",
     )
     .bind(&path)
     .bind(&size)
@@ -876,6 +912,7 @@ async fn scan(db: &PgPool, root: std::path::PathBuf) -> anyhow::Result<usize> {
     .bind(&year)
     .bind(&rec)
     .bind(&rg)
+    .bind(&aid)
     .execute(&mut *tx)
     .await?;
     // now() is fixed for the transaction, so every file seen above has seen_at = now().
@@ -1212,6 +1249,15 @@ async fn save_template(_: User, State(s): State<AppState>, Form(f): Form<Templat
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn first_uuid_takes_the_first_id() {
+        let id = "b10bbbfc-cf9e-42e0-be17-e2c3e1d2600d";
+        assert_eq!(super::first_uuid(Some(format!("{id}; 0383dadf-2a4e-4d10-a46a-e9e041da8eb3"))).map(|u| u.to_string()), Some(id.into()));
+        assert_eq!(super::first_uuid(Some(format!("{id}/x"))).map(|u| u.to_string()), Some(id.into()));
+        assert_eq!(super::first_uuid(Some("nope".into())), None);
+        assert_eq!(super::first_uuid(None), None);
+    }
+
     #[test]
     fn resolve_needs_one_exact_key() {
         use super::{mb::Artist, resolve};
