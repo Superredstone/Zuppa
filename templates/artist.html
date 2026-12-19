@@ -55,10 +55,11 @@
 </div>
 <div class="table-container album-view is-hidden" data-view="list">
   <table class="table is-fullwidth is-hoverable">
-    <thead><tr><th>Title</th><th>Year</th><th>Type</th><th>Files</th><th>Monitored</th></tr></thead>
+    <thead><tr><th></th><th>Title</th><th>Year</th><th>Type</th><th>Files</th><th>Monitored</th></tr></thead>
     <tbody>
       {% for a in albums %}
       <tr>
+        <td style="width: 48px"><figure class="image is-32x32"><img src="/albums/cover/{{ a.mbid }}" alt="" loading="lazy" style="object-fit: cover; height: 32px" onerror="this.remove()"></figure></td>
         <td><a href="/albums/{{ a.id }}">{{ a.title }}</a></td>
         <td>{{ a.first_release_date|truncate(4) }}</td>
         <td>{{ a.primary_type }}</td>
