@@ -170,13 +170,6 @@ pub fn score(r: &Release, artist: &str, album: &str) -> Option<i32> {
     Some(format + r.seeders.unwrap_or(0).min(100))
 }
 
-/// Matching results, best first.
-pub fn rank(results: Vec<Release>, artist: &str, album: &str) -> Vec<(i32, Release)> {
-    let mut out: Vec<_> = results.into_iter().filter_map(|r| Some((score(&r, artist, album)?, r))).collect();
-    out.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
-    out
-}
-
 /// Prowlarr feeds are `{base}/{indexer id}/api`; returns `base` for such a URL.
 pub fn prowlarr_base(url: &str) -> Option<&str> {
     let (base, id) = url.trim().trim_end_matches('/').strip_suffix("/api")?.rsplit_once('/')?;
@@ -237,7 +230,9 @@ mod tests {
             rel("Daft Punk - Discovery Deluxe", None),       // unknown format
             rel("Daft Punkers - Discovery FLAC", Some(9)),   // artist only as part of a word
         ];
-        let titles: Vec<_> = super::rank(results, "Daft Punk", "Discovery").into_iter().map(|(s, r)| (s, r.title)).collect();
+        let mut titles: Vec<_> =
+            results.into_iter().filter_map(|r| Some((super::score(&r, "Daft Punk", "Discovery")?, r.title))).collect();
+        titles.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
         assert_eq!(
             titles,
             [

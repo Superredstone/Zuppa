@@ -35,7 +35,7 @@ services:
       POSTGRES_PASSWORD: zuppa
 ```
 
-Milestone 1 is in place: run `docker compose up -d --build`, open http://localhost:8080 and follow the setup wizard (admin account, then qBittorrent connection). Milestone 2 adds Artists (MusicBrainz search, album monitoring) and Library (read-only scan of `/data/music`). Milestone 3 adds tagging (lofty), AcoustID matching and rename templates with a preview; milestone 4 adds the review queue for low-confidence matches. Milestone 5 adds fetching: Torznab search with scoring from the album page, sending results to qBittorrent and a live Downloads page. Milestone 6 adds auto-import: finished downloads whose files are tagged as the album are hardlinked into the library under the rename template; others wait on the Downloads page for "Import anyway".
+Milestone 1 is in place: run `docker compose up -d --build`, open http://localhost:8080 and follow the setup wizard (admin account, then qBittorrent connection). Milestone 2 adds Artists (MusicBrainz search, album monitoring) and Library (read-only scan of `/data/music`). Milestone 3 adds tagging (lofty), AcoustID matching and rename templates with a preview; milestone 4 adds the review queue for low-confidence matches. Milestone 5 adds fetching: Torznab search with scoring from the album page, sending results to qBittorrent and a live Downloads page. Milestone 6 adds auto-import: finished downloads whose files are tagged as the album are hardlinked into the library under the rename template; others wait on the Downloads page for "Import anyway". An optional automatic search (Settings, off by default) grabs wanted albums every 6 hours.
 
 ## Stack
 

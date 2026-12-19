@@ -27,6 +27,7 @@ struct SettingsPage {
     source: String,
     path: String,
     acoustid_key: bool,
+    auto_search: bool,
     saved: bool,
 }
 
@@ -43,6 +44,7 @@ async fn page(user: User, State(s): State<AppState>, axum::extract::Query(q): ax
         source,
         path: library_path(&s.db).await?,
         acoustid_key: setting(&s.db, "acoustid.key").await?.is_some_and(|k| !k.is_empty()),
+        auto_search: setting(&s.db, crate::downloads::AUTO_SEARCH).await?.as_deref() == Some("on"),
         saved: q.saved,
     })
 }
@@ -53,6 +55,8 @@ struct SettingsForm {
     path: String,
     #[serde(default)]
     acoustid_key: String,
+    /// Checkbox: present only when ticked.
+    auto_search: Option<String>,
 }
 
 async fn save(_: User, State(s): State<AppState>, Form(f): Form<SettingsForm>) -> Result<Response, AppError> {
@@ -67,6 +71,15 @@ async fn save(_: User, State(s): State<AppState>, Form(f): Form<SettingsForm>) -
     let key = f.acoustid_key.trim();
     if !key.is_empty() {
         set_setting(&s.db, "acoustid.key", key).await?;
+    }
+    set_setting(&s.db, crate::downloads::AUTO_SEARCH, if f.auto_search.is_some() { "on" } else { "off" }).await?;
+    if f.auto_search.is_some() {
+        let db = s.db.clone();
+        tokio::spawn(async move {
+            if let Err(e) = crate::downloads::search_wanted(&db).await {
+                tracing::warn!("searching wanted albums: {e:#}");
+            }
+        });
     }
     Ok(Redirect::to("/settings?saved=true").into_response())
 }

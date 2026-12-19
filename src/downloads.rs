@@ -84,8 +84,17 @@ async fn import_anyway(_: User, State(s): State<AppState>, Path(id): Path<i64>) 
     Ok(Redirect::to("/downloads").into_response())
 }
 
-/// Checks qBittorrent every 30s and imports downloads that finished.
+/// Checks qBittorrent every 30s and imports downloads that finished; searches wanted albums every 6h when enabled.
 pub fn start(db: PgPool) {
+    let db2 = db.clone();
+    tokio::spawn(async move {
+        loop {
+            if let Err(e) = search_wanted(&db2).await {
+                tracing::warn!("searching wanted albums: {e:#}");
+            }
+            tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
+        }
+    });
     tokio::spawn(async move {
         loop {
             if let Err(e) = check(&db).await {
@@ -94,6 +103,43 @@ pub fn start(db: PgPool) {
             tokio::time::sleep(Duration::from_secs(30)).await;
         }
     });
+}
+
+pub(crate) const AUTO_SEARCH: &str = "search.auto";
+
+/// Monitored, released albums with no matched files and no download that's running, imported or waiting
+/// for review (failed ones are retried): sends each one's best-scored result to qBittorrent.
+pub(crate) async fn search_wanted(db: &PgPool) -> anyhow::Result<()> {
+    // One run at a time: the 6h loop and a Settings save can both start one.
+    static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let Ok(_running) = RUNNING.try_lock() else { return Ok(()) };
+    if library::setting(db, AUTO_SEARCH).await?.as_deref() != Some("on") {
+        return Ok(());
+    }
+    let wanted: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT r.id, r.title FROM release_groups r
+         WHERE r.monitored AND r.first_release_date <> '' AND r.first_release_date <= to_char(now(), 'YYYY-MM-DD')
+           AND NOT EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id)
+           AND NOT EXISTS (SELECT 1 FROM downloads d WHERE d.release_group_id = r.id AND d.state <> 'failed')
+         ORDER BY r.id",
+    )
+    .fetch_all(db)
+    .await?;
+    for (id, title) in wanted {
+        let (results, errors) = library::search_album(db, id).await?;
+        // Score 100+ means a recognized audio format (see torznab::score); skip unlabeled or video releases.
+        let best = results.into_iter().find_map(|(score, r)| score.filter(|s| *s >= 100).map(|_| r));
+        match best {
+            Some(r) => match library::send(db, id, &r.title, &r.link).await {
+                Ok(()) => tracing::info!("auto search: sent {} for {title}", r.title),
+                Err(e) => tracing::warn!("auto search: sending {} for {title}: {e:#}", r.title),
+            },
+            None => tracing::info!("auto search: nothing usable for {title} {errors:?}"),
+        }
+        // Be gentle with indexers.
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+    Ok(())
 }
 
 async fn check(db: &PgPool) -> anyhow::Result<()> {

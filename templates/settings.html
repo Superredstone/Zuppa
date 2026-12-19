@@ -34,6 +34,10 @@
                placeholder="{% if acoustid_key %}Saved; enter a new one to replace it{% else %}Optional{% endif %}"><span class="icon is-left"><i class="fas fa-fingerprint"></i></span></div>
         <p class="help">Get one at acoustid.org/new-application to match untagged files by fingerprint.</p>
       </div>
+      <div class="field">
+        <label class="checkbox"><input type="checkbox" name="auto_search" {% if auto_search %}checked{% endif %}> Search for wanted albums automatically</label>
+        <p class="help">Every 6 hours (and at startup), monitored, released albums with no files and no download get their best result in a known audio format (FLAC, 320, V0, MP3) sent to qBittorrent.</p>
+      </div>
       <div class="buttons is-right">
         <button class="button is-primary"><span class="icon"><i class="fas fa-floppy-disk"></i></span><span>Save</span></button>
       </div>

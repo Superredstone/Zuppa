@@ -364,29 +364,38 @@ struct SearchResults {
 
 /// htmx fragment: results for the album, matches first by score.
 async fn interactive_search(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+    let (results, errors) = search_album(&s.db, id).await?;
+    render(SearchResults { errors, results, album_id: id })
+}
+
+/// Searches the configured indexers for one album: (results best first, rejected last; errors to show).
+pub(crate) async fn search_album(
+    db: &PgPool,
+    id: i64,
+) -> anyhow::Result<(Vec<(Option<i32>, crate::sources::torznab::Release)>, Vec<String>)> {
     use crate::sources::torznab;
     let (artist, album): (String, String) = sqlx::query_as(
         "SELECT a.name, r.title FROM release_groups r JOIN artists a ON a.id = r.artist_id WHERE r.id = $1",
     )
     .bind(id)
-    .fetch_one(&s.db)
+    .fetch_one(db)
     .await?;
-    let mut page = SearchResults { errors: vec![], results: vec![], album_id: id };
-    let (Some(url), Some(key)) = (setting(&s.db, "indexer.url").await?, setting(&s.db, "indexer.api_key").await?) else {
-        page.errors.push("No indexer configured; set one up in Settings.".into());
-        return render(page);
+    let (mut results, mut errors) = (vec![], vec![]);
+    let (Some(url), Some(key)) = (setting(db, "indexer.url").await?, setting(db, "indexer.api_key").await?) else {
+        errors.push("No indexer configured; set one up in Settings.".into());
+        return Ok((results, errors));
     };
     // (label, feed URL) to search: the indexers picked on the Indexer page, or the feed itself
     let mut feeds = vec![("Indexer".to_string(), url.clone())];
-    match prowlarr_indexers(&s.db, &url, &key).await {
+    match prowlarr_indexers(db, &url, &key).await {
         Ok(Some((base, list))) => {
             feeds = list.into_iter().filter(|x| x.2).map(|(i, n, _)| (n, format!("{base}/{i}/api"))).collect();
             if feeds.is_empty() {
-                page.errors.push("No indexer is selected; pick some on the Indexer page.".into());
+                errors.push("No indexer is selected; pick some on the Indexer page.".into());
             }
         }
         Ok(None) => {}
-        Err(e) => page.errors.push(format!("{e:#}; searching the configured feed only.")),
+        Err(e) => errors.push(format!("{e:#}; searching the configured feed only.")),
     }
     let query = format!("{artist} {album}");
     let mut jobs = tokio::task::JoinSet::new();
@@ -396,12 +405,12 @@ async fn interactive_search(_: User, State(s): State<AppState>, Path(id): Path<i
     }
     while let Some(done) = jobs.join_next().await {
         match done? {
-            (_, Ok(found)) => page.results.extend(found.into_iter().map(|r| (torznab::score(&r, &artist, &album), r))),
-            (label, Err(e)) => page.errors.push(format!("{label}: {e:#}")),
+            (_, Ok(found)) => results.extend(found.into_iter().map(|r| (torznab::score(&r, &artist, &album), r))),
+            (label, Err(e)) => errors.push(format!("{label}: {e:#}")),
         }
     }
-    page.results.sort_by_key(|(s, _)| std::cmp::Reverse(*s)); // Some(_) > None, so rejected go last
-    render(page)
+    results.sort_by_key(|(s, _)| std::cmp::Reverse(*s)); // Some(_) > None, so rejected go last
+    Ok((results, errors))
 }
 
 #[derive(Deserialize)]
@@ -423,26 +432,28 @@ struct GrabStatus {
 
 /// htmx fragment: sends an indexer result to qBittorrent and answers with a status tag.
 async fn grab(_: User, State(s): State<AppState>, Form(f): Form<GrabForm>) -> Result<Response, AppError> {
-    let fail = |msg: String| render(GrabStatus { ok: false, msg });
-    if !["http://", "https://", "magnet:"].iter().any(|p| f.link.starts_with(p)) {
-        return fail("Not a torrent URL or magnet link".into());
-    }
-    let Some(q) = crate::sources::qbittorrent::Qbit::from_settings(&s.db).await.transpose() else {
-        return fail("qBittorrent is not configured; set it up in Settings.".into());
-    };
-    let id: i64 = sqlx::query_scalar("INSERT INTO downloads (release_group_id, title) VALUES ($1, $2) RETURNING id")
-        .bind(f.album_id)
-        .bind(&f.title)
-        .fetch_one(&s.db)
-        .await?;
-    let sent = async { q?.add(&f.link, id).await };
-    match sent.await {
+    match send(&s.db, f.album_id, &f.title, &f.link).await {
         Ok(()) => render(GrabStatus { ok: true, msg: "Sent to qBittorrent, see Downloads".into() }),
-        Err(e) => {
-            sqlx::query("DELETE FROM downloads WHERE id = $1").bind(id).execute(&s.db).await?;
-            fail(format!("{e:#}"))
-        }
+        Err(e) => render(GrabStatus { ok: false, msg: format!("{e:#}") }),
     }
+}
+
+/// Sends a release to qBittorrent for an album, recorded in `downloads` (removed again if qBittorrent refuses).
+pub(crate) async fn send(db: &PgPool, album_id: i64, title: &str, link: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(["http://", "https://", "magnet:"].iter().any(|p| link.starts_with(p)), "Not a torrent URL or magnet link");
+    let q = crate::sources::qbittorrent::Qbit::from_settings(db)
+        .await?
+        .context("qBittorrent is not configured; set it up in Settings.")?;
+    let id: i64 = sqlx::query_scalar("INSERT INTO downloads (release_group_id, title) VALUES ($1, $2) RETURNING id")
+        .bind(album_id)
+        .bind(title)
+        .fetch_one(db)
+        .await?;
+    if let Err(e) = q.add(link, id).await {
+        sqlx::query("DELETE FROM downloads WHERE id = $1").bind(id).execute(db).await?;
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// Tracklist from `tracks`, fetched from MusicBrainz and stored on first use.
