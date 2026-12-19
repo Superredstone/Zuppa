@@ -1,0 +1,27 @@
+{% if !confident.is_empty() %}
+<form method="post" action="/artists/bulk">
+  <p class="subtitle is-7 has-text-grey">Recognized with confidence. Untick any you don't want, then add them.</p>
+  {% for (name, n, a) in confident %}
+  <label class="checkbox is-block mb-1">
+    <input type="checkbox" name="mbid" value="{{ a.id }}" checked>
+    {{ a.name }}{% if !a.disambiguation.is_empty() %} <span class="has-text-grey">({{ a.disambiguation }})</span>{% endif %}
+    <span class="tag is-rounded is-info ml-1">{{ n }}</span>
+  </label>
+  {% endfor %}
+  <button class="button is-primary is-small mt-2"><span class="icon"><i class="fas fa-user-plus"></i></span><span>Add selected</span></button>
+</form>
+{% endif %}
+{% if !unsure.is_empty() %}
+<p class="subtitle is-7 has-text-grey mt-4">Not recognized for sure. Is it the suggested artist?</p>
+{% for (name, n, guess) in unsure %}
+<div class="field is-grouped is-align-items-center">
+  <div class="control"><span>{{ name }}</span> <span class="tag is-rounded ml-1">{{ n }}</span></div>
+  {% if let Some(a) = guess %}
+  <div class="control"><form method="post" action="/artists"><input type="hidden" name="mbid" value="{{ a.id }}">
+    <button class="button is-small"><span class="icon"><i class="fas fa-plus"></i></span><span>{{ a.name }}{% if !a.disambiguation.is_empty() %} ({{ a.disambiguation }}){% endif %}</span></button>
+  </form></div>
+  {% endif %}
+  <div class="control"><a class="button is-small is-text" href="/artists?q={{ name|urlencode }}">Search</a></div>
+</div>
+{% endfor %}
+{% endif %}

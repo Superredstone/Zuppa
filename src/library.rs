@@ -31,7 +31,9 @@ pub fn routes() -> Router<AppState> {
         .route("/albums/{id}/search", get(search_modal))
         .route("/albums/{id}/search/results", get(interactive_search))
         .route("/albums/grab", post(grab))
+        .route("/artists/bulk", post(bulk_add))
         .route("/library", get(library).post(scan_library))
+        .route("/library/suggestions", get(suggestions))
         .route("/library/preview", get(preview).post(save_template))
         .route("/library/apply", post(apply))
         .route("/library/review", get(review))
@@ -136,24 +138,29 @@ async fn cached_image(
 }
 
 async fn add_artist(_: User, State(s): State<AppState>, Form(f): Form<AddForm>) -> Result<Response, AppError> {
-    if let Some(id) = sqlx::query_scalar::<_, i64>("SELECT id FROM artists WHERE mbid = $1")
-        .bind(f.mbid)
-        .fetch_optional(&s.db)
-        .await?
+    let id = insert_artist(&s.db, f.mbid).await?;
+    match_files(&s.db).await?;
+    Ok(Redirect::to(&format!("/artists/{id}")).into_response())
+}
+
+/// Adds the artist and its albums unless already added; returns its id. Callers run `match_files` afterwards.
+async fn insert_artist(db: &PgPool, mbid: Uuid) -> anyhow::Result<i64> {
+    if let Some(id) =
+        sqlx::query_scalar::<_, i64>("SELECT id FROM artists WHERE mbid = $1").bind(mbid).fetch_optional(db).await?
     {
-        return Ok(Redirect::to(&format!("/artists/{id}")).into_response());
+        return Ok(id);
     }
-    let (a, groups) = if metadata::use_lidarr(&s.db).await? {
-        lidarr::artist(&f.mbid).await?
+    let (a, groups) = if metadata::use_lidarr(db).await? {
+        lidarr::artist(&mbid).await?
     } else {
-        (mb::artist(&f.mbid).await?, mb::release_groups(&f.mbid).await?)
+        (mb::artist(&mbid).await?, mb::release_groups(&mbid).await?)
     };
 
-    let mut tx = s.db.begin().await?;
+    let mut tx = db.begin().await?;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO artists (mbid, name, sort_name, disambiguation) VALUES ($1, $2, $3, $4) RETURNING id",
     )
-    .bind(f.mbid)
+    .bind(mbid)
     .bind(&a.name)
     .bind(&a.sort_name)
     .bind(&a.disambiguation)
@@ -173,9 +180,63 @@ async fn add_artist(_: User, State(s): State<AppState>, Form(f): Form<AddForm>) 
         .await?;
     }
     tx.commit().await?;
-    match_files(&s.db).await?;
-    Ok(Redirect::to(&format!("/artists/{id}")).into_response())
+    Ok(id)
 }
+
+/// Ticked checkboxes arrive as repeated `mbid` fields.
+async fn bulk_add(_: User, State(s): State<AppState>, Form(f): Form<Vec<(String, String)>>) -> Result<Response, AppError> {
+    for (k, v) in f {
+        let Ok(mbid) = Uuid::parse_str(&v) else { continue };
+        if k == "mbid" {
+            // One bad artist must not stop the rest.
+            if let Err(e) = insert_artist(&s.db, mbid).await {
+                tracing::warn!("bulk add {mbid}: {e:#}");
+            }
+        }
+    }
+    match_files(&s.db).await?;
+    Ok(Redirect::to("/artists").into_response())
+}
+
+/// Lowercase alphanumerics only, like the SQL comparison in `library` (minus unaccent).
+fn norm(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// Confident only when exactly one result has the same name; otherwise the top result as a guess.
+fn resolve(name: &str, results: Vec<mb::Artist>) -> (Option<mb::Artist>, Option<mb::Artist>) {
+    let n = norm(name);
+    let exact: Vec<_> = results.iter().filter(|a| norm(&a.name) == n).collect();
+    if exact.len() == 1 {
+        return (Some(exact[0].clone()), None);
+    }
+    (None, results.into_iter().next())
+}
+
+#[derive(Template)]
+#[template(path = "library_suggestions.html")]
+struct SuggestionsFragment {
+    /// (tag name, files, artist)
+    confident: Vec<(String, i64, mb::Artist)>,
+    /// (tag name, files, best guess)
+    unsure: Vec<(String, i64, Option<mb::Artist>)>,
+}
+
+/// Loaded by htmx: one metadata search per name (MusicBrainz is throttled to 1/s).
+async fn suggestions(_: User, State(s): State<AppState>) -> Result<Response, AppError> {
+    let names: Vec<(String, i64)> = sqlx::query_as(SUGGESTIONS_SQL).fetch_all(&s.db).await?;
+    let lidarr = metadata::use_lidarr(&s.db).await?;
+    let (mut confident, mut unsure) = (Vec::new(), Vec::new());
+    for (name, n) in names {
+        let found = if lidarr { lidarr::search_artists(&name).await } else { mb::search_artists(&name).await };
+        match resolve(&name, found.unwrap_or_default()) {
+            (Some(a), _) => confident.push((name, n, a)),
+            (None, guess) => unsure.push((name, n, guess)),
+        }
+    }
+    render(SuggestionsFragment { confident, unsure })
+}
+
 
 #[derive(sqlx::FromRow)]
 struct AlbumRow {
@@ -518,6 +579,13 @@ async fn toggle_monitor(_: User, State(s): State<AppState>, Path(id): Path<i64>)
     Ok(Redirect::to(&artist.map_or("/artists".into(), |a| format!("/artists/{a}"))).into_response())
 }
 
+const SUGGESTIONS_SQL: &str = "SELECT coalesce(f.album_artist, f.artist) AS name, count(*) FROM files f
+     WHERE f.release_group_id IS NULL AND coalesce(f.album_artist, f.artist) <> ''
+       AND NOT EXISTS (SELECT 1 FROM artists a
+         WHERE lower(regexp_replace(unaccent(a.name), '[^[:alnum:]]+', '', 'g'))
+             = lower(regexp_replace(unaccent(coalesce(f.album_artist, f.artist)), '[^[:alnum:]]+', '', 'g')))
+     GROUP BY name ORDER BY count(*) DESC, name LIMIT 20";
+
 #[derive(Template)]
 #[template(path = "library.html")]
 struct LibraryPage {
@@ -555,14 +623,7 @@ async fn library(user: User, State(s): State<AppState>) -> Result<Response, AppE
         last_scan: setting(&s.db, "library.last_scan").await?.unwrap_or_default(),
         scanning: crate::jobs::is_active(&s.db, "library_scan").await?,
         formats,
-        suggestions: sqlx::query_as(
-            "SELECT coalesce(f.album_artist, f.artist) AS name, count(*) FROM files f
-             WHERE f.release_group_id IS NULL AND coalesce(f.album_artist, f.artist) <> ''
-               AND NOT EXISTS (SELECT 1 FROM artists a
-                 WHERE lower(regexp_replace(unaccent(a.name), '[^[:alnum:]]+', '', 'g'))
-                     = lower(regexp_replace(unaccent(coalesce(f.album_artist, f.artist)), '[^[:alnum:]]+', '', 'g')))
-             GROUP BY name ORDER BY count(*) DESC, name LIMIT 20",
-        )
+        suggestions: sqlx::query_as(SUGGESTIONS_SQL)
         .fetch_all(&s.db)
         .await?,
         tagged: sqlx::query_as(
@@ -1125,6 +1186,19 @@ async fn save_template(_: User, State(s): State<AppState>, Form(f): Form<Templat
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn resolve_needs_one_exact_name() {
+        use super::{mb::Artist, resolve};
+        let a = |id: &str, name: &str| Artist { id: id.into(), name: name.into(), sort_name: name.into(), disambiguation: String::new(), country: None, image: None };
+        let (c, g) = resolve("AC/DC", vec![a("1", "ACDC Tribute"), a("2", "AC-DC")]);
+        assert_eq!((c.map(|x| x.id), g.is_none()), (Some("2".into()), true));
+        let (c, g) = resolve("Nirvana", vec![a("1", "Nirvana"), a("2", "Nirvana")]);
+        assert!(c.is_none() && g.unwrap().id == "1");
+        let (c, g) = resolve("Beatles", vec![a("1", "The Beatles")]);
+        assert!(c.is_none() && g.unwrap().id == "1");
+        assert_eq!(resolve("x", vec![]).1.map(|a| a.id), None);
+    }
+
     #[test]
     fn merge_tracks_pairs_by_recording_then_position() {
         use super::{TrackFile, mb::Track};

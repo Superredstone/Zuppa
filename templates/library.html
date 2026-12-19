@@ -43,11 +43,8 @@
 {% if !suggestions.is_empty() %}
 <div class="box">
   <p class="title is-6"><span class="icon has-text-info"><i class="fas fa-user-plus"></i></span> Found in your library</p>
-  <p class="subtitle is-7 has-text-grey">These artists aren't added yet. Add them to match and monitor their albums.</p>
-  <div class="buttons">
-    {% for (name, n) in suggestions %}
-    <a class="button is-small" href="/artists?q={{ name|urlencode }}"><span>{{ name }}</span><span class="tag is-rounded is-info ml-2">{{ n }}</span></a>
-    {% endfor %}
+  <div hx-get="/library/suggestions" hx-trigger="load">
+    <p class="has-text-grey"><span class="icon"><i class="fas fa-spinner fa-spin"></i></span> Looking up {{ suggestions.len() }} artists…</p>
   </div>
 </div>
 {% endif %}

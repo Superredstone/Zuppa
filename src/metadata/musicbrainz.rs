@@ -19,7 +19,7 @@ static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
 /// Time of the last request: MusicBrainz allows 1 request per second per client.
 static LAST: Mutex<Option<Instant>> = Mutex::const_new(None);
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 pub struct Artist {
     pub id: String,
     pub name: String,
