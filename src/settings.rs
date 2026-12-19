@@ -4,21 +4,32 @@ use axum::{
     Form, Router,
     extract::State,
     response::{IntoResponse, Redirect, Response},
-    routing::get,
+    extract::Path,
+    routing::{get, post},
 };
 use serde::Deserialize;
+
+use crate::sources::torznab::{Format, Quality, Release};
 
 use crate::{
     AppError, AppState,
     auth::User,
-    downloads::{CHECK_SECS, MIN_SCORE, SEARCH_HOURS},
+    downloads::{CHECK_SECS, SEARCH_HOURS},
     library::{REVIEW_BELOW, library_path, review_below, set_setting, setting, setting_num},
     metadata::SOURCE_KEY,
     render,
 };
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/settings", get(page).post(save))
+    Router::new()
+        .route("/settings", get(page).post(save))
+        .route("/settings/quality", get(quality_page))
+        .route("/settings/quality/new", post(quality_new))
+        .route("/settings/quality/{id}/{action}", post(quality_edit))
+        .route("/settings/formats", get(formats_page))
+        .route("/settings/formats/new", post(format_new))
+        .route("/settings/formats/test", get(format_test))
+        .route("/settings/formats/{id}/{action}", post(format_edit))
 }
 
 #[derive(Template)]
@@ -30,7 +41,6 @@ struct SettingsPage {
     acoustid_key: bool,
     auto_search: bool,
     search_hours: u64,
-    min_score: i32,
     check_secs: u64,
     review_below: f32,
     saved: bool,
@@ -51,7 +61,6 @@ async fn page(user: User, State(s): State<AppState>, axum::extract::Query(q): ax
         acoustid_key: setting(&s.db, "acoustid.key").await?.is_some_and(|k| !k.is_empty()),
         auto_search: setting(&s.db, crate::downloads::AUTO_SEARCH).await?.as_deref() == Some("on"),
         search_hours: setting_num(&s.db, SEARCH_HOURS, 6).await?,
-        min_score: setting_num(&s.db, MIN_SCORE, 100).await?,
         check_secs: setting_num(&s.db, CHECK_SECS, 30).await?,
         review_below: review_below(&s.db).await?,
         saved: q.saved,
@@ -67,7 +76,6 @@ struct SettingsForm {
     /// Checkbox: present only when ticked.
     auto_search: Option<String>,
     search_hours: u64,
-    min_score: i32,
     check_secs: u64,
     review_below: f32,
 }
@@ -88,8 +96,6 @@ async fn save(_: User, State(s): State<AppState>, Form(f): Form<SettingsForm>) -
     set_setting(&s.db, crate::downloads::AUTO_SEARCH, if f.auto_search.is_some() { "on" } else { "off" }).await?;
     // Clamped so a typo can't hammer indexers or clients.
     set_setting(&s.db, SEARCH_HOURS, &f.search_hours.max(1).to_string()).await?;
-    let min = if [0, 100, 150, 200, 300].contains(&f.min_score) { f.min_score } else { 100 };
-    set_setting(&s.db, MIN_SCORE, &min.to_string()).await?;
     set_setting(&s.db, CHECK_SECS, &f.check_secs.max(5).to_string()).await?;
     set_setting(&s.db, REVIEW_BELOW, &f.review_below.clamp(0.0, 1.0).to_string()).await?;
     if f.auto_search.is_some() {
@@ -101,4 +107,297 @@ async fn save(_: User, State(s): State<AppState>, Form(f): Form<SettingsForm>) -
         });
     }
     Ok(Redirect::to("/settings?saved=true").into_response())
+}
+
+const PROFILE: &str = "search.profile";
+
+async fn all_formats(db: &sqlx::PgPool) -> Result<Vec<Format>, sqlx::Error> {
+    sqlx::query_as("SELECT id, name, keywords, min_mb, max_mb, fallback FROM formats ORDER BY position, id").fetch_all(db).await
+}
+
+/// Every format plus the active profile's allowed ones (the first profile if none is set).
+pub(crate) async fn active_quality(db: &sqlx::PgPool) -> Result<Quality, sqlx::Error> {
+    let id: i64 = setting_num(db, PROFILE, 0).await?;
+    let allowed = sqlx::query_scalar("SELECT format_ids FROM quality_profiles ORDER BY id = $1 DESC, id LIMIT 1")
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+        .unwrap_or_default();
+    Ok(Quality { formats: all_formats(db).await?, allowed })
+}
+
+struct ProfileView {
+    id: i64,
+    name: String,
+    active: bool,
+    /// (format id, name, allowed): allowed ones in profile order, then the rest greyed out.
+    rows: Vec<(i64, String, bool)>,
+    allowed: usize,
+}
+
+#[derive(Template)]
+#[template(path = "settings_quality.html")]
+struct QualityPage {
+    user: Option<User>,
+    profiles: Vec<ProfileView>,
+}
+
+#[derive(Template)]
+#[template(path = "settings_quality_list.html")]
+struct QualityList {
+    profiles: Vec<ProfileView>,
+}
+
+async fn profiles(db: &sqlx::PgPool) -> Result<Vec<ProfileView>, sqlx::Error> {
+    let formats = all_formats(db).await?;
+    let rows: Vec<(i64, String, Vec<i64>)> =
+        sqlx::query_as("SELECT id, name, format_ids FROM quality_profiles ORDER BY id").fetch_all(db).await?;
+    let active: i64 = setting_num(db, PROFILE, 0).await?;
+    let active = rows.iter().find(|r| r.0 == active).or(rows.first()).map(|r| r.0);
+    Ok(rows
+        .into_iter()
+        .map(|(id, name, ids)| {
+            let mut rows: Vec<_> = ids
+                .iter()
+                .filter_map(|i| formats.iter().find(|f| f.id == *i))
+                .map(|f| (f.id, f.name.clone(), true))
+                .collect();
+            let allowed = rows.len();
+            rows.extend(formats.iter().filter(|f| !ids.contains(&f.id)).map(|f| (f.id, f.name.clone(), false)));
+            ProfileView { id, name, active: Some(id) == active, rows, allowed }
+        })
+        .collect())
+}
+
+async fn quality_page(user: User, State(s): State<AppState>) -> Result<Response, AppError> {
+    render(QualityPage { user: Some(user), profiles: profiles(&s.db).await? })
+}
+
+/// Inserts `{base}`, `{base} 2`, ... until the name is free; returns the new id.
+async fn insert_unique(db: &sqlx::PgPool, base: &str, sql: &'static str, ids: &[i64]) -> Result<i64, sqlx::Error> {
+    for n in 1.. {
+        let name = if n == 1 { base.to_string() } else { format!("{base} {n}") };
+        if let Some(id) = sqlx::query_scalar(sql).bind(&name).bind(ids).fetch_optional(db).await? {
+            return Ok(id);
+        }
+    }
+    unreachable!()
+}
+
+/// New profile: a copy of the active one, so the user edits a working setup.
+async fn quality_new(_: User, State(s): State<AppState>) -> Result<Response, AppError> {
+    let allowed = active_quality(&s.db).await?.allowed;
+    let sql = "INSERT INTO quality_profiles (name, format_ids) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING RETURNING id";
+    insert_unique(&s.db, "New profile", sql, &allowed).await?;
+    render(QualityList { profiles: profiles(&s.db).await? })
+}
+
+#[derive(Deserialize)]
+struct EditForm {
+    #[serde(default)]
+    format: i64,
+    #[serde(default)]
+    name: String,
+}
+
+/// Every click saves at once and returns the refreshed list (htmx swaps it in).
+async fn quality_edit(
+    _: User,
+    State(s): State<AppState>,
+    Path((id, action)): Path<(i64, String)>,
+    Form(f): Form<EditForm>,
+) -> Result<Response, AppError> {
+    let mut ids: Vec<i64> = sqlx::query_scalar("SELECT format_ids FROM quality_profiles WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&s.db)
+        .await?
+        .unwrap_or_default();
+    let is_active = profiles(&s.db).await?.iter().any(|p| p.id == id && p.active);
+    let pos = ids.iter().position(|x| *x == f.format);
+    match (action.as_str(), pos) {
+        ("rename", _) => {
+            let sql = "UPDATE quality_profiles SET name = $2 WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM quality_profiles WHERE name = $2)";
+            rename(&s.db, sql, id, &f.name).await?
+        }
+        ("use", _) => set_setting(&s.db, PROFILE, &id.to_string()).await?,
+        // The active profile stays, so searches always have one.
+        ("delete", _) if !is_active => {
+            sqlx::query("DELETE FROM quality_profiles WHERE id = $1").bind(id).execute(&s.db).await?;
+        }
+        // Keep at least one allowed format, or the profile would never grab anything.
+        ("toggle", Some(i)) if ids.len() > 1 => {
+            ids.remove(i);
+        }
+        ("toggle", None) if all_formats(&s.db).await?.iter().any(|x| x.id == f.format) => ids.push(f.format),
+        ("up", Some(i)) if i > 0 => ids.swap(i, i - 1),
+        ("down", Some(i)) if i + 1 < ids.len() => ids.swap(i, i + 1),
+        _ => {}
+    }
+    if matches!(action.as_str(), "toggle" | "up" | "down") {
+        sqlx::query("UPDATE quality_profiles SET format_ids = $2 WHERE id = $1").bind(id).bind(&ids).execute(&s.db).await?;
+    }
+    render(QualityList { profiles: profiles(&s.db).await? })
+}
+
+/// Renames a profile or format; blank or taken names keep the old one (the list shows the real name).
+async fn rename(db: &sqlx::PgPool, sql: &'static str, id: i64, name: &str) -> Result<(), sqlx::Error> {
+    let name = name.trim();
+    if !name.is_empty() {
+        sqlx::query(sql)
+            .bind(id)
+            .bind(name)
+            .execute(db)
+            .await?;
+    }
+    Ok(())
+}
+
+#[derive(Template)]
+#[template(path = "settings_formats.html")]
+struct FormatsPage {
+    user: Option<User>,
+    formats: Vec<Format>,
+}
+
+#[derive(Template)]
+#[template(path = "settings_formats_list.html")]
+struct FormatsList {
+    formats: Vec<Format>,
+}
+
+/// Size presets offered next to each format: (label, min MB, max MB per file).
+const PRESETS: [(&str, &str, &str); 5] =
+    [("Any size", "", ""), ("Lossy (1–25 MB)", "1", "25"), ("MP3 320 (4–30 MB)", "4", "30"), ("FLAC (10–150 MB)", "10", "150"), ("Hi-res (30–300 MB)", "30", "300")];
+
+async fn formats_page(user: User, State(s): State<AppState>) -> Result<Response, AppError> {
+    render(FormatsPage { user: Some(user), formats: all_formats(&s.db).await? })
+}
+
+async fn format_new(_: User, State(s): State<AppState>) -> Result<Response, AppError> {
+    // Placed just before the fallback so its keywords are checked; it starts without keywords, so it matches nothing yet.
+    let sql = "INSERT INTO formats (name, position) VALUES ($1, (SELECT coalesce(max(position), 0) FROM formats WHERE NOT fallback) + 1 + 0 * cardinality($2::bigint[]))
+               ON CONFLICT (name) DO NOTHING RETURNING id";
+    insert_unique(&s.db, "New format", sql, &[]).await?;
+    sqlx::query("UPDATE formats SET position = (SELECT max(position) + 1 FROM formats) WHERE fallback").execute(&s.db).await?;
+    render(FormatsList { formats: all_formats(&s.db).await? })
+}
+
+#[derive(Deserialize)]
+struct FormatForm {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    keyword: String,
+    #[serde(default)]
+    min_mb: String,
+    #[serde(default)]
+    max_mb: String,
+    /// "min|max" from the preset dropdown; overrides min_mb/max_mb.
+    #[serde(default)]
+    preset: String,
+}
+
+/// Blank means no limit; otherwise a whole, non-negative number of MB.
+fn mb(v: &str) -> Option<i32> {
+    v.trim().parse::<f64>().ok().filter(|n| *n >= 0.0).map(|n| n.round() as i32)
+}
+
+async fn format_edit(
+    _: User,
+    State(s): State<AppState>,
+    Path((id, action)): Path<(i64, String)>,
+    Form(f): Form<FormatForm>,
+) -> Result<Response, AppError> {
+    let db = &s.db;
+    match action.as_str() {
+        "rename" => {
+            let sql = "UPDATE formats SET name = $2 WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM formats WHERE name = $2)";
+            rename(db, sql, id, &f.name).await?
+        }
+        "keyword_add" => {
+            // Several at once, comma separated; stored lowercase, matched as whole words.
+            for k in f.keyword.split(',').map(|k| k.trim().to_lowercase()).filter(|k| !k.is_empty()) {
+                sqlx::query("UPDATE formats SET keywords = array_append(keywords, $2) WHERE id = $1 AND NOT fallback AND NOT $2 = ANY(keywords)")
+                    .bind(id)
+                    .bind(&k)
+                    .execute(db)
+                    .await?;
+            }
+        }
+        "keyword_remove" => {
+            sqlx::query("UPDATE formats SET keywords = array_remove(keywords, $2) WHERE id = $1").bind(id).bind(&f.keyword).execute(db).await?;
+        }
+        "size" => {
+            let (min, max) = match f.preset.split_once('|') {
+                Some((a, b)) => (mb(a), mb(b)),
+                None => (mb(&f.min_mb), mb(&f.max_mb)),
+            };
+            // Swapped limits are what the user meant, not an empty range.
+            let (min, max) = match (min, max) {
+                (Some(a), Some(b)) if a > b => (Some(b), Some(a)),
+                v => v,
+            };
+            sqlx::query("UPDATE formats SET min_mb = $2, max_mb = $3 WHERE id = $1").bind(id).bind(min).bind(max).execute(db).await?;
+        }
+        "up" | "down" => {
+            // Swap match order with the neighbour; the fallback stays last. Positions are unique: new formats take max + 1.
+            let sql = if action == "up" {
+                "WITH me AS (SELECT id, position FROM formats WHERE id = $1 AND NOT fallback),
+                 other AS (SELECT f.id, f.position FROM formats f, me WHERE NOT f.fallback AND f.position < me.position ORDER BY f.position DESC LIMIT 1)
+                 UPDATE formats SET position = CASE WHEN formats.id = me.id THEN other.position ELSE me.position END
+                 FROM me, other WHERE formats.id IN (me.id, other.id)"
+            } else {
+                "WITH me AS (SELECT id, position FROM formats WHERE id = $1 AND NOT fallback),
+                 other AS (SELECT f.id, f.position FROM formats f, me WHERE NOT f.fallback AND f.position > me.position ORDER BY f.position LIMIT 1)
+                 UPDATE formats SET position = CASE WHEN formats.id = me.id THEN other.position ELSE me.position END
+                 FROM me, other WHERE formats.id IN (me.id, other.id)"
+            };
+            sqlx::query(sql).bind(id).execute(db).await?;
+        }
+        "delete" => {
+            let mut tx = db.begin().await?;
+            if sqlx::query("DELETE FROM formats WHERE id = $1 AND NOT fallback").bind(id).execute(&mut *tx).await?.rows_affected() == 1 {
+                sqlx::query("UPDATE quality_profiles SET format_ids = array_remove(format_ids, $1)").bind(id).execute(&mut *tx).await?;
+            }
+            tx.commit().await?;
+        }
+        _ => {}
+    }
+    render(FormatsList { formats: all_formats(db).await? })
+}
+
+#[derive(Deserialize)]
+struct TestQuery {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    size_mb: String,
+    #[serde(default)]
+    files: String,
+}
+
+/// htmx fragment for the "Test a release title" box.
+async fn format_test(_: User, State(s): State<AppState>, axum::extract::Query(q): axum::extract::Query<TestQuery>) -> Result<Response, AppError> {
+    if q.title.trim().is_empty() {
+        return Ok(axum::response::Html("").into_response());
+    }
+    let quality = active_quality(&s.db).await?;
+    let r = Release {
+        title: q.title.clone(),
+        link: String::new(),
+        size: q.size_mb.trim().parse::<f64>().map(|m| (m * 1_000_000.0) as i64).unwrap_or(0),
+        files: q.files.trim().parse().ok(),
+        seeders: None,
+        indexer: None,
+    };
+    let (class, text) = match quality.detect(&q.title) {
+        None => ("is-warning", "No format matches and there is no fallback format.".to_string()),
+        Some(f) => match (quality.allowed.iter().position(|id| *id == f.id), Quality::size_check(f, &r)) {
+            (None, _) => ("is-warning", format!("Matches {}, but the active profile doesn't allow it.", f.name)),
+            (_, Err(e)) => ("is-danger", format!("Matches {}. Rejected: {e}.", f.name)),
+            (Some(i), Ok(())) => ("is-success", format!("Matches {}: choice #{} in the active profile.", f.name, i + 1)),
+        },
+    };
+    let html = format!(r#"<div class="notification {class} is-light py-2" role="status">{}</div>"#, askama::filters::escape(&text, askama::filters::Html).map(|e| e.to_string()).unwrap_or_default());
+    Ok(axum::response::Html(html).into_response())
 }

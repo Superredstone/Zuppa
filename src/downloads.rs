@@ -195,7 +195,6 @@ pub fn start(db: PgPool) {
 
 pub(crate) const AUTO_SEARCH: &str = "search.auto";
 pub(crate) const SEARCH_HOURS: &str = "search.interval_hours";
-pub(crate) const MIN_SCORE: &str = "search.min_score";
 pub(crate) const CHECK_SECS: &str = "downloads.check_secs";
 
 /// Monitored, released albums with no matched files and no download that's running, imported or waiting
@@ -220,19 +219,18 @@ pub(crate) async fn search_wanted(db: &PgPool, manual: bool, artist: Option<i64>
     .bind(album)
     .fetch_all(db)
     .await?;
-    let min = library::setting_num(db, MIN_SCORE, 100i32).await?;
     for (id, title) in wanted {
         let (results, errors) = library::search_album(db, id).await?;
         let failed: Vec<String> = sqlx::query_scalar("SELECT link FROM downloads WHERE state = 'failed' AND (release_group_id = $1 OR message = 'Ignored')")
             .bind(id)
             .fetch_all(db)
             .await?;
-        // Default 100+ means a recognized audio format (see torznab::score); skip unlabeled or video releases,
-        // releases that already failed for this album, and torrents ignored for any album.
+        // Scored means allowed by the active quality profile (see torznab::score); skip releases
+        // that already failed for this album, and torrents ignored for any album.
         let best = results
             .into_iter()
             .filter(|(_, r)| !failed.contains(&r.link))
-            .find_map(|(score, r)| score.filter(|s| *s >= min).map(|_| r));
+            .find_map(|(score, r)| score.ok().map(|_| r));
         match best {
             Some(r) => match library::send(db, id, &r.title, &r.link).await {
                 Ok(()) => tracing::info!("auto search: sent {} for {title}", r.title),

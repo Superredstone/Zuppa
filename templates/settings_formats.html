@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Formats · Zuppa{% endblock %}
+{% block content %}
+<nav class="breadcrumb"><ul><li><a href="/settings">Settings</a></li><li class="is-active"><a aria-current="page">Formats</a></li></ul></nav>
+<h1 class="title">Formats</h1>
+<p class="subtitle is-6 has-text-grey">A release gets the first format, top to bottom, with one of its keywords in the title. Size limits are MB per file: a 4-minute track is about 10 MB as MP3 320 and about 30 MB as FLAC. Pick which formats to grab, in what order, under <a href="/settings/quality">Quality profiles</a>. Changes save as you go.</p>
+<div class="box">
+  <p class="heading mb-3">Test a release title</p>
+  <form hx-get="/settings/formats/test" hx-trigger="input changed delay:300ms from:input, submit" hx-target="#test-result" onsubmit="return false">
+    <div class="columns is-variable is-2">
+      <div class="column"><input class="input" name="title" placeholder="Artist - Album (2020) [FLAC 24bit]" aria-label="Release title"></div>
+      <div class="column is-narrow"><div class="field has-addons"><div class="control"><input class="input" name="size_mb" type="number" min="0" placeholder="Size" aria-label="Total size in MB" style="width: 7rem"></div><div class="control"><span class="button is-static">MB</span></div></div></div>
+      <div class="column is-narrow"><div class="field has-addons"><div class="control"><input class="input" name="files" type="number" min="1" placeholder="Files" aria-label="Number of files" style="width: 6rem"></div><div class="control"><span class="button is-static">files</span></div></div></div>
+    </div>
+  </form>
+  <div id="test-result" class="mt-3" aria-live="polite"></div>
+</div>
+<div id="formats">{% include "settings_formats_list.html" %}</div>
+{% endblock %}

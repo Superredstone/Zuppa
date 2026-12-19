@@ -36,19 +36,14 @@
       </div>
       <div class="field">
         <label class="checkbox"><input type="checkbox" name="auto_search" {% if auto_search %}checked{% endif %}> Search for wanted albums automatically</label>
-        <p class="help">At startup and on the interval below, monitored, released albums with no files and no download get their best result at or above the minimum quality sent to a download client.</p>
+        <p class="help">At startup and on the interval below, monitored, released albums with no files and no download get their best result allowed by the active quality profile sent to a download client.</p>
       </div>
       <div class="field">
         <label class="label" for="search-hours">Automatic search interval (hours)</label>
         <div class="control"><input class="input" id="search-hours" name="search_hours" type="number" min="1" value="{{ search_hours }}" required></div>
       </div>
       <div class="field">
-        <label class="label" for="min-score">Minimum quality for automatic grabs</label>
-        <div class="control"><div class="select"><select id="min-score" name="min_score">
-          {% for (v, name) in [(300, "FLAC / lossless"), (200, "MP3 320"), (150, "MP3 V0"), (100, "Any MP3"), (0, "Anything matching")] %}
-          <option value="{{ v }}" {% if *v == min_score %}selected{% endif %}>{{ name }}</option>
-          {% endfor %}
-        </select></div></div>
+        <p class="help"><a href="/settings/quality"><span class="icon"><i class="fas fa-sliders"></i></span>Quality profiles</a> decide which formats searches pick and in what order.</p>
       </div>
       <p class="heading mb-3 mt-5">Downloads and matching</p>
       <div class="field">

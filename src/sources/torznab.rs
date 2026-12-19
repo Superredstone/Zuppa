@@ -10,6 +10,8 @@ pub struct Release {
     /// Download URL of the .torrent, or a magnet link.
     pub link: String,
     pub size: i64,
+    /// Number of files, when the source says (Torznab `files` attr, slskd folder); for MB-per-file limits.
+    pub files: Option<i64>,
     pub seeders: Option<i32>,
     pub indexer: Option<String>,
 }
@@ -83,7 +85,7 @@ fn parse_results(body: &str) -> anyhow::Result<Vec<Release>> {
             Event::Eof => break,
             Event::Start(e) => {
                 if e.local_name().as_ref() == "item" {
-                    item = Some(Release { title: String::new(), link: String::new(), size: 0, seeders: None, indexer: None });
+                    item = Some(Release { title: String::new(), link: String::new(), size: 0, files: None, seeders: None, indexer: None });
                 }
                 text.clear();
             }
@@ -97,6 +99,7 @@ fn parse_results(body: &str) -> anyhow::Result<Vec<Release>> {
                     "attr" => match (attr("name").as_deref(), attr("value")) {
                         (Some("seeders"), Some(v)) => it.seeders = v.parse().ok(),
                         (Some("size"), Some(v)) if it.size == 0 => it.size = v.parse().unwrap_or(0),
+                        (Some("files"), Some(v)) => it.files = v.parse().ok(),
                         (Some("magneturl"), Some(v)) if it.link.is_empty() => it.link = v,
                         _ => {}
                     },
@@ -149,25 +152,62 @@ pub(crate) fn words(s: &str) -> String {
     format!(" {} ", s.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
-/// Score of a result for one album, higher is better; None if the title doesn't name both
-/// artist and album, or nobody seeds it. Format dominates, seeders (capped at 100) break ties.
-pub fn score(r: &Release, artist: &str, album: &str) -> Option<i32> {
-    let t = words(&r.title);
-    if !t.contains(&words(artist)) || !t.contains(&words(album)) || r.seeders == Some(0) {
-        return None;
+/// A `formats` row: title keywords identify it, size limits are MB per file.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct Format {
+    pub id: i64,
+    pub name: String,
+    pub keywords: Vec<String>,
+    pub min_mb: Option<i32>,
+    pub max_mb: Option<i32>,
+    pub fallback: bool,
+}
+
+/// Every format in match order, plus the active profile's allowed format ids, best first.
+#[derive(Debug, Default)]
+pub struct Quality {
+    pub formats: Vec<Format>,
+    pub allowed: Vec<i64>,
+}
+
+impl Quality {
+    /// First format (in match order) with a keyword in the title, else the fallback one.
+    pub fn detect(&self, title: &str) -> Option<&Format> {
+        let t = words(title);
+        self.formats
+            .iter()
+            .find(|f| f.keywords.iter().map(|k| words(k)).any(|k| k.trim() != "" && t.contains(&k)))
+            .or_else(|| self.formats.iter().find(|f| f.fallback))
     }
-    let format = if t.contains(" flac ") || t.contains(" lossless ") {
-        300
-    } else if t.contains(" 320 ") {
-        200
-    } else if t.contains(" v0 ") {
-        150
-    } else if t.contains(" mp3 ") {
-        100
-    } else {
-        0
-    };
-    Some(format + r.seeders.unwrap_or(0).min(100))
+
+    /// Checks the format's MB-per-file limits; unknown size or file count passes.
+    // shortcut: Torznab `files` counts cover/log/cue files too, so MB per file reads a bit low; count audio files only if that misfires.
+    pub fn size_check(f: &Format, r: &Release) -> Result<(), String> {
+        let Some(n) = r.files.filter(|n| *n > 0 && r.size > 0) else { return Ok(()) };
+        let mb = r.size as f64 / n as f64 / 1_000_000.0;
+        match (f.min_mb, f.max_mb) {
+            (Some(min), _) if mb < min as f64 => Err(format!("Too small for {}: {mb:.1} MB per file, min {min}", f.name)),
+            (_, Some(max)) if mb > max as f64 => Err(format!("Too big for {}: {mb:.1} MB per file, max {max}", f.name)),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Score of a result for one album, higher is better, or why it's rejected: the title must name
+/// artist and album, someone must seed it, its format must be in the profile and within size limits.
+/// Format position in the profile dominates, seeders (capped at 100) break ties.
+pub fn score(r: &Release, artist: &str, album: &str, q: &Quality) -> Result<i32, String> {
+    let t = words(&r.title);
+    if !t.contains(&words(artist)) || !t.contains(&words(album)) {
+        return Err("Title doesn't name artist and album".into());
+    }
+    if r.seeders == Some(0) {
+        return Err("No seeders".into());
+    }
+    let f = q.detect(&r.title).ok_or("Unknown format")?;
+    let pos = q.allowed.iter().position(|id| *id == f.id).ok_or_else(|| format!("{} isn't in the profile", f.name))?;
+    Quality::size_check(f, r)?;
+    Ok((q.allowed.len() - pos) as i32 * 100 + r.seeders.unwrap_or(0).min(100))
 }
 
 /// Prowlarr feeds are `{base}/{indexer id}/api`; returns `base` for such a URL.
@@ -250,16 +290,60 @@ mod tests {
     }
 
     fn rel(title: &str, seeders: Option<i32>) -> super::Release {
-        super::Release { title: title.into(), link: "x".into(), size: 0, seeders, indexer: None }
+        super::Release { title: title.into(), link: "x".into(), size: 0, files: None, seeders, indexer: None }
+    }
+
+    fn fmt(id: i64, name: &str, keywords: &[&str], min_mb: Option<i32>, max_mb: Option<i32>) -> super::Format {
+        super::Format { id, name: name.into(), keywords: keywords.iter().map(|k| k.to_string()).collect(), min_mb, max_mb, fallback: keywords.is_empty() }
+    }
+
+    /// FLAC, MP3 320, MP3 V0, MP3, Unlabeled; all allowed in that order unless `allowed` is given.
+    fn q(allowed: &[i64]) -> super::Quality {
+        let formats = vec![
+            fmt(1, "FLAC", &["flac", "lossless"], None, None),
+            fmt(2, "MP3 320", &["320"], None, None),
+            fmt(3, "MP3 V0", &["v0"], None, None),
+            fmt(4, "MP3", &["mp3"], None, None),
+            fmt(5, "Unlabeled", &[], None, None),
+        ];
+        super::Quality { formats, allowed: if allowed.is_empty() { vec![1, 2, 3, 4, 5] } else { allowed.to_vec() } }
+    }
+
+    fn all() -> super::Quality {
+        q(&[])
+    }
+
+    #[test]
+    fn profile_order_beats_seeders_and_drops_excluded() {
+        let mp3 = q(&[2, 1]);
+        assert_eq!(super::score(&rel("A - B [MP3 320]", Some(1)), "A", "B", &mp3), Ok(201));
+        assert_eq!(super::score(&rel("A - B FLAC", Some(99)), "A", "B", &mp3), Ok(199));
+        assert_eq!(super::score(&rel("A - B V0", Some(99)), "A", "B", &mp3), Err("MP3 V0 isn't in the profile".into()));
+    }
+
+    #[test]
+    fn size_limits_are_mb_per_file() {
+        let mut q = all();
+        q.formats[0].min_mb = Some(10);
+        q.formats[0].max_mb = Some(100);
+        let mut r = rel("A - B FLAC", Some(1));
+        r.size = 300_000_000; // unknown file count: not checked
+        assert!(super::score(&r, "A", "B", &q).is_ok());
+        r.files = Some(10); // 30 MB per file
+        assert!(super::score(&r, "A", "B", &q).is_ok());
+        r.files = Some(60); // 5 MB per file
+        assert!(super::score(&r, "A", "B", &q).unwrap_err().starts_with("Too small for FLAC"));
+        r.files = Some(2); // 150 MB per file
+        assert!(super::score(&r, "A", "B", &q).unwrap_err().starts_with("Too big for FLAC"));
     }
 
     #[test]
     fn score_ignores_accents_and_case() {
         let r = rel("BEYONCE - Renaissance [FLAC]", Some(10));
-        assert_eq!(super::score(&r, "Beyoncé", "RENAISSANCE"), Some(310));
+        assert_eq!(super::score(&r, "Beyoncé", "RENAISSANCE", &all()), Ok(510));
         let r = rel("Sigur Rós - Ágætis byrjun FLAC", Some(1));
-        assert_eq!(super::score(&r, "Sigur Ros", "Agaetis Byrjun"), None); // æ isn't split by NFD
-        assert_eq!(super::score(&r, "Sigur Ros", "Ágætis byrjun"), Some(301));
+        assert_eq!(super::score(&r, "Sigur Ros", "Agaetis Byrjun", &all()).ok(), None); // æ isn't split by NFD
+        assert_eq!(super::score(&r, "Sigur Ros", "Ágætis byrjun", &all()), Ok(501));
     }
 
     #[test]
@@ -274,15 +358,15 @@ mod tests {
             rel("Daft Punkers - Discovery FLAC", Some(9)),   // artist only as part of a word
         ];
         let mut titles: Vec<_> =
-            results.into_iter().filter_map(|r| Some((super::score(&r, "Daft Punk", "Discovery")?, r.title))).collect();
+            results.into_iter().filter_map(|r| Some((super::score(&r, "Daft Punk", "Discovery", &all()).ok()?, r.title))).collect();
         titles.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
         assert_eq!(
             titles,
             [
-                (350, "Daft Punk - Discovery [FLAC 24bit]".to_string()),
-                (305, "Daft.Punk-Discovery-2001-FLAC".to_string()),
-                (290, "Daft Punk - Discovery (2001) [MP3 320]".to_string()),
-                (0, "Daft Punk - Discovery Deluxe".to_string()),
+                (550, "Daft Punk - Discovery [FLAC 24bit]".to_string()),
+                (505, "Daft.Punk-Discovery-2001-FLAC".to_string()),
+                (490, "Daft Punk - Discovery (2001) [MP3 320]".to_string()),
+                (100, "Daft Punk - Discovery Deluxe".to_string()),
             ]
         );
     }

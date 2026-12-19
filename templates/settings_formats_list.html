@@ -1,0 +1,66 @@
+<div class="table-container">
+  <table class="table is-fullwidth">
+    <thead><tr><th>Format</th><th>Recognized by</th><th>Size per file</th><th class="has-text-right">Order</th></tr></thead>
+    <tbody>
+      {% for f in formats %}
+      <tr>
+        <td style="min-width: 10rem">
+          <input class="input has-text-weight-semibold" name="name" value="{{ f.name }}" aria-label="Format name" required
+                 hx-post="/settings/formats/{{ f.id }}/rename" hx-trigger="change" hx-target="#formats">
+        </td>
+        <td style="min-width: 16rem">
+          {% if f.fallback %}
+          <p class="has-text-grey is-size-7 mt-2">Titles no other format matches</p>
+          {% else %}
+          <div class="tags mb-2">
+            {% for k in f.keywords %}
+            <span class="tag is-medium">{{ k }}<button class="delete is-small" aria-label="Remove keyword {{ k }}"
+                  hx-post="/settings/formats/{{ f.id }}/keyword_remove" hx-vals='{"keyword": "{{ k }}"}' hx-target="#formats"></button></span>
+            {% else %}
+            <span class="tag is-warning is-light">No keywords yet: matches nothing</span>
+            {% endfor %}
+          </div>
+          <form hx-post="/settings/formats/{{ f.id }}/keyword_add" hx-target="#formats">
+            <div class="field has-addons">
+              <div class="control is-expanded"><input class="input is-small" name="keyword" placeholder="Add keyword, e.g. 24bit" aria-label="New keyword for {{ f.name }}"></div>
+              <div class="control"><button class="button is-small"><span class="icon"><i class="fas fa-plus"></i></span></button></div>
+            </div>
+          </form>
+          {% endif %}
+        </td>
+        <td style="min-width: 17rem">
+          <form hx-post="/settings/formats/{{ f.id }}/size" hx-trigger="change" hx-target="#formats">
+            <div class="field is-grouped is-align-items-center mb-2">
+              <div class="control"><input class="input is-small" name="min_mb" type="number" min="0" placeholder="no min" aria-label="Minimum MB per file for {{ f.name }}"
+                     value="{% if let Some(v) = f.min_mb %}{{ v }}{% endif %}" style="width: 5.5rem"></div>
+              <span class="mr-3">to</span>
+              <div class="control"><input class="input is-small" name="max_mb" type="number" min="0" placeholder="no max" aria-label="Maximum MB per file for {{ f.name }}"
+                     value="{% if let Some(v) = f.max_mb %}{{ v }}{% endif %}" style="width: 5.5rem"></div>
+              <span>MB</span>
+            </div>
+          </form>
+          <div class="select is-small">
+            <select name="preset" aria-label="Size preset for {{ f.name }}" hx-post="/settings/formats/{{ f.id }}/size" hx-trigger="change" hx-target="#formats">
+              <option value="" selected disabled>Preset…</option>
+              {% for (label, min, max) in PRESETS %}<option value="{{ min }}|{{ max }}">{{ label }}</option>{% endfor %}
+            </select>
+          </div>
+        </td>
+        <td>
+          <div class="buttons is-right is-flex-wrap-nowrap">
+            {% if !f.fallback %}
+            <button class="button is-small" aria-label="Check {{ f.name }} earlier" {% if loop.first %}disabled{% endif %}
+                    hx-post="/settings/formats/{{ f.id }}/up" hx-target="#formats"><span class="icon"><i class="fas fa-arrow-up"></i></span></button>
+            <button class="button is-small" aria-label="Check {{ f.name }} later" {% if loop.index + 1 >= formats.len() %}disabled{% endif %}
+                    hx-post="/settings/formats/{{ f.id }}/down" hx-target="#formats"><span class="icon"><i class="fas fa-arrow-down"></i></span></button>
+            <button class="button is-small is-danger is-light" aria-label="Delete {{ f.name }}" hx-post="/settings/formats/{{ f.id }}/delete" hx-target="#formats"
+                    hx-confirm="Delete {{ f.name }}? It is also removed from every quality profile."><span class="icon"><i class="fas fa-trash"></i></span></button>
+            {% endif %}
+          </div>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+<button class="button is-primary is-outlined" hx-post="/settings/formats/new" hx-target="#formats"><span class="icon"><i class="fas fa-plus"></i></span><span>New format</span></button>

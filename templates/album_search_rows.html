@@ -4,8 +4,8 @@
 <tr data-score="-2" class="has-text-grey"><td></td><td colspan="5">{{ label }}: nothing found</td></tr>
 {% endif %}
 {% for (score, r) in results %}
-<tr data-link="{{ r.link }}" data-score="{% if let Some(sc) = score %}{{ sc }}{% else %}-1{% endif %}"{% if score.is_none() %} class="has-text-grey"{% endif %}>
-  <td>{% if let Some(sc) = score %}<span class="tag is-info">{{ sc }}</span>{% else %}<span class="tag" title="Title doesn't name artist and album, or no seeders">Rejected</span>{% endif %}</td>
+<tr data-link="{{ r.link }}" data-score="{% if let Ok(sc) = score %}{{ sc }}{% else %}-1{% endif %}"{% if score.is_err() %} class="has-text-grey"{% endif %}>
+  <td>{% match score %}{% when Ok(sc) %}<span class="tag is-info">{{ sc }}</span>{% when Err(why) %}<span class="tag" title="{{ why }}">Rejected</span><p class="help mt-1">{{ why }}</p>{% endmatch %}</td>
   <td>{{ r.title }}{% if ignored.contains(r.link) %} <span class="tag is-warning" title="Ignored on the Downloads page; auto-search skips it">Ignored</span>{% endif %}</td>
   <td>{% if let Some(i) = r.indexer %}{{ i }}{% else %}{{ label }}{% endif %}</td>
   <td class="is-size-7">{{ "{:.1}"|format(r.size as f64 / 1048576.0) }} MiB</td>

@@ -616,8 +616,8 @@ async fn interactive_search(_: User, State(s): State<AppState>, Path(id): Path<i
 struct SearchRows {
     label: String,
     error: Option<String>,
-    /// (score, release); None score = rejected (title doesn't match, or no seeders).
-    results: Vec<(Option<i32>, crate::sources::torznab::Release)>,
+    /// (score, release); Err holds why the release is rejected.
+    results: Vec<(Result<i32, String>, crate::sources::torznab::Release)>,
     album_id: i64,
     /// Links ignored on the Downloads page; auto-search skips them, here they are only flagged.
     ignored: Vec<String>,
@@ -640,8 +640,9 @@ async fn search_source(
         return render(SearchRows { label: String::new(), error: Some("Indexers changed; search again.".into()), results: vec![], album_id: id, ignored: vec![] });
     };
     let (label, found) = source.search(&format!("{artist} {album}")).await;
+    let formats = crate::settings::active_quality(&s.db).await?;
     let (results, error) = match found {
-        Ok(f) => (f.into_iter().map(|r| (crate::sources::torznab::score(&r, &artist, &album), r)).collect(), None),
+        Ok(f) => (f.into_iter().map(|r| (crate::sources::torznab::score(&r, &artist, &album, &formats), r)).collect(), None),
         Err(e) => (vec![], Some(format!("{e:#}"))),
     };
     let ignored = sqlx::query_scalar("SELECT link FROM downloads WHERE state = 'failed' AND message = 'Ignored'").fetch_all(&s.db).await?;
@@ -652,7 +653,7 @@ async fn search_source(
 pub(crate) async fn search_album(
     db: &PgPool,
     id: i64,
-) -> anyhow::Result<(Vec<(Option<i32>, crate::sources::torznab::Release)>, Vec<String>)> {
+) -> anyhow::Result<(Vec<(Result<i32, String>, crate::sources::torznab::Release)>, Vec<String>)> {
     let (artist, album) = album_names(db, id).await?;
     let (sources, mut errors) = search_sources(db).await?;
     let query = format!("{artist} {album}");
@@ -662,7 +663,8 @@ pub(crate) async fn search_album(
         jobs.spawn(async move { source.search(&query).await });
     }
     let mut results = vec![];
-    collect(&mut jobs, &mut results, &mut errors, &artist, &album).await?;
+    let formats = crate::settings::active_quality(db).await?;
+    collect(&mut jobs, &mut results, &mut errors, &artist, &album, &formats).await?;
     Ok((results, errors))
 }
 
@@ -671,22 +673,23 @@ type Found = (String, anyhow::Result<Vec<crate::sources::torznab::Release>>);
 /// Waits for every search job and scores what they found, best first, rejected last.
 async fn collect(
     jobs: &mut tokio::task::JoinSet<Found>,
-    results: &mut Vec<(Option<i32>, crate::sources::torznab::Release)>,
+    results: &mut Vec<(Result<i32, String>, crate::sources::torznab::Release)>,
     errors: &mut Vec<String>,
     artist: &str,
     album: &str,
+    formats: &crate::sources::torznab::Quality,
 ) -> anyhow::Result<()> {
     use crate::sources::torznab;
     while let Some(done) = jobs.join_next().await {
         match done? {
-            (_, Ok(found)) => results.extend(found.into_iter().map(|r| (torznab::score(&r, artist, album), r))),
+            (_, Ok(found)) => results.extend(found.into_iter().map(|r| (torznab::score(&r, artist, album, formats), r))),
             (label, Err(e)) => errors.push(format!("{label}: {e:#}")),
         }
     }
     // Two indexers can reach the same tracker; keep one result per link.
     let mut seen = std::collections::HashSet::new();
     results.retain(|(_, r)| seen.insert(r.link.clone()));
-    results.sort_by_key(|(s, _)| std::cmp::Reverse(*s)); // Some(_) > None, so rejected go last
+    results.sort_by_key(|(s, _)| std::cmp::Reverse(s.as_ref().ok().copied())); // Some(_) > None, so rejected go last
     Ok(())
 }
 

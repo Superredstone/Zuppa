@@ -1,0 +1,54 @@
+<div class="columns is-multiline">
+  {% for p in profiles %}
+  <div class="column is-half-desktop is-one-third-widescreen">
+    <div class="box">
+      <div class="field">
+        <div class="control">
+          <input class="input has-text-weight-semibold" name="name" value="{{ p.name }}" aria-label="Profile name" required
+                 hx-post="/settings/quality/{{ p.id }}/rename" hx-trigger="change" hx-target="#profiles">
+        </div>
+      </div>
+      <div class="mb-4">
+        {% if p.active %}
+        <span class="tag is-primary is-medium"><span class="icon"><i class="fas fa-star"></i></span><span>Active</span></span>
+        {% else %}
+        <button class="button is-small is-primary is-outlined" hx-post="/settings/quality/{{ p.id }}/use" hx-target="#profiles"><span class="icon"><i class="fas fa-check"></i></span><span>Use this</span></button>
+        {% endif %}
+      </div>
+      <p class="heading mb-2">Best first</p>
+      {% for (fid, label, allowed) in p.rows %}
+      <div class="level is-mobile mb-1{% if !allowed %} has-text-grey-light{% endif %}">
+        <div class="level-left">
+          <label class="checkbox level-item">
+            <input type="checkbox" {% if *allowed %}checked{% endif %}{% if *allowed && p.allowed == 1 %} disabled title="Keep at least one format"{% endif %}
+                   hx-post="/settings/quality/{{ p.id }}/toggle" hx-vals='{"format": "{{ fid }}"}' hx-target="#profiles">
+            <span class="ml-2">{% if *allowed %}<strong>{{ loop.index }}.</strong> {% endif %}{{ label }}</span>
+          </label>
+        </div>
+        {% if *allowed %}
+        <div class="level-right">
+          <div class="buttons has-addons level-item">
+            <button class="button is-small" aria-label="Move {{ label }} up" {% if loop.first %}disabled{% endif %}
+                    hx-post="/settings/quality/{{ p.id }}/up" hx-vals='{"format": "{{ fid }}"}' hx-target="#profiles"><span class="icon"><i class="fas fa-arrow-up"></i></span></button>
+            <button class="button is-small" aria-label="Move {{ label }} down" {% if loop.index == p.allowed %}disabled{% endif %}
+                    hx-post="/settings/quality/{{ p.id }}/down" hx-vals='{"format": "{{ fid }}"}' hx-target="#profiles"><span class="icon"><i class="fas fa-arrow-down"></i></span></button>
+          </div>
+        </div>
+        {% endif %}
+      </div>
+      {% endfor %}
+      {% if !p.active %}
+      <div class="buttons is-right mt-4">
+        <button class="button is-small is-danger is-light" hx-post="/settings/quality/{{ p.id }}/delete" hx-target="#profiles"
+                hx-confirm="Delete {{ p.name }}?"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete</span></button>
+      </div>
+      {% endif %}
+    </div>
+  </div>
+  {% endfor %}
+  <div class="column is-half-desktop is-one-third-widescreen">
+    <button class="button is-fullwidth is-medium is-primary is-outlined" hx-post="/settings/quality/new" hx-target="#profiles">
+      <span class="icon"><i class="fas fa-plus"></i></span><span>New profile</span>
+    </button>
+  </div>
+</div>

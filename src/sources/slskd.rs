@@ -282,6 +282,7 @@ fn folders(client_id: i64, label: &str, responses: Vec<Response>) -> Vec<Release
                 title: format!("{} [{format}] ({} tracks, {})", dir.replace('\\', " / "), files.len(), r.username),
                 link: link(client_id, &r.username, dir),
                 size: files.iter().map(|f| f.size).sum(),
+                files: Some(files.len() as i64),
                 seeders: None,
                 indexer: Some(label.to_owned()),
             });
