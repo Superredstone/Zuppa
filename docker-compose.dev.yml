@@ -8,6 +8,9 @@ services:
       QBITTORRENT_URL: http://qbittorrent:8090
       QBITTORRENT_USERNAME: admin
       QBITTORRENT_PASSWORD: zuppadev
+      SLSKD_URL: http://slskd:5030
+      SLSKD_USERNAME: admin
+      SLSKD_PASSWORD: zuppadev
     volumes:
       - .:/src
       - target:/src/target          # incremental build cache, kept across restarts
@@ -53,8 +56,27 @@ services:
     command: /init.sh
     restart: "no"
 
+  # Dev Soulseek client, UI on http://localhost:5030 (admin / zuppadev). It only searches once given a Soulseek
+  # account: set SLSK_USERNAME and SLSK_PASSWORD in your shell or .env. Downloads land in ./data/downloads/slskd.
+  slskd:
+    image: slskd/slskd:latest
+    environment:
+      PUID: 1000
+      PGID: 1000
+      SLSKD_USERNAME: admin
+      SLSKD_PASSWORD: zuppadev
+      SLSKD_SLSK_USERNAME: ${SLSK_USERNAME:-}
+      SLSKD_SLSK_PASSWORD: ${SLSK_PASSWORD:-}
+      SLSKD_DOWNLOADS_DIR: /data/downloads/slskd
+      SLSKD_INCOMPLETE_DIR: /data/downloads/slskd-incomplete
+    # slskd refuses to start without its folders; create them before its own entrypoint drops to PUID.
+    entrypoint: ["/usr/bin/tini", "--", "sh", "-c", "mkdir -p /data/downloads/slskd /data/downloads/slskd-incomplete && chown 1000:1000 /data/downloads/slskd /data/downloads/slskd-incomplete && exec /entrypoint.sh ./slskd"]
+    volumes: [slskd:/app, ./data:/data]
+    ports: ["5030:5030"]
+
 volumes:
   target:
   cargo:
   prowlarr:
   qbittorrent:
+  slskd:

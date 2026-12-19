@@ -1,13 +1,13 @@
 # Zuppa
 
-Self-hosted music organizer, like Lidarr but better. Zuppa finds music, downloads it through torrents (qBittorrent for now, more sources later), and then sorts, renames and tags your library, either automatically or with your help when a match is uncertain.
+Self-hosted music organizer, like Lidarr but better. Zuppa finds music, downloads it through torrents (qBittorrent) or Soulseek (slskd), and then sorts, renames and tags your library, either automatically or with your help when a match is uncertain.
 
 > Status: planning.
 
 ## Features (planned)
 
 - Add artists from MusicBrainz and monitor albums
-- Search indexers via Torznab (Prowlarr/Jackett) and send to qBittorrent
+- Search indexers via Torznab (Prowlarr/Jackett) and Soulseek via slskd, and send to any number of download clients (qBittorrent, slskd)
 - Auto-import: AcoustID fingerprinting → MusicBrainz match → tag → rename → hardlink (keeps seeding)
 - Review queue for low-confidence matches
 - Rename templates with live preview, dry-run before any file change
@@ -35,7 +35,9 @@ services:
       POSTGRES_PASSWORD: zuppa
 ```
 
-Milestone 1 is in place: run `docker compose up -d --build`, open http://localhost:8080 and follow the setup wizard (admin account, then qBittorrent connection). Milestone 2 adds Artists (MusicBrainz search, album monitoring) and Library (read-only scan of `/data/music`). Milestone 3 adds tagging (lofty), AcoustID matching and rename templates with a preview; milestone 4 adds the review queue for low-confidence matches. Milestone 5 adds fetching: Torznab search with scoring from the album page, sending results to qBittorrent and a live Downloads page. Milestone 6 adds auto-import: finished downloads whose files are tagged as the album are hardlinked into the library under the rename template; others wait on the Downloads page for "Import anyway". An optional automatic search (Settings, off by default) grabs wanted albums every 6 hours.
+Milestone 1 is in place: run `docker compose up -d --build`, open http://localhost:8080 and follow the setup wizard (admin account, then download clients). Milestone 2 adds Artists (MusicBrainz search, album monitoring) and Library (read-only scan of `/data/music`). Milestone 3 adds tagging (lofty), AcoustID matching and rename templates with a preview; milestone 4 adds the review queue for low-confidence matches. Milestone 5 adds fetching: Torznab search with scoring from the album page, sending results to qBittorrent and a live Downloads page. Milestone 6 adds auto-import: finished downloads whose files are tagged as the album are hardlinked into the library under the rename template; others wait on the Downloads page for "Import anyway". An optional automatic search (Settings, off by default) grabs wanted albums every 6 hours. Download clients (System → Download clients) can be any number of qBittorrent and slskd instances: torrents go to the first enabled qBittorrent that accepts them, Soulseek results to the slskd that found them, and Downloads shows them all. Download clients must see finished files at the same path Zuppa does.
+
+Dev stack: `docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build` also starts Prowlarr (:9696), qBittorrent (:8090) and slskd (:5030), logins admin / zuppadev. slskd needs a Soulseek account to search: set `SLSK_USERNAME` and `SLSK_PASSWORD` in your shell or `.env`.
 
 ## Stack
 
@@ -49,6 +51,7 @@ Milestone 1 is in place: run `docker compose up -d --build`, open http://localho
 | Metadata | **MusicBrainz** + Cover Art Archive | Same source Lidarr uses |
 | Fingerprinting | **AcoustID** via `fpcalc` (Chromaprint) | Identifies files with bad or missing tags |
 | qBittorrent | `reqwest` against Web API v2 | ~6 endpoints, no client crate needed |
+| slskd | `reqwest` against API v0 | Soulseek search, enqueue, transfer polling |
 | Indexers | **Torznab** via Prowlarr/Jackett | One protocol, many trackers |
 | File watching | `notify` | Finished downloads and manual drops |
 | Auth | `argon2` + `tower-sessions` (Postgres store) | Login even when self-hosted |
@@ -64,7 +67,7 @@ Browser ──htmx──▶ Axum (HTML handlers)
                      ├── Postgres (library, wanted, jobs, settings)
                      └── Worker tasks (same binary, tokio)
                           ├── Indexer search (Torznab)
-                          ├── qBittorrent: add/poll
+                          ├── qBittorrent / slskd: add/poll
                           ├── Importer: fingerprint → match → tag → rename → hardlink/move
                           └── Library scanner (notify + periodic)
 ```
@@ -93,7 +96,7 @@ One binary and one container, plus Postgres. Workers run as tokio tasks; no micr
 
 ## UI pages (htmx partials)
 
-Dashboard · Artists · Artist detail (album monitor toggles) · Wanted · Downloads (live status via `hx-trigger="every 3s"`) · **Review queue** · Settings (paths, qBit, indexers, rename template, quality) · Logs.
+Dashboard · Artists · Artist detail (album monitor toggles) · Wanted · Downloads (live status via `hx-trigger="every 3s"`) · **Review queue** · Settings (paths, download clients, indexers, rename template, quality) · Logs.
 
 ## Recommendations
 
@@ -101,11 +104,11 @@ Dashboard · Artists · Artist detail (album monitor toggles) · Wanted · Downl
 - **Dry-run/preview for every rename or tag write.**
 - **Rename template language**, e.g. `{albumartist}/{year} - {album}/{disc}{track:02} {title}`, with live preview in settings.
 - **Quality profiles**: prefer FLAC, fall back to MP3 320, upgrade path later.
-- **`trait DownloadSource` from day one**, since more sources are planned.
+- **Download clients** are rows in `download_clients` (kind, URL, credentials) behind a `Client` enum in `src/sources/mod.rs`; a new kind adds a variant.
 - **Respect MusicBrainz rate limits** (1 req/s, proper User-Agent). Cache responses in Postgres; optional self-hosted MB mirror later.
 - **Healthcheck endpoint** + docker compose healthchecks.
 - **Prometheus `/metrics`** (optional, later).
-- Later: Navidrome/Jellyfin refresh after import, notifications (ntfy/webhooks), Soulseek as second source, ReplayGain.
+- Later: Navidrome/Jellyfin refresh after import, notifications (ntfy/webhooks), ReplayGain.
 
 ## Repo layout
 
@@ -118,13 +121,13 @@ zuppa/
     web/           # handlers per page
     db/            # queries
     jobs/          # queue + workers
-    sources/       # torznab, qbittorrent
+    sources/       # torznab, qbittorrent, slskd
     metadata/      # musicbrainz, acoustid
     library/       # tagging, renaming, scanning
   templates/       # askama, partials/
   static/          # vendored htmx, Bulma, Font Awesome (no CDNs)
   Dockerfile       # multi-stage: rust:slim build → debian:slim + chromaprint-tools
-  docker-compose.yml  # zuppa, postgres, (qbittorrent, prowlarr for dev)
+  docker-compose.yml  # zuppa, postgres, (qbittorrent, slskd, prowlarr for dev)
 ```
 
 Config from env vars (`DATABASE_URL`, `DATA_DIR`, ...); everything else in the DB settings table, edited from the UI.
@@ -135,7 +138,7 @@ Config from env vars (`DATABASE_URL`, `DATA_DIR`, ...); everything else in the D
 2. **Library:** MusicBrainz artist search/add, album monitoring, scanner for existing files.
 3. **Tagging engine:** lofty read/write, AcoustID matching, rename templates with preview. Tests with fixture audio files.
 4. **Review queue UI** for low-confidence matches.
-5. **Fetching:** Torznab search, result scoring, send to qBittorrent, download polling.
+5. **Fetching:** Torznab search, result scoring, send to qBittorrent or slskd (any number of clients), download polling.
 6. **Auto-import:** finished download → match → tag → hardlink. Full loop end to end.
 7. **Polish:** quality profiles, upgrades, notifications, media-server hooks.
 

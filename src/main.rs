@@ -44,16 +44,19 @@ async fn main() -> anyhow::Result<()> {
             library::set_setting(&db, key, v).await?;
         }
     }
-    // QBITTORRENT_URL (plus optional _USERNAME/_PASSWORD) adds or updates a client named "qBittorrent".
-    if let Ok(url) = std::env::var("QBITTORRENT_URL") {
-        let env = |k| std::env::var(k).unwrap_or_default();
+    // <PREFIX>_URL (plus optional _USERNAME/_PASSWORD) adds or updates a download client with that name.
+    for (prefix, kind, name) in [("QBITTORRENT", "qbittorrent", "qBittorrent"), ("SLSKD", "slskd", "slskd")] {
+        let Ok(url) = std::env::var(format!("{prefix}_URL")) else { continue };
+        let env = |k| std::env::var(format!("{prefix}_{k}")).unwrap_or_default();
         sqlx::query(
-            "INSERT INTO download_clients (kind, name, url, username, password) VALUES ('qbittorrent', 'qBittorrent', $1, $2, $3)
-             ON CONFLICT (name) DO UPDATE SET kind = 'qbittorrent', url = $1, username = $2, password = $3",
+            "INSERT INTO download_clients (kind, name, url, username, password) VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (name) DO UPDATE SET kind = $1, url = $3, username = $4, password = $5",
         )
+        .bind(kind)
+        .bind(name)
         .bind(url.trim().trim_end_matches('/'))
-        .bind(env("QBITTORRENT_USERNAME"))
-        .bind(env("QBITTORRENT_PASSWORD"))
+        .bind(env("USERNAME"))
+        .bind(env("PASSWORD"))
         .execute(&db)
         .await?;
     }
