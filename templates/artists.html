@@ -59,12 +59,12 @@
   <div class="column is-half-mobile is-one-third-tablet is-one-quarter-desktop is-2-widescreen">
     <div class="card">
       <div class="card-image">
-        <a href="/artists/{{ a.id }}"><figure class="image is-square">
+        <a href="/artists/{{ a.id }}-{{ crate::library::slug(a.name) }}"><figure class="image is-square">
           <img src="/artists/image/{{ a.mbid }}" alt="" loading="lazy" style="object-fit: cover" onerror="this.remove()">
         </figure></a>
       </div>
       <div class="card-content p-3">
-        <p class="has-text-weight-semibold is-size-6" title="{{ a.name }}"><a href="/artists/{{ a.id }}">{{ a.name }}</a></p>
+        <p class="has-text-weight-semibold is-size-6" title="{{ a.name }}"><a href="/artists/{{ a.id }}-{{ crate::library::slug(a.name) }}">{{ a.name }}</a></p>
         <p class="is-size-7 has-text-grey mb-2">{{ a.disambiguation }}&nbsp;</p>
         <div class="tags">
           <span class="tag">{{ a.albums }} albums</span>
@@ -82,7 +82,7 @@
       {% for a in artists %}
       <tr>
         <td style="width: 48px"><figure class="image is-32x32"><img class="is-rounded" src="/artists/image/{{ a.mbid }}" alt="" loading="lazy" style="object-fit: cover; height: 32px" onerror="this.remove()"></figure></td>
-        <td><a href="/artists/{{ a.id }}">{{ a.name }}</a>{% if !a.disambiguation.is_empty() %} <span class="is-size-7 has-text-grey">({{ a.disambiguation }})</span>{% endif %}</td>
+        <td><a href="/artists/{{ a.id }}-{{ crate::library::slug(a.name) }}">{{ a.name }}</a>{% if !a.disambiguation.is_empty() %} <span class="is-size-7 has-text-grey">({{ a.disambiguation }})</span>{% endif %}</td>
         <td>{{ a.albums }}</td>
         <td><span class="tag is-success">{{ a.monitored }}</span></td>
       </tr>

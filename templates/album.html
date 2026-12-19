@@ -4,7 +4,7 @@
 <nav class="breadcrumb" aria-label="breadcrumbs">
   <ul>
     <li><a href="/artists">Artists</a></li>
-    <li><a href="/artists/{{ artist_id }}">{{ artist }}</a></li>
+    <li><a href="/artists/{{ artist_id }}-{{ crate::library::slug(artist) }}">{{ artist }}</a></li>
     <li class="is-active"><a href="#" aria-current="page">{{ album.title }}</a></li>
   </ul>
 </nav>

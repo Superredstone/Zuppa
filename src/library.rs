@@ -320,7 +320,8 @@ struct ArtistPage {
     albums: Vec<AlbumRow>,
 }
 
-async fn artist(user: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+async fn artist(user: User, State(s): State<AppState>, Path(id): Path<String>) -> Result<Response, AppError> {
+    let Some(id) = slug_id(&id) else { return Ok(Redirect::to("/artists").into_response()) };
     let Some((mbid, name, disambiguation)) =
         sqlx::query_as::<_, (String, String, String)>("SELECT mbid::text, name, disambiguation FROM artists WHERE id = $1")
             .bind(id)
@@ -409,9 +410,10 @@ fn merge_tracks(tracks: Vec<mb::Track>, mut files: Vec<TrackFile>) -> Vec<TrackR
 async fn album(
     user: User,
     State(s): State<AppState>,
-    Path(id): Path<i64>,
+    Path(id): Path<String>,
     Query(q): Query<AlbumQuery>,
 ) -> Result<Response, AppError> {
+    let Some(id) = slug_id(&id) else { return Ok(Redirect::to("/artists").into_response()) };
     let Some((artist_id, artist)) = sqlx::query_as::<_, (i64, String)>(
         "SELECT a.id, a.name FROM release_groups r JOIN artists a ON a.id = r.artist_id WHERE r.id = $1",
     )
@@ -1517,5 +1519,29 @@ mod tests {
             assert!(f.tag(tag_type).is_some(), "{name} lacks {tag_type:?}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// URL slug for `/artists/{id}-{slug}` and `/albums/{id}-{slug}`; the id alone does the lookup.
+pub fn slug(name: &str) -> String {
+    let s: String = name.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
+    s.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-")
+}
+
+/// Leading id of an `{id}-{slug}` path segment (a bare id works too).
+fn slug_id(seg: &str) -> Option<i64> {
+    seg.split('-').next()?.parse().ok()
+}
+
+#[cfg(test)]
+mod slug_tests {
+    use super::*;
+
+    #[test]
+    fn slugs() {
+        assert_eq!(slug("AC/DC — Back in Black!"), "ac-dc-back-in-black");
+        assert_eq!(slug_id("42-pink-floyd"), Some(42));
+        assert_eq!(slug_id("42"), Some(42));
+        assert_eq!(slug_id("pink-floyd"), None);
     }
 }
