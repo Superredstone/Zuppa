@@ -6,7 +6,7 @@
 {% for (score, r) in results %}
 <tr data-link="{{ r.link }}" data-score="{% if let Some(sc) = score %}{{ sc }}{% else %}-1{% endif %}"{% if score.is_none() %} class="has-text-grey"{% endif %}>
   <td>{% if let Some(sc) = score %}<span class="tag is-info">{{ sc }}</span>{% else %}<span class="tag" title="Title doesn't name artist and album, or no seeders">Rejected</span>{% endif %}</td>
-  <td>{{ r.title }}</td>
+  <td>{{ r.title }}{% if ignored.contains(r.link) %} <span class="tag is-warning" title="Ignored on the Downloads page; auto-search skips it">Ignored</span>{% endif %}</td>
   <td>{% if let Some(i) = r.indexer %}{{ i }}{% else %}{{ label }}{% endif %}</td>
   <td class="is-size-7">{{ "{:.1}"|format(r.size as f64 / 1048576.0) }} MiB</td>
   <td>{% if let Some(n) = r.seeders %}{{ n }}{% endif %}</td>

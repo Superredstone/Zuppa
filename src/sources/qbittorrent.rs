@@ -21,6 +21,8 @@ pub struct Torrent {
     pub tags: String,
     /// The torrent's file, or its top folder, as qBittorrent sees it.
     pub content_path: String,
+    #[serde(default)]
+    pub hash: String,
     /// Name of the download client it came from (set by Zuppa).
     #[serde(skip)]
     pub client: String,
@@ -127,6 +129,18 @@ impl Qbit {
         if !status.is_success() || body.trim() == "Fails." {
             bail!("qBittorrent refused the torrent (HTTP {status}): {}", body.trim());
         }
+        Ok(())
+    }
+
+    /// Deletes the torrent tagged `zuppa:<download_id>`, with its downloaded data when `delete_files`.
+    pub async fn remove(&self, download_id: i64, delete_files: bool) -> anyhow::Result<()> {
+        let Some(t) = self.torrents().await?.into_iter().find(|t| t.download_id() == Some(download_id)) else { return Ok(()) };
+        self.http
+            .post(format!("{}/api/v2/torrents/delete", self.url))
+            .form(&[("hashes", t.hash.as_str()), ("deleteFiles", if delete_files { "true" } else { "false" })])
+            .send()
+            .await?
+            .error_for_status()?;
         Ok(())
     }
 }

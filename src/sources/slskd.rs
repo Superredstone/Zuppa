@@ -32,6 +32,7 @@ struct Response {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Transfer {
+    id: String,
     filename: String,
     size: i64,
     state: String,
@@ -208,6 +209,23 @@ impl Slskd {
     }
 }
 
+impl Slskd {
+    /// Cancels and forgets every transfer of `link`'s folder. slskd has no API to delete the files themselves.
+    pub async fn remove(&self, link: &str) -> anyhow::Result<()> {
+        let Some((_, username, dir)) = parse_link(link) else { return Ok(()) };
+        for user in self.get::<Vec<UserTransfers>>("transfers/downloads").await? {
+            if user.username != username {
+                continue;
+            }
+            for t in user.directories.into_iter().flat_map(|d| d.files).filter(|t| split(&t.filename).0 == dir) {
+                let path = format!("transfers/downloads/{}/{}?remove=true", urlencode(username), t.id);
+                self.req(reqwest::Method::DELETE, &path).send().await?.error_for_status()?;
+            }
+        }
+        Ok(())
+    }
+}
+
 fn folder_item(files: &[Transfer], id: i64, folder: &str, content_path: String) -> Torrent {
     let size: i64 = files.iter().map(|f| f.size).sum();
     let got: i64 = files.iter().map(|f| f.bytes_transferred).sum();
@@ -232,6 +250,7 @@ fn folder_item(files: &[Transfer], id: i64, folder: &str, content_path: String) 
         eta: if speed > 0 { (size - got) / speed } else { 8_640_000 },
         tags: format!("zuppa:{id}"),
         content_path,
+        hash: String::new(),
         client: String::new(),
     }
 }
@@ -304,7 +323,7 @@ mod tests {
         assert_eq!(out[0].title, "a / Art / Alb [MP3 320] (2 tracks, u)");
         assert_eq!(out[0].size, 20);
 
-        let t = |state: &str| Transfer { filename: "x\\1.flac".into(), size: 10, state: state.into(), bytes_transferred: 5, average_speed: 0.0 };
+        let t = |state: &str| Transfer { id: String::new(), filename: "x\\1.flac".into(), size: 10, state: state.into(), bytes_transferred: 5, average_speed: 0.0 };
         assert_eq!(folder_item(&[t("Completed, Succeeded")], 1, "x", String::new()).status(), "Completed");
         assert_eq!(folder_item(&[t("Completed, Succeeded"), t("Completed, Errored")], 1, "x", String::new()).status(), "Error");
         assert_eq!(folder_item(&[t("Queued, Remotely")], 1, "x", String::new()).status(), "Queued");

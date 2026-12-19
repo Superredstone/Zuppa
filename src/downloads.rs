@@ -23,6 +23,8 @@ pub fn routes() -> Router<AppState> {
         .route("/downloads", get(page))
         .route("/downloads/list", get(list))
         .route("/downloads/{id}/import", post(import_anyway))
+        .route("/downloads/{id}/remove", post(remove))
+        .route("/downloads/{id}/retry", post(retry))
         .route("/search", post(search_now))
 }
 
@@ -121,6 +123,53 @@ async fn import_anyway(_: User, State(s): State<AppState>, Path(id): Path<i64>) 
     Ok(Redirect::to("/downloads").into_response())
 }
 
+#[derive(serde::Deserialize)]
+struct RemoveForm {
+    #[serde(default)]
+    delete_files: bool,
+    /// Keep it as failed and "Ignored", so searches never pick this torrent again, for any album.
+    #[serde(default)]
+    ignore: bool,
+}
+
+/// Takes a download off its client (optionally with its data) and forgets it, so auto-search may grab the album again;
+/// with `ignore` it is kept as failed and "Ignored" instead, so that torrent is never sent again. Already imported library files are hardlinks and stay.
+async fn remove(_: User, State(s): State<AppState>, Path(id): Path<i64>, axum::Form(f): axum::Form<RemoveForm>) -> Result<Response, AppError> {
+    take_off(&s.db, id, f.delete_files).await?;
+    let sql = if f.ignore {
+        "UPDATE downloads SET state = 'failed', message = 'Ignored' WHERE id = $1"
+    } else {
+        "DELETE FROM downloads WHERE id = $1"
+    };
+    sqlx::query(sql).bind(id).execute(&s.db).await?;
+    Ok(Redirect::to("/downloads").into_response())
+}
+
+/// Takes a download off its client, marks it failed (so its release is never picked again) and searches the album anew.
+async fn retry(_: User, State(s): State<AppState>, Path(id): Path<i64>, axum::Form(f): axum::Form<RemoveForm>) -> Result<Response, AppError> {
+    take_off(&s.db, id, f.delete_files).await?;
+    let album: i64 = sqlx::query_scalar("UPDATE downloads SET state = 'failed', message = 'Retried with a new search' WHERE id = $1 RETURNING release_group_id")
+        .bind(id)
+        .fetch_one(&s.db)
+        .await?;
+    tokio::spawn(async move {
+        if let Err(e) = search_wanted(&s.db, true, None, Some(album)).await {
+            tracing::warn!("retrying download {id}: {e:#}");
+        }
+    });
+    Ok(Redirect::to("/downloads").into_response())
+}
+
+/// Removes download `id` from its client; a client removed from Zuppa has nothing left to cancel.
+async fn take_off(db: &PgPool, id: i64, delete_files: bool) -> anyhow::Result<()> {
+    let (client, link): (Option<i64>, String) =
+        sqlx::query_as("SELECT client_id, link FROM downloads WHERE id = $1").bind(id).fetch_one(db).await?;
+    if let Some(c) = ClientRow::all(db).await?.into_iter().find(|c| Some(c.id) == client) {
+        c.connect().await?.remove(id, &link, delete_files).await?;
+    }
+    Ok(())
+}
+
 /// Checks the download clients every 30s and imports downloads that finished; searches wanted albums every 6h when enabled.
 pub fn start(db: PgPool) {
     let db2 = db.clone();
@@ -174,8 +223,16 @@ pub(crate) async fn search_wanted(db: &PgPool, manual: bool, artist: Option<i64>
     let min = library::setting_num(db, MIN_SCORE, 100i32).await?;
     for (id, title) in wanted {
         let (results, errors) = library::search_album(db, id).await?;
-        // Default 100+ means a recognized audio format (see torznab::score); skip unlabeled or video releases.
-        let best = results.into_iter().find_map(|(score, r)| score.filter(|s| *s >= min).map(|_| r));
+        let failed: Vec<String> = sqlx::query_scalar("SELECT link FROM downloads WHERE state = 'failed' AND (release_group_id = $1 OR message = 'Ignored')")
+            .bind(id)
+            .fetch_all(db)
+            .await?;
+        // Default 100+ means a recognized audio format (see torznab::score); skip unlabeled or video releases,
+        // releases that already failed for this album, and torrents ignored for any album.
+        let best = results
+            .into_iter()
+            .filter(|(_, r)| !failed.contains(&r.link))
+            .find_map(|(score, r)| score.filter(|s| *s >= min).map(|_| r));
         match best {
             Some(r) => match library::send(db, id, &r.title, &r.link).await {
                 Ok(()) => tracing::info!("auto search: sent {} for {title}", r.title),

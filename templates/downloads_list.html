@@ -8,7 +8,7 @@
 {% else %}
 <div class="table-container">
   <table class="table is-fullwidth is-hoverable">
-    <thead><tr><th>Name</th><th>Client</th><th>Status</th><th>Progress</th><th>Size</th><th>Speed</th><th>ETA</th><th>Import</th></tr></thead>
+    <thead><tr><th>Name</th><th>Client</th><th>Status</th><th>Progress</th><th>Size</th><th>Speed</th><th>ETA</th><th>Import</th><th></th></tr></thead>
     <tbody>
       {% for (t, d) in torrents %}
       <tr>
@@ -29,6 +29,18 @@
           {% else %}<span class="tag">Waiting</span>{% endif %}
           {% if !d.message.is_empty() %}<p class="is-size-7 has-text-grey">{{ d.message }}</p>{% endif %}
           {% else %}<span class="has-text-grey">–</span>{% endif %}
+        </td>
+        <td>
+          {% if let Some(d) = d %}
+          <div class="buttons are-small is-flex-wrap-nowrap">
+          <button class="button is-warning is-light" title="Retry with a new search" onclick="askRemove({{ d.id }}, this.dataset.name, 'retry')" data-name="{{ t.name }}">
+            <span class="icon"><i class="fas fa-rotate-right"></i></span>
+          </button>
+          <button class="button is-danger is-light" title="Remove" onclick="askRemove({{ d.id }}, this.dataset.name, 'remove')" data-name="{{ t.name }}">
+            <span class="icon"><i class="fas fa-trash"></i></span>
+          </button>
+          </div>
+          {% endif %}
         </td>
       </tr>
       {% endfor %}

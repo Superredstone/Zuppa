@@ -85,4 +85,12 @@ impl Client {
             Client::Slskd(c) => c.add(link).await,
         }
     }
+
+    /// Takes download `id` (sent as `link`) off the client; `delete_files` only applies to qBittorrent.
+    pub async fn remove(&self, id: i64, link: &str, delete_files: bool) -> anyhow::Result<()> {
+        match self {
+            Client::Qbit(q) => q.remove(id, delete_files).await,
+            Client::Slskd(c) => c.remove(link).await,
+        }
+    }
 }

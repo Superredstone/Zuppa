@@ -619,6 +619,8 @@ struct SearchRows {
     /// (score, release); None score = rejected (title doesn't match, or no seeders).
     results: Vec<(Option<i32>, crate::sources::torznab::Release)>,
     album_id: i64,
+    /// Links ignored on the Downloads page; auto-search skips them, here they are only flagged.
+    ignored: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -635,14 +637,15 @@ async fn search_source(
 ) -> Result<Response, AppError> {
     let (artist, album) = album_names(&s.db, id).await?;
     let Some(source) = search_sources(&s.db).await?.0.into_iter().nth(q.source) else {
-        return render(SearchRows { label: String::new(), error: Some("Indexers changed; search again.".into()), results: vec![], album_id: id });
+        return render(SearchRows { label: String::new(), error: Some("Indexers changed; search again.".into()), results: vec![], album_id: id, ignored: vec![] });
     };
     let (label, found) = source.search(&format!("{artist} {album}")).await;
     let (results, error) = match found {
         Ok(f) => (f.into_iter().map(|r| (crate::sources::torznab::score(&r, &artist, &album), r)).collect(), None),
         Err(e) => (vec![], Some(format!("{e:#}"))),
     };
-    render(SearchRows { label, error, results, album_id: id })
+    let ignored = sqlx::query_scalar("SELECT link FROM downloads WHERE state = 'failed' AND message = 'Ignored'").fetch_all(&s.db).await?;
+    render(SearchRows { label, error, results, album_id: id, ignored })
 }
 
 /// Searches every source for one album: (results best first, rejected last; errors to show).
