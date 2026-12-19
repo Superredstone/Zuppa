@@ -118,11 +118,13 @@ impl Slskd {
     /// Searches Soulseek and returns one result per user folder holding audio files.
     pub async fn search(&self, query: &str, label: &str) -> anyhow::Result<Vec<Release>> {
         let id = uuid::Uuid::new_v4();
-        self.req(reqwest::Method::POST, "searches")
-            .json(&json!({ "id": id, "searchText": query }))
-            .send()
-            .await?
-            .error_for_status()?;
+        let r = self.req(reqwest::Method::POST, "searches").json(&json!({ "id": id, "searchText": query })).send().await?;
+        // slskd answers 409 when it is not logged in to the Soulseek server.
+        anyhow::ensure!(
+            r.status() != reqwest::StatusCode::CONFLICT,
+            "slskd is not connected to Soulseek; check its Soulseek username and password"
+        );
+        r.error_for_status()?;
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct State {
