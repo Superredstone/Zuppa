@@ -129,7 +129,8 @@ pub fn start(db: PgPool) {
             if let Err(e) = search_wanted(&db2, false, None, None).await {
                 tracing::warn!("searching wanted albums: {e:#}");
             }
-            tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
+            let hours = library::setting_num(&db2, SEARCH_HOURS, 6u64).await.unwrap_or(6).max(1);
+            tokio::time::sleep(Duration::from_secs(hours * 3600)).await;
         }
     });
     tokio::spawn(async move {
@@ -137,12 +138,16 @@ pub fn start(db: PgPool) {
             if let Err(e) = check(&db).await {
                 tracing::warn!("checking downloads: {e:#}");
             }
-            tokio::time::sleep(Duration::from_secs(30)).await;
+            let secs = library::setting_num(&db, CHECK_SECS, 30u64).await.unwrap_or(30).max(5);
+            tokio::time::sleep(Duration::from_secs(secs)).await;
         }
     });
 }
 
 pub(crate) const AUTO_SEARCH: &str = "search.auto";
+pub(crate) const SEARCH_HOURS: &str = "search.interval_hours";
+pub(crate) const MIN_SCORE: &str = "search.min_score";
+pub(crate) const CHECK_SECS: &str = "downloads.check_secs";
 
 /// Monitored, released albums with no matched files and no download that's running, imported or waiting
 /// for review (failed ones are retried): sends each one's best-scored result to a download client.
@@ -166,10 +171,11 @@ pub(crate) async fn search_wanted(db: &PgPool, manual: bool, artist: Option<i64>
     .bind(album)
     .fetch_all(db)
     .await?;
+    let min = library::setting_num(db, MIN_SCORE, 100i32).await?;
     for (id, title) in wanted {
         let (results, errors) = library::search_album(db, id).await?;
-        // Score 100+ means a recognized audio format (see torznab::score); skip unlabeled or video releases.
-        let best = results.into_iter().find_map(|(score, r)| score.filter(|s| *s >= 100).map(|_| r));
+        // Default 100+ means a recognized audio format (see torznab::score); skip unlabeled or video releases.
+        let best = results.into_iter().find_map(|(score, r)| score.filter(|s| *s >= min).map(|_| r));
         match best {
             Some(r) => match library::send(db, id, &r.title, &r.link).await {
                 Ok(()) => tracing::info!("auto search: sent {} for {title}", r.title),

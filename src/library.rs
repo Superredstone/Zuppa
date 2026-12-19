@@ -761,6 +761,11 @@ pub(crate) async fn setting(db: &PgPool, key: &str) -> Result<Option<String>, sq
     sqlx::query_scalar("SELECT value FROM settings WHERE key = $1").bind(key).fetch_optional(db).await
 }
 
+/// A numeric setting, or `default` when unset or unparsable.
+pub(crate) async fn setting_num<T: std::str::FromStr>(db: &PgPool, key: &str, default: T) -> Result<T, sqlx::Error> {
+    Ok(setting(db, key).await?.and_then(|v| v.trim().parse().ok()).unwrap_or(default))
+}
+
 pub(crate) async fn set_setting(db: &PgPool, key: &str, value: &str) -> Result<(), sqlx::Error> {
     sqlx::query("INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = $2")
         .bind(key)
@@ -1161,7 +1166,7 @@ async fn plan(db: &PgPool) -> Result<(String, usize, Vec<PreviewRow>), sqlx::Err
          WHERE f.match_confidence >= $1
          ORDER BY a.sort_name, r.first_release_date, f.disc, f.track, f.path",
     )
-    .bind(REVIEW_BELOW)
+    .bind(review_below(s).await?)
     .fetch_all(s)
     .await?;
     let matched = files.len();
@@ -1198,7 +1203,11 @@ async fn plan(db: &PgPool) -> Result<(String, usize, Vec<PreviewRow>), sqlx::Err
 
 /// Matches below this confidence (name matches, weak AcoustID hits) wait in the review queue
 /// and are left out of renaming until the user confirms them.
-const REVIEW_BELOW: f32 = 0.9;
+pub(crate) const REVIEW_BELOW: &str = "library.review_below";
+
+pub(crate) async fn review_below(db: &PgPool) -> Result<f32, sqlx::Error> {
+    setting_num(db, REVIEW_BELOW, 0.9).await
+}
 
 #[derive(sqlx::FromRow)]
 struct ReviewRow {
@@ -1223,13 +1232,14 @@ struct ReviewPage {
 }
 
 async fn review(user: User, State(s): State<AppState>) -> Result<Response, AppError> {
+    let below = review_below(&s.db).await?;
     let rows: Vec<ReviewRow> = sqlx::query_as(
         "SELECT f.id, f.path, coalesce(f.album_artist, f.artist) AS file_artist, f.album AS file_album, f.title,
                 r.id AS release_group_id, a.id AS artist_id, a.name AS artist, f.match_confidence
          FROM files f JOIN release_groups r ON r.id = f.release_group_id JOIN artists a ON a.id = r.artist_id
          WHERE f.match_confidence < $1 ORDER BY a.sort_name, r.title, f.path",
     )
-    .bind(REVIEW_BELOW)
+    .bind(below)
     .fetch_all(&s.db)
     .await?;
     let albums = sqlx::query_as(
@@ -1238,7 +1248,7 @@ async fn review(user: User, State(s): State<AppState>) -> Result<Response, AppEr
                                                  WHERE f.match_confidence < $1)
          ORDER BY first_release_date, title",
     )
-    .bind(REVIEW_BELOW)
+    .bind(below)
     .fetch_all(&s.db)
     .await?;
     render(ReviewPage { user: Some(user), rows, albums })

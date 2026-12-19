@@ -11,7 +11,8 @@ use serde::Deserialize;
 use crate::{
     AppError, AppState,
     auth::User,
-    library::{library_path, set_setting, setting},
+    downloads::{CHECK_SECS, MIN_SCORE, SEARCH_HOURS},
+    library::{REVIEW_BELOW, library_path, review_below, set_setting, setting, setting_num},
     metadata::SOURCE_KEY,
     render,
 };
@@ -28,6 +29,10 @@ struct SettingsPage {
     path: String,
     acoustid_key: bool,
     auto_search: bool,
+    search_hours: u64,
+    min_score: i32,
+    check_secs: u64,
+    review_below: f32,
     saved: bool,
 }
 
@@ -45,6 +50,10 @@ async fn page(user: User, State(s): State<AppState>, axum::extract::Query(q): ax
         path: library_path(&s.db).await?,
         acoustid_key: setting(&s.db, "acoustid.key").await?.is_some_and(|k| !k.is_empty()),
         auto_search: setting(&s.db, crate::downloads::AUTO_SEARCH).await?.as_deref() == Some("on"),
+        search_hours: setting_num(&s.db, SEARCH_HOURS, 6).await?,
+        min_score: setting_num(&s.db, MIN_SCORE, 100).await?,
+        check_secs: setting_num(&s.db, CHECK_SECS, 30).await?,
+        review_below: review_below(&s.db).await?,
         saved: q.saved,
     })
 }
@@ -57,6 +66,10 @@ struct SettingsForm {
     acoustid_key: String,
     /// Checkbox: present only when ticked.
     auto_search: Option<String>,
+    search_hours: u64,
+    min_score: i32,
+    check_secs: u64,
+    review_below: f32,
 }
 
 async fn save(_: User, State(s): State<AppState>, Form(f): Form<SettingsForm>) -> Result<Response, AppError> {
@@ -73,6 +86,12 @@ async fn save(_: User, State(s): State<AppState>, Form(f): Form<SettingsForm>) -
         set_setting(&s.db, "acoustid.key", key).await?;
     }
     set_setting(&s.db, crate::downloads::AUTO_SEARCH, if f.auto_search.is_some() { "on" } else { "off" }).await?;
+    // Clamped so a typo can't hammer indexers or clients.
+    set_setting(&s.db, SEARCH_HOURS, &f.search_hours.max(1).to_string()).await?;
+    let min = if [0, 100, 150, 200, 300].contains(&f.min_score) { f.min_score } else { 100 };
+    set_setting(&s.db, MIN_SCORE, &min.to_string()).await?;
+    set_setting(&s.db, CHECK_SECS, &f.check_secs.max(5).to_string()).await?;
+    set_setting(&s.db, REVIEW_BELOW, &f.review_below.clamp(0.0, 1.0).to_string()).await?;
     if f.auto_search.is_some() {
         let db = s.db.clone();
         tokio::spawn(async move {
