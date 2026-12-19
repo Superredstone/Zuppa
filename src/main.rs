@@ -38,14 +38,24 @@ async fn main() -> anyhow::Result<()> {
     for (var, key) in [
         ("TORZNAB_URL", "indexer.url"),
         ("TORZNAB_API_KEY", "indexer.api_key"),
-        ("QBITTORRENT_URL", "qbittorrent.url"),
-        ("QBITTORRENT_USERNAME", "qbittorrent.username"),
-        ("QBITTORRENT_PASSWORD", "qbittorrent.password"),
     ] {
         if let Ok(v) = std::env::var(var) {
             let v = if key.ends_with(".url") { v.trim().trim_end_matches('/') } else { &v };
             library::set_setting(&db, key, v).await?;
         }
+    }
+    // QBITTORRENT_URL (plus optional _USERNAME/_PASSWORD) adds or updates a client named "qBittorrent".
+    if let Ok(url) = std::env::var("QBITTORRENT_URL") {
+        let env = |k| std::env::var(k).unwrap_or_default();
+        sqlx::query(
+            "INSERT INTO download_clients (kind, name, url, username, password) VALUES ('qbittorrent', 'qBittorrent', $1, $2, $3)
+             ON CONFLICT (name) DO UPDATE SET kind = 'qbittorrent', url = $1, username = $2, password = $3",
+        )
+        .bind(url.trim().trim_end_matches('/'))
+        .bind(env("QBITTORRENT_USERNAME"))
+        .bind(env("QBITTORRENT_PASSWORD"))
+        .execute(&db)
+        .await?;
     }
     jobs::start(db.clone()).await?;
     downloads::start(db.clone());

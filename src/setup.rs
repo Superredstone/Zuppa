@@ -2,80 +2,139 @@
 use askama::Template;
 use axum::{
     Form, Router,
-    extract::State,
-    response::Response,
-    routing::get,
+    extract::{Path, Query, State},
+    response::{IntoResponse, Redirect, Response},
+    routing::{get, post},
 };
 use serde::Deserialize;
 
-use crate::{AppError, AppState, auth::User, render, sources::{qbittorrent::Qbit, torznab}};
+use crate::{AppError, AppState, auth::User, render, sources::{ClientRow, KINDS, torznab}};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/setup/qbittorrent", get(qbit_page).post(qbit_save))
+        .route("/setup/clients", get(clients_page).post(clients_save))
+        .route("/setup/clients/{id}/delete", post(clients_delete))
         .route("/setup/indexer", get(indexer_page).post(indexer_save))
 }
 
 #[derive(Template)]
-#[template(path = "setup_qbittorrent.html")]
-struct QbitPage {
+#[template(path = "setup_clients.html")]
+struct ClientsPage {
     user: Option<User>,
-    url: String,
-    username: String,
-    /// A password is saved; a blank field keeps it.
-    saved: bool,
+    clients: Vec<ClientRow>,
+    /// The form's values; id 0 adds a new client.
+    form: ClientRow,
     ok: Option<String>,
     error: Option<String>,
 }
 
+impl ClientsPage {
+    fn kinds(&self) -> &'static [(&'static str, &'static str)] {
+        KINDS
+    }
+}
+
 #[derive(Deserialize)]
-struct QbitForm {
+struct EditQuery {
+    edit: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct ClientForm {
+    #[serde(default)]
+    id: i64,
+    kind: String,
+    name: String,
     url: String,
+    #[serde(default)]
     username: String,
+    #[serde(default)]
     password: String,
+    /// Checkbox: present only when ticked.
+    enabled: Option<String>,
     action: String,
 }
 
-async fn qbit_page(user: User, State(s): State<AppState>) -> Result<Response, AppError> {
-    let get = |k| crate::library::setting(&s.db, k);
-    render(QbitPage {
-        user: Some(user),
-        url: get("qbittorrent.url").await?.unwrap_or_else(|| "http://qbittorrent:8080".into()),
-        username: get("qbittorrent.username").await?.unwrap_or_else(|| "admin".into()),
-        saved: get("qbittorrent.password").await?.is_some(),
-        ok: None,
-        error: None,
-    })
+fn blank() -> ClientRow {
+    ClientRow {
+        id: 0,
+        kind: "qbittorrent".into(),
+        name: String::new(),
+        url: "http://qbittorrent:8080".into(),
+        username: "admin".into(),
+        password: String::new(),
+        enabled: true,
+    }
 }
 
-/// "test" checks the login and stores nothing; "save" stores the values as given, untested.
-async fn qbit_save(user: User, State(s): State<AppState>, Form(f): Form<QbitForm>) -> Result<Response, AppError> {
-    let stored = crate::library::setting(&s.db, "qbittorrent.password").await?;
-    let password = match (f.password.as_str(), &stored) {
-        ("", Some(p)) => p.clone(),
-        _ => f.password,
+async fn clients_page(user: User, State(s): State<AppState>, Query(q): Query<EditQuery>) -> Result<Response, AppError> {
+    let clients = ClientRow::all(&s.db).await?;
+    let form = q.edit.and_then(|id| clients.iter().find(|c| c.id == id).cloned()).unwrap_or_else(blank);
+    render(ClientsPage { user: Some(user), clients, form, ok: None, error: None })
+}
+
+/// "test" checks the login and stores nothing; "save" adds or updates the client as given, untested.
+async fn clients_save(user: User, State(s): State<AppState>, Form(f): Form<ClientForm>) -> Result<Response, AppError> {
+    let stored = ClientRow::all(&s.db).await?.into_iter().find(|c| c.id == f.id);
+    let form = ClientRow {
+        id: f.id,
+        kind: f.kind,
+        name: f.name.trim().to_owned(),
+        url: f.url.trim().trim_end_matches('/').to_owned(),
+        username: f.username,
+        // A blank password keeps the saved one.
+        password: match (f.password.as_str(), &stored) {
+            ("", Some(c)) => c.password.clone(),
+            _ => f.password,
+        },
+        enabled: f.enabled.is_some(),
     };
-    let (ok, error) = if f.action == "test" {
-        let checked = match Qbit::login(&f.url, &f.username, &password).await {
-            Ok(q) => q.version().await,
-            Err(e) => Err(e),
-        };
-        match checked {
-            Ok(v) => (Some(format!("Connected to qBittorrent {v}.")), None),
-            Err(e) => (None, Some(format!("{e:#}"))),
+    let (mut ok, mut error) = (None, None);
+    if !KINDS.iter().any(|(k, _)| *k == form.kind) {
+        error = Some("Pick a client type.".into());
+    } else if form.name.is_empty() {
+        error = Some("Give the client a name.".into());
+    } else if f.action == "test" {
+        match async { form.connect().await?.version().await }.await {
+            Ok(v) => ok = Some(format!("Connected to {} {v}.", form.name)),
+            Err(e) => error = Some(format!("{e:#}")),
         }
     } else {
-        // shortcut: password stored in plain text, it must be sent to qBittorrent as is; encrypt at rest if the DB is shared.
-        save(&s.db, &[
-            ("qbittorrent.url", f.url.trim().trim_end_matches('/')),
-            ("qbittorrent.username", &f.username),
-            ("qbittorrent.password", &password),
-        ])
+        // shortcut: password stored in plain text, it must be sent to the client as is; encrypt at rest if the DB is shared.
+        let saved = sqlx::query(
+            "INSERT INTO download_clients (id, kind, name, url, username, password, enabled)
+             VALUES (CASE WHEN $1 = 0 THEN nextval('download_clients_id_seq') ELSE $1 END, $2, $3, $4, $5, $6, $7)
+             ON CONFLICT (id) DO UPDATE SET kind = $2, name = $3, url = $4, username = $5, password = $6, enabled = $7",
+        )
+        .bind(form.id)
+        .bind(&form.kind)
+        .bind(&form.name)
+        .bind(&form.url)
+        .bind(&form.username)
+        .bind(&form.password)
+        .bind(form.enabled)
+        .execute(&s.db)
+        .await;
+        match saved {
+            Ok(_) => return Ok(Redirect::to("/setup/clients").into_response()),
+            Err(sqlx::Error::Database(e)) if e.is_unique_violation() => error = Some("Another client has that name.".into()),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let clients = ClientRow::all(&s.db).await?;
+    render(ClientsPage { user: Some(user), clients, form, ok, error })
+}
+
+/// Removes a client; its unfinished downloads are marked failed so auto search can try those albums again.
+async fn clients_delete(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+    let mut tx = s.db.begin().await?;
+    sqlx::query("UPDATE downloads SET state = 'failed', message = 'Its download client was removed' WHERE client_id = $1 AND state = 'downloading'")
+        .bind(id)
+        .execute(&mut *tx)
         .await?;
-        (Some("Saved.".into()), None)
-    };
-    let saved = stored.is_some() || (f.action == "save" && !password.is_empty());
-    render(QbitPage { user: Some(user), url: f.url, username: f.username, saved, ok, error })
+    sqlx::query("DELETE FROM download_clients WHERE id = $1").bind(id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Redirect::to("/setup/clients").into_response())
 }
 
 async fn save(db: &sqlx::PgPool, values: &[(&str, &str)]) -> Result<(), sqlx::Error> {

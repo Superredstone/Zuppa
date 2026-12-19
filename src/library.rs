@@ -430,30 +430,37 @@ struct GrabStatus {
     msg: String,
 }
 
-/// htmx fragment: sends an indexer result to qBittorrent and answers with a status tag.
+/// htmx fragment: sends an indexer result to a download client and answers with a status tag.
 async fn grab(_: User, State(s): State<AppState>, Form(f): Form<GrabForm>) -> Result<Response, AppError> {
     match send(&s.db, f.album_id, &f.title, &f.link).await {
-        Ok(()) => render(GrabStatus { ok: true, msg: "Sent to qBittorrent, see Downloads".into() }),
+        Ok(()) => render(GrabStatus { ok: true, msg: "Sent, see Downloads".into() }),
         Err(e) => render(GrabStatus { ok: false, msg: format!("{e:#}") }),
     }
 }
 
-/// Sends a release to qBittorrent for an album, recorded in `downloads` (removed again if qBittorrent refuses).
+/// Sends a release to the first enabled client that takes it, recorded in `downloads` (removed again if a client
+/// refuses, then the next client is tried).
 pub(crate) async fn send(db: &PgPool, album_id: i64, title: &str, link: &str) -> anyhow::Result<()> {
     anyhow::ensure!(["http://", "https://", "magnet:"].iter().any(|p| link.starts_with(p)), "Not a torrent URL or magnet link");
-    let q = crate::sources::qbittorrent::Qbit::from_settings(db)
-        .await?
-        .context("qBittorrent is not configured; set it up in Settings.")?;
-    let id: i64 = sqlx::query_scalar("INSERT INTO downloads (release_group_id, title) VALUES ($1, $2) RETURNING id")
-        .bind(album_id)
-        .bind(title)
-        .fetch_one(db)
-        .await?;
-    if let Err(e) = q.add(link, id).await {
-        sqlx::query("DELETE FROM downloads WHERE id = $1").bind(id).execute(db).await?;
-        return Err(e);
+    let clients: Vec<_> = crate::sources::ClientRow::enabled(db).await?.into_iter().filter(|c| c.takes_torrents()).collect();
+    anyhow::ensure!(!clients.is_empty(), "No torrent client is set up; add one under Download clients.");
+    let mut errors = Vec::new();
+    for c in clients {
+        let id: i64 = sqlx::query_scalar("INSERT INTO downloads (release_group_id, title, client_id) VALUES ($1, $2, $3) RETURNING id")
+            .bind(album_id)
+            .bind(title)
+            .bind(c.id)
+            .fetch_one(db)
+            .await?;
+        match async { c.connect().await?.add(link, id).await }.await {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                sqlx::query("DELETE FROM downloads WHERE id = $1").bind(id).execute(db).await?;
+                errors.push(format!("{}: {e:#}", c.name));
+            }
+        }
     }
-    Ok(())
+    anyhow::bail!("{}", errors.join("; "))
 }
 
 /// Tracklist from `tracks`, fetched from MusicBrainz and stored on first use.

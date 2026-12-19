@@ -1,4 +1,4 @@
-//! Downloads: live status of the torrents Zuppa sent to qBittorrent, and auto-import of finished ones.
+//! Downloads: live status of what Zuppa sent to the download clients, and auto-import of finished ones.
 use anyhow::Context;
 use askama::Template;
 use axum::{
@@ -15,7 +15,7 @@ use crate::{
     auth::User,
     library::{self, PathFields},
     render,
-    sources::{qbittorrent::{Qbit, Torrent}, torznab::words},
+    sources::{ClientRow, qbittorrent::Torrent, torznab::words},
 };
 
 pub fn routes() -> Router<AppState> {
@@ -47,44 +47,63 @@ struct DownloadRow {
 #[template(path = "downloads_list.html")]
 struct DownloadsList {
     torrents: Vec<(Torrent, Option<DownloadRow>)>,
-    /// Shown instead of the table when qBittorrent is missing or unreachable.
-    error: Option<String>,
+    /// Clients that could not be reached, or a hint when none is set up.
+    errors: Vec<String>,
 }
 
 /// htmx fragment, polled every 3s by the page.
 async fn list(_: User, State(s): State<AppState>) -> Result<Response, AppError> {
-    let fetched = async {
-        match Qbit::from_settings(&s.db).await? {
-            Some(q) => q.torrents().await,
-            None => anyhow::bail!("qBittorrent is not configured; set it up in Settings."),
-        }
-    };
-    let torrents = match fetched.await {
-        Ok(t) => t,
-        Err(e) => return render(DownloadsList { torrents: vec![], error: Some(format!("{e:#}")) }),
-    };
+    let (torrents, mut errors) = all_items(&s.db).await?;
+    if errors.is_empty() && ClientRow::enabled(&s.db).await?.is_empty() {
+        errors.push("No download client is set up; add one under Download clients.".into());
+    }
     let rows: Vec<DownloadRow> = sqlx::query_as(
         "SELECT d.id, r.title AS album, d.state, d.message FROM downloads d JOIN release_groups r ON r.id = d.release_group_id",
     )
     .fetch_all(&s.db)
     .await?;
     let mut rows: HashMap<i64, DownloadRow> = rows.into_iter().map(|r| (r.id, r)).collect();
-    let torrents = torrents.into_iter().map(|t| {
+    let torrents = torrents.into_iter().map(|(_, t)| {
         let row = t.download_id().and_then(|id| rows.remove(&id));
         (t, row)
     });
-    render(DownloadsList { torrents: torrents.collect(), error: None })
+    render(DownloadsList { torrents: torrents.collect(), errors })
+}
+
+/// Items of every enabled client as (client id, item), plus "name: error" for clients that failed.
+async fn all_items(db: &PgPool) -> anyhow::Result<(Vec<(i64, Torrent)>, Vec<String>)> {
+    let mut jobs = tokio::task::JoinSet::new();
+    for c in ClientRow::enabled(db).await? {
+        jobs.spawn(async move {
+            let items = async { c.connect().await?.items().await }.await;
+            (c, items)
+        });
+    }
+    let (mut items, mut errors) = (Vec::new(), Vec::new());
+    while let Some(done) = jobs.join_next().await {
+        match done? {
+            (c, Ok(found)) => items.extend(found.into_iter().map(|mut t| {
+                t.client = c.name.clone();
+                (c.id, t)
+            })),
+            (c, Err(e)) => errors.push(format!("{}: {e:#}", c.name)),
+        }
+    }
+    errors.sort();
+    Ok((items, errors))
 }
 
 /// The user confirms a download whose files didn't look like the album: import it as that album.
 async fn import_anyway(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
-    let q = Qbit::from_settings(&s.db).await?.context("qBittorrent is not configured")?;
-    let t = q.torrents().await?.into_iter().find(|t| t.download_id() == Some(id)).context("torrent is gone from qBittorrent")?;
+    let client: Option<i64> = sqlx::query_scalar("SELECT client_id FROM downloads WHERE id = $1").bind(id).fetch_one(&s.db).await?;
+    let c = ClientRow::all(&s.db).await?.into_iter().find(|c| Some(c.id) == client).context("its download client was removed")?;
+    let items = c.connect().await?.items().await?;
+    let t = items.into_iter().find(|t| t.download_id() == Some(id)).with_context(|| format!("it is gone from {}", c.name))?;
     finish(&s.db, id, &t.content_path, true).await?;
     Ok(Redirect::to("/downloads").into_response())
 }
 
-/// Checks qBittorrent every 30s and imports downloads that finished; searches wanted albums every 6h when enabled.
+/// Checks the download clients every 30s and imports downloads that finished; searches wanted albums every 6h when enabled.
 pub fn start(db: PgPool) {
     let db2 = db.clone();
     tokio::spawn(async move {
@@ -108,7 +127,7 @@ pub fn start(db: PgPool) {
 pub(crate) const AUTO_SEARCH: &str = "search.auto";
 
 /// Monitored, released albums with no matched files and no download that's running, imported or waiting
-/// for review (failed ones are retried): sends each one's best-scored result to qBittorrent.
+/// for review (failed ones are retried): sends each one's best-scored result to a download client.
 pub(crate) async fn search_wanted(db: &PgPool) -> anyhow::Result<()> {
     // One run at a time: the 6h loop and a Settings save can both start one.
     static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -143,11 +162,16 @@ pub(crate) async fn search_wanted(db: &PgPool) -> anyhow::Result<()> {
 }
 
 async fn check(db: &PgPool) -> anyhow::Result<()> {
-    let Some(q) = Qbit::from_settings(db).await? else { return Ok(()) };
-    let waiting: Vec<i64> = sqlx::query_scalar("SELECT id FROM downloads WHERE state = 'downloading'").fetch_all(db).await?;
-    for t in q.torrents().await? {
+    let (items, errors) = all_items(db).await?;
+    for e in errors {
+        tracing::warn!("download client {e}");
+    }
+    let waiting: Vec<(i64, Option<i64>)> =
+        sqlx::query_as("SELECT id, client_id FROM downloads WHERE state = 'downloading'").fetch_all(db).await?;
+    for (client, t) in items {
         match t.download_id() {
-            Some(id) if t.done() && waiting.contains(&id) => finish(db, id, &t.content_path, false).await?,
+            // Match the client too: another instance may hold a torrent with the same tag.
+            Some(id) if t.done() && waiting.contains(&(id, Some(client))) => finish(db, id, &t.content_path, false).await?,
             _ => {}
         }
     }

@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block title %}Download clients · Zuppa{% endblock %}
+{% block content %}
+<h1 class="title">Download clients</h1>
+<p class="subtitle is-6 has-text-grey">Zuppa sends each grab to the first enabled client that takes it, trying the next one if it fails, and imports downloads when they finish.</p>
+{% if !clients.is_empty() %}
+<div class="table-container">
+  <table class="table is-fullwidth is-hoverable">
+    <thead><tr><th>Name</th><th>Type</th><th>Address</th><th>Status</th><th></th></tr></thead>
+    <tbody>
+      {% for c in clients %}
+      <tr>
+        <td>{{ c.name }}</td>
+        <td>{% for (k, label) in kinds() %}{% if *k == c.kind %}{{ label }}{% endif %}{% endfor %}</td>
+        <td>{{ c.url }}</td>
+        <td>{% if c.enabled %}<span class="tag is-success">Enabled</span>{% else %}<span class="tag">Disabled</span>{% endif %}</td>
+        <td>
+          <div class="buttons is-right">
+            <a class="button is-small" href="/setup/clients?edit={{ c.id }}"><span class="icon"><i class="fas fa-pen"></i></span><span>Edit</span></a>
+            <form method="post" action="/setup/clients/{{ c.id }}/delete" onsubmit="return confirm('Remove {{ c.name }}?')"><button class="button is-small is-danger is-light"><span class="icon"><i class="fas fa-trash"></i></span><span>Remove</span></button></form>
+          </div>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+<div class="columns">
+  <div class="column is-two-thirds-tablet is-half-desktop">
+    <div class="box">
+      <h2 class="title is-5">{% if form.id == 0 %}Add a client{% else %}Edit {{ form.name }}{% endif %}</h2>
+      {% if let Some(e) = error %}<div class="notification is-danger" role="alert">{{ e }}</div>{% endif %}
+      {% if let Some(m) = ok %}<div class="notification is-success" role="status">{{ m }}</div>{% endif %}
+      <form method="post" action="/setup/clients">
+        <input type="hidden" name="id" value="{{ form.id }}">
+        <div class="columns">
+          <div class="column field mb-0">
+            <label class="label" for="kind">Type</label>
+            <div class="control"><div class="select is-fullwidth"><select id="kind" name="kind">
+              {% for (k, label) in kinds() %}<option value="{{ k }}"{% if *k == form.kind %} selected{% endif %}>{{ label }}</option>{% endfor %}
+            </select></div></div>
+          </div>
+          <div class="column field">
+            <label class="label" for="name">Name</label>
+            <div class="control"><input class="input" id="name" name="name" value="{{ form.name }}" placeholder="e.g. qBittorrent NAS" required></div>
+          </div>
+        </div>
+        <div class="field">
+          <label class="label" for="url">Web UI address</label>
+          <div class="control has-icons-left"><input class="input" id="url" name="url" type="url" value="{{ form.url }}" required><span class="icon is-left"><i class="fas fa-link"></i></span></div>
+        </div>
+        <div class="columns">
+          <div class="column field mb-0">
+            <label class="label" for="username">Username</label>
+            <div class="control"><input class="input" id="username" name="username" value="{{ form.username }}" autocomplete="off"></div>
+          </div>
+          <div class="column field">
+            <label class="label" for="password">Password</label>
+            <div class="control"><input class="input" id="password" name="password" type="password" autocomplete="off"{% if !form.password.is_empty() %} placeholder="Saved, leave blank to keep"{% endif %}></div>
+          </div>
+        </div>
+        <div class="field">
+          <label class="checkbox"><input type="checkbox" name="enabled" value="on"{% if form.enabled %} checked{% endif %}> Enabled</label>
+        </div>
+        <div class="buttons is-right">
+          {% if form.id != 0 %}<a class="button is-text" href="/setup/clients">Cancel</a>{% else %}<a class="button is-text" href="/">Skip for now</a>{% endif %}
+          <button class="button" name="action" value="test"><span class="icon"><i class="fas fa-plug"></i></span><span>Test</span></button>
+          <button class="button is-primary" name="action" value="save"><span class="icon"><i class="fas fa-floppy-disk"></i></span><span>Save</span></button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}

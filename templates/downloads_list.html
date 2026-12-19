@@ -1,15 +1,19 @@
-{% if let Some(e) = error %}
+{% for e in errors %}
 <div class="notification is-danger is-light">{{ e }}</div>
-{% else if torrents.is_empty() %}
+{% endfor %}
+{% if torrents.is_empty() %}
+{% if errors.is_empty() %}
 <div class="notification">Nothing downloading. Use <strong>Search</strong> on an album page to grab a release.</div>
+{% endif %}
 {% else %}
 <div class="table-container">
   <table class="table is-fullwidth is-hoverable">
-    <thead><tr><th>Name</th><th>Status</th><th>Progress</th><th>Size</th><th>Speed</th><th>ETA</th><th>Import</th></tr></thead>
+    <thead><tr><th>Name</th><th>Client</th><th>Status</th><th>Progress</th><th>Size</th><th>Speed</th><th>ETA</th><th>Import</th></tr></thead>
     <tbody>
       {% for (t, d) in torrents %}
       <tr>
         <td>{{ t.name }}{% if let Some(d) = d %}<br><span class="is-size-7 has-text-grey">for {{ d.album }}</span>{% endif %}</td>
+        <td>{{ t.client }}</td>
         <td><span class="tag {% if t.done() %}is-success{% else if t.status() == "Error" %}is-danger{% else %}is-info{% endif %}">{{ t.status() }}</span></td>
         <td><progress class="progress is-small {% if t.done() %}is-success{% else %}is-primary{% endif %}" value="{{ t.percent() }}" max="100">{{ t.percent() }}%</progress><span class="is-size-7">{{ t.percent() }}%</span></td>
         <td>{{ crate::downloads::human_bytes(*t.size) }}</td>

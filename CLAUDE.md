@@ -17,16 +17,16 @@ cargo test                        # unit tests in src/; single test: cargo test 
 DATABASE_URL=postgres://zuppa:zuppa@localhost/zuppa cargo run
 ```
 
-Compose does not publish the Postgres port; for `cargo run` against it, expose `5432` or run your own Postgres. Env: `DATABASE_URL` (required), `BIND` (default `0.0.0.0:8080`), `RUST_LOG`, optional `TORZNAB_URL`/`TORZNAB_API_KEY` and `QBITTORRENT_URL`/`QBITTORRENT_USERNAME`/`QBITTORRENT_PASSWORD` (overwrite the setup-page settings at startup; dev compose sets them for its own Prowlarr on :9696 and qBittorrent on :8090, admin / zuppadev, both configured by init jobs in `dev/`). Migrations in `migrations/` run automatically at startup (`sqlx::migrate!`); add new ones as `NNNN_name.sql`.
+Compose does not publish the Postgres port; for `cargo run` against it, expose `5432` or run your own Postgres. Env: `DATABASE_URL` (required), `BIND` (default `0.0.0.0:8080`), `RUST_LOG`, optional `TORZNAB_URL`/`TORZNAB_API_KEY` and `QBITTORRENT_URL`/`QBITTORRENT_USERNAME`/`QBITTORRENT_PASSWORD` (TORZNAB_* overwrite the indexer settings at startup, QBITTORRENT_* add or update a download client named `qBittorrent`; dev compose sets them for its own Prowlarr on :9696 and qBittorrent on :8090, admin / zuppadev, both configured by init jobs in `dev/`). Migrations in `migrations/` run automatically at startup (`sqlx::migrate!`); add new ones as `NNNN_name.sql`.
 
 ## Architecture
 
 - `src/main.rs`: `AppState { db: PgPool }`, router, `render()` (Askama template → HTML response) and `AppError` (any `Into<anyhow::Error>` → logged 500). Handlers return `Result<Response, AppError>` and use `?` freely.
 - Each module exposes `routes() -> Router<AppState>`, merged in `main`.
 - Auth (`src/auth.rs`): argon2 passwords, session token (UUID) in the `zuppa_session` cookie, rows in `sessions`. Taking `auth::User` as a handler argument makes the route require login (the extractor redirects to `/login`). Every page template has a `user: Option<User>` field used by `templates/base.html`.
-- Setup wizard: step 1 (`/setup`, admin account) lives in `auth.rs`; later steps in `src/setup.rs` (e.g. `/setup/qbittorrent`, which saves only after a successful connection test).
+- Setup wizard: step 1 (`/setup`, admin account) lives in `auth.rs`; later steps in `src/setup.rs` (`/setup/clients`: add, edit, test and remove download clients; `/setup/indexer`).
 - Settings are key/value rows in the `settings` table (keys like `qbittorrent.url`); only infra config comes from env vars.
-- `src/sources/`: download clients. `qbittorrent.rs` is a small `reqwest` client (`Qbit`) for the Web API v2. README plans a `DownloadSource` trait once a second source arrives.
+- `src/sources/`: `mod.rs` has `ClientRow` (a `download_clients` row: kind, name, url, credentials, enabled) and the `Client` enum it connects to; a new kind (e.g. slskd) = migration CHECK + `KINDS` + a match arm per method. `qbittorrent.rs` is a small `reqwest` client (`Qbit`) for the Web API v2. Grabs go to the first enabled client that takes torrents (falling back to the next); `downloads.client_id` records which one; Downloads and the import loop poll all enabled clients.
 - SQL uses runtime `sqlx::query`/`query_as`/`query_scalar` with `.bind()`, not the compile-time macros (no DB needed to build).
 
 ## Conventions

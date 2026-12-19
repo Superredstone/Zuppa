@@ -21,6 +21,9 @@ pub struct Torrent {
     pub tags: String,
     /// The torrent's file, or its top folder, as qBittorrent sees it.
     pub content_path: String,
+    /// Name of the download client it came from (set by Zuppa).
+    #[serde(skip)]
+    pub client: String,
 }
 
 impl Torrent {
@@ -93,19 +96,6 @@ impl Qbit {
             .error_for_status()?
             .text()
             .await?)
-    }
-
-    /// Logs in with the saved settings; `None` when qBittorrent is not configured.
-    pub async fn from_settings(db: &sqlx::PgPool) -> anyhow::Result<Option<Self>> {
-        use crate::library::setting;
-        let (Some(url), Some(user), Some(pass)) = (
-            setting(db, "qbittorrent.url").await?,
-            setting(db, "qbittorrent.username").await?,
-            setting(db, "qbittorrent.password").await?,
-        ) else {
-            return Ok(None);
-        };
-        Ok(Some(Self::login(&url, &user, &pass).await?))
     }
 
     /// Torrents Zuppa added (tagged `TAG`), newest first.

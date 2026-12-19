@@ -152,7 +152,7 @@ async fn setup(
     .fetch_optional(&s.db)
     .await?;
     match id {
-        Some(id) => start_session(&s, jar, id, "/setup/qbittorrent").await,
+        Some(id) => start_session(&s, jar, id, "/setup/clients").await,
         None => Ok(Redirect::to("/login").into_response()),
     }
 }
