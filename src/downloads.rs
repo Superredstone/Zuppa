@@ -191,7 +191,7 @@ async fn list(_: User, State(s): State<AppState>) -> Result<Response, AppError> 
 }
 
 /// Items of every enabled client as (client id, item), plus "name: error" for clients that failed.
-async fn all_items(db: &PgPool) -> anyhow::Result<(Vec<(i64, Torrent)>, Vec<String>)> {
+pub(crate) async fn all_items(db: &PgPool) -> anyhow::Result<(Vec<(i64, Torrent)>, Vec<String>)> {
     let mut jobs = tokio::task::JoinSet::new();
     for c in ClientRow::enabled(db).await? {
         let db = db.clone();
@@ -310,6 +310,9 @@ pub(crate) async fn search_wanted(db: &PgPool, manual: bool, artist: Option<i64>
     if !manual && library::setting(db, AUTO_SEARCH).await?.as_deref() != Some("on") {
         return Ok(());
     }
+    // Shows "searching" on the Wanted page while the album list is still being worked out.
+    *PROGRESS.lock().unwrap() = Some((0, 0));
+    let _clear = ClearProgress;
     let wanted: Vec<(i64, String)> = sqlx::query_as(
         "SELECT r.id, r.title FROM release_groups r
          WHERE (r.monitored OR $2::bigint IS NOT NULL) AND ($1::bigint IS NULL OR r.artist_id = $1) AND ($2::bigint IS NULL OR r.id = $2)
@@ -344,35 +347,96 @@ pub(crate) async fn search_wanted(db: &PgPool, manual: bool, artist: Option<i64>
             }
         }
     }
-    for (id, title, worst) in todo {
-        let (results, errors) = library::search_album(db, id).await?;
-        let failed: Vec<String> = sqlx::query_scalar("SELECT link FROM downloads WHERE state = 'failed' AND (release_group_id = $1 OR message = 'Ignored')")
-            .bind(id)
-            .fetch_all(db)
-            .await?;
-        // Scored means allowed by the active quality profile (see torznab::score); skip releases
-        // that already failed for this album, and torrents ignored for any album.
-        let best = results
-            .into_iter()
-            .filter(|(_, r)| !failed.contains(&r.link))
-            // An upgrade must be strictly better than the album's worst file.
-            .filter(|(_, r)| worst.is_none_or(|w| quality.detect(&r.title).is_some_and(|f| quality.rank(f) < w)))
-            .find_map(|(score, r)| score.ok().map(|_| r));
-        match best {
-            Some(r) => match library::send(db, id, &r.title, &r.link).await {
-                Ok(()) => tracing::info!("auto search: sent {} for {title}", r.title),
-                Err(e) => tracing::warn!("auto search: sending {} for {title}: {e:#}", r.title),
-            },
-            None => tracing::info!("auto search: nothing usable for {title} {errors:?}"),
-        }
+    let total = todo.len();
+    *PROGRESS.lock().unwrap() = Some((0, total));
+    for (i, (id, title, worst)) in todo.into_iter().enumerate() {
+        let note = search_one(db, &quality, id, worst).await?;
+        tracing::info!("auto search: {title}: {note}");
+        *PROGRESS.lock().unwrap() = Some((i + 1, total));
         // Be gentle with indexers.
         tokio::time::sleep(Duration::from_secs(10)).await;
     }
     Ok(())
 }
 
+/// (albums searched, albums to search) while a `search_wanted` run is going.
+pub(crate) static PROGRESS: std::sync::Mutex<Option<(usize, usize)>> = std::sync::Mutex::new(None);
+
+struct ClearProgress;
+
+impl Drop for ClearProgress {
+    fn drop(&mut self) {
+        *PROGRESS.lock().unwrap() = None;
+    }
+}
+
+/// Searches one album now (the Wanted page's "Find it"), as an upgrade if it has files below the profile's target.
+pub(crate) async fn search_album_now(db: &PgPool, id: i64) -> anyhow::Result<String> {
+    let files: i64 = sqlx::query_scalar("SELECT count(*) FROM files WHERE release_group_id = $1")
+    .bind(id)
+    .fetch_one(db)
+    .await?;
+    let quality = crate::settings::active_quality(db).await?;
+    let mut worst = None;
+    if files > 0 {
+        let cutoff = quality.upgrade_until.and_then(|u| quality.formats.iter().find(|f| f.id == u)).map(|f| quality.rank(f));
+        match (cutoff, album_rank(db, &quality, id).await?) {
+            (Some(c), Some(w)) if w > c => worst = Some(w),
+            _ => return Ok("Its files already meet your quality profile".into()),
+        }
+    }
+    search_one(db, &quality, id, worst).await
+}
+
+/// Searches one album, sends its best usable result, and saves what happened in plain words on the album.
+async fn search_one(db: &PgPool, quality: &crate::sources::torznab::Quality, id: i64, worst: Option<usize>) -> anyhow::Result<String> {
+    let (results, errors) = library::search_album(db, id).await?;
+    let failed: Vec<String> = sqlx::query_scalar("SELECT link FROM downloads WHERE state = 'failed' AND (release_group_id = $1 OR message = 'Ignored')")
+        .bind(id)
+        .fetch_all(db)
+        .await?;
+    let total = results.len();
+    let rejected = results.iter().find_map(|(s, r)| s.as_ref().err().map(|why| (r.title.clone(), why.clone())));
+    // Scored means allowed by the active quality profile (see torznab::score); skip releases
+    // that already failed for this album, and torrents ignored for any album.
+    let best = results
+        .into_iter()
+        .filter(|(_, r)| !failed.contains(&r.link))
+        // An upgrade must be strictly better than the album's worst file.
+        .filter(|(_, r)| worst.is_none_or(|w| quality.detect(&r.title).is_some_and(|f| quality.rank(f) < w)))
+        .find_map(|(score, r)| score.ok().map(|_| r));
+    let note = match best {
+        Some(r) => match library::send(db, id, &r.title, &r.link).await {
+            Ok(()) => format!("Sent “{}”", r.title),
+            Err(e) => format!("Found “{}” but sending it failed: {e:#}", r.title),
+        },
+        None => nothing_usable(total, rejected.as_ref().map(|(t, w)| (t.as_str(), w.as_str())), worst.is_some(), errors.len()),
+    };
+    sqlx::query("UPDATE release_groups SET last_search_at = now(), last_search_note = $2 WHERE id = $1")
+        .bind(id)
+        .bind(&note)
+        .execute(db)
+        .await?;
+    Ok(note)
+}
+
+/// Why a search sent nothing, for people: how many results, and the best one's reason for rejection.
+fn nothing_usable(total: usize, best_rejected: Option<(&str, &str)>, upgrade: bool, failed_sources: usize) -> String {
+    let plural = |n: usize, w: &str| format!("{n} {w}{}", if n == 1 { "" } else { "s" });
+    let mut note = match (total, best_rejected) {
+        (0, _) => "No results found".to_string(),
+        (n, _) if upgrade => format!("{}, none better than your current files", plural(n, "result")),
+        (n, Some((t, why))) => format!("{}, none usable. Closest: “{t}”: {why}", plural(n, "result")),
+        (n, None) => format!("{}, all already tried and failed", plural(n, "result")),
+    };
+    if failed_sources > 0 {
+        note += &format!(" ({} couldn't be reached)", plural(failed_sources, "source"));
+    }
+    note
+}
+
 /// Rank of the album's worst file in the profile (0 = best); None if it has no files or one isn't rescanned yet.
-async fn album_rank(db: &PgPool, q: &crate::sources::torznab::Quality, album: i64) -> anyhow::Result<Option<usize>> {
+pub(crate) async fn album_rank(db: &PgPool, q: &crate::sources::torznab::Quality, album: i64) -> anyhow::Result<Option<usize>> {
     let files: Vec<(String, Option<i32>, Option<i32>)> =
         sqlx::query_as("SELECT format, bitrate, bit_depth FROM files WHERE release_group_id = $1").bind(album).fetch_all(db).await?;
     let mut worst = None;
@@ -563,6 +627,16 @@ pub fn human_eta(secs: i64) -> String {
 #[cfg(test)]
 mod tests {
     use crate::library::Tags;
+
+    #[test]
+    fn nothing_usable_reasons() {
+        use super::nothing_usable;
+        assert_eq!(nothing_usable(0, None, false, 0), "No results found");
+        assert_eq!(nothing_usable(0, None, false, 2), "No results found (2 sources couldn't be reached)");
+        assert_eq!(nothing_usable(1, Some(("A B 128", "No seeders")), false, 0), "1 result, none usable. Closest: “A B 128”: No seeders");
+        assert_eq!(nothing_usable(4, Some(("x", "y")), true, 0), "4 results, none better than your current files");
+        assert_eq!(nothing_usable(2, None, false, 1), "2 results, all already tried and failed (1 source couldn't be reached)");
+    }
 
     #[test]
     fn humanizes() {

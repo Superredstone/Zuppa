@@ -8,6 +8,7 @@ mod notify;
 mod settings;
 mod setup;
 mod sources;
+mod wanted;
 
 use askama::Template;
 use axum::{
@@ -82,6 +83,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(downloads::routes())
         .merge(notify::routes())
         .merge(logs::routes())
+        .merge(wanted::routes())
         .nest_service("/static", tower_http::services::ServeDir::new("static"))
         .layer(tower_http::trace::TraceLayer::new_for_http())
         .with_state(AppState { db });
@@ -155,7 +157,7 @@ async fn dashboard(user: auth::User, State(s): State<AppState>) -> Result<Respon
         ("fa-download", "Downloading", stats.downloading, "/downloads", "is-link"),
         ("fa-arrow-up", "Upgrades to confirm", stats.upgrades, "/downloads", "is-success"),
         ("fa-triangle-exclamation", "Downloads to check", stats.download_review + stats.failed, "/downloads", "is-danger"),
-        ("fa-magnifying-glass", "Wanted albums", stats.wanted, "/artists", "is-primary"),
+        ("fa-magnifying-glass", "Wanted albums", stats.wanted, "/wanted", "is-primary"),
     ];
     render(Dashboard { user: Some(user), imported: stats.imported, tiles, todo })
 }

@@ -1,0 +1,115 @@
+{% extends "base.html" %}
+{% block title %}Wanted · Zuppa{% endblock %}
+{% block content %}
+<div class="is-flex is-flex-wrap-wrap is-justify-content-space-between is-align-items-start is-gap-2 mb-4">
+  <div>
+    <h1 class="title">Wanted</h1>
+    <p class="subtitle has-text-grey">{% if upgrades %}Albums you have, but in a lower quality than your profile aims for.{% else %}Monitored albums you don't have yet, and why.{% endif %}</p>
+  </div>
+  {% if total > 0 %}
+  <button class="button is-primary" hx-post="/wanted/search" hx-target="#progress" hx-swap="outerHTML" hx-disabled-elt="this">
+    <span class="icon"><i class="fas fa-bolt"></i></span><span>{% if upgrades %}Search all upgrades{% else %}Search all{% endif %}</span></button>
+  {% endif %}
+</div>
+
+<div hx-get="/wanted/progress" hx-trigger="load" hx-swap="outerHTML"><div id="progress"></div></div>
+
+{% if !auto %}
+<article class="message is-info">
+  <div class="message-body is-flex is-flex-wrap-wrap is-align-items-center is-gap-2">
+    <span class="is-flex-grow-1">Automatic search is off, so Zuppa only searches when you click. Turned on, it looks for these every few hours.</span>
+    <form method="post" action="/wanted/auto"><button class="button is-small is-info">Turn it on</button></form>
+  </div>
+</article>
+{% endif %}
+
+<div class="tabs">
+  <ul>
+    <li{% if !upgrades %} class="is-active"{% endif %}><a href="/wanted"><span class="icon is-small"><i class="fas fa-magnifying-glass"></i></span><span>Missing</span></a></li>
+    <li{% if upgrades %} class="is-active"{% endif %}><a href="/wanted?tab=upgrades"><span class="icon is-small"><i class="fas fa-arrow-up"></i></span><span>Upgrades</span></a></li>
+  </ul>
+</div>
+
+{% if total == 0 %}
+<div class="has-text-centered py-6">
+  <span class="icon is-large has-text-success"><i class="fas fa-circle-check fa-2x"></i></span>
+  {% if upgrades %}
+    {% if has_target %}
+    <p class="title is-5 mt-3">Everything meets your quality target</p>
+    <p class="has-text-grey">Albums show up here when a file is below the profile's "Upgrade until" format.</p>
+    {% else %}
+    <p class="title is-5 mt-3">Upgrades are off</p>
+    <p class="has-text-grey mb-4">Pick an "Upgrade until" format on your quality profile, and Zuppa will replace lower-quality albums with better releases (always asking before it touches your files).</p>
+    <a class="button is-primary is-outlined" href="/settings/quality">Set an upgrade target</a>
+    {% endif %}
+  {% else %}
+  <p class="title is-5 mt-3">Nothing missing</p>
+  <p class="has-text-grey mb-4">Every monitored album is in your library. Add artists or monitor more albums to fill this list.</p>
+  <a class="button is-primary is-outlined" href="/artists">Add artists</a>
+  {% endif %}
+</div>
+{% else %}
+
+<div class="is-flex is-flex-wrap-wrap is-align-items-center is-gap-2 mb-4">
+  <div class="control has-icons-left">
+    <input class="input" type="search" id="wanted-filter" placeholder="Filter by artist or album" aria-label="Filter by artist or album">
+    <span class="icon is-left"><i class="fas fa-filter"></i></span>
+  </div>
+  {% if !chips.is_empty() %}
+  <div class="buttons mb-0" role="group" aria-label="Show">
+    <button class="button is-small is-rounded chip is-selected is-link" data-cat="" aria-pressed="true">All <span class="tag is-rounded ml-2">{{ total }}</span></button>
+    {% for (cat, label, n) in chips %}{% if *n > 0 %}
+    <button class="button is-small is-rounded chip" data-cat="{{ cat }}" aria-pressed="false">{{ label }} <span class="tag is-rounded ml-2">{{ n }}</span></button>
+    {% endif %}{% endfor %}
+  </div>
+  {% endif %}
+</div>
+
+{% for g in groups %}
+<details class="mb-4 wanted-group" open>
+  <summary class="is-clickable is-flex is-align-items-center is-gap-2 mb-2">
+    <figure class="image is-32x32"><img class="is-rounded" src="/artists/image/{{ g.mbid }}" alt="" loading="lazy" onerror="this.remove()"></figure>
+    <a class="title is-6 mb-0" href="/artists/{{ g.artist_id }}">{{ g.artist }}</a>
+    <span class="tag is-rounded">{{ g.items.len() }}</span>
+  </summary>
+  {% for i in g.items %}{% include "wanted_row.html" %}{% endfor %}
+</details>
+{% endfor %}
+<p id="no-match" class="has-text-grey is-hidden">No albums match.</p>
+{% endif %}
+<div id="search-results"></div>
+
+<script>
+  (() => {
+    const input = document.getElementById("wanted-filter");
+    if (!input) return;
+    let cat = "";
+    const apply = () => {
+      const q = input.value.trim().toLowerCase();
+      let any = false;
+      document.querySelectorAll(".wanted-group").forEach(g => {
+        let shown = 0;
+        g.querySelectorAll(".wanted-row").forEach(r => {
+          const ok = r.dataset.cat === "gone" || ((!cat || r.dataset.cat === cat) && r.dataset.text.includes(q));
+          r.classList.toggle("is-hidden", !ok);
+          if (ok) shown++;
+        });
+        g.classList.toggle("is-hidden", shown === 0);
+        any ||= shown > 0;
+      });
+      document.getElementById("no-match").classList.toggle("is-hidden", any);
+    };
+    input.addEventListener("input", apply);
+    document.querySelectorAll(".chip").forEach(b => b.addEventListener("click", () => {
+      cat = b.dataset.cat;
+      document.querySelectorAll(".chip").forEach(c => {
+        const on = c === b;
+        c.classList.toggle("is-selected", on);
+        c.classList.toggle("is-link", on);
+        c.setAttribute("aria-pressed", on);
+      });
+      apply();
+    }));
+  })();
+</script>
+{% endblock %}
