@@ -707,7 +707,7 @@ struct GrabForm {
 
 #[derive(Template)]
 #[template(
-    source = r#"<span class="tag {% if ok %}is-success{% else %}is-danger{% endif %}" title="{{ msg }}">{% if ok %}Sent{% else %}Failed{% endif %}</span>"#,
+    source = r#"<span class="button is-small is-static {% if ok %}has-text-success{% else %}has-text-danger{% endif %}" title="{{ msg }}" aria-label="{{ msg }}"><span class="icon"><i class="fas {% if ok %}fa-check{% else %}fa-xmark{% endif %}"></i></span></span>"#,
     ext = "html"
 )]
 struct GrabStatus {
