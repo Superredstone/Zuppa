@@ -82,7 +82,7 @@ Also starts Prowlarr (`:9696`), qBittorrent (`:8090`) and slskd (`:5030`); login
 | qBittorrent | `reqwest` against Web API v2 | ~6 endpoints, no client crate needed |
 | slskd | `reqwest` against API v0 | Soulseek search, enqueue, transfer polling |
 | Indexers | **Torznab** via Prowlarr/Jackett | One protocol, many trackers |
-| File watching | `notify` | Finished downloads and manual drops |
+| File watching (planned) | `notify` | Finished downloads and manual drops; polling for now |
 | Auth | `argon2` + `tower-sessions` (Postgres store) | Login even when self-hosted |
 | Frontend | htmx + Bulma, no build step | Static files served by Axum |
 | Database | PostgreSQL | |
@@ -98,7 +98,7 @@ Browser ──htmx──▶ Axum (HTML handlers)
                           ├── Indexer search (Torznab)
                           ├── qBittorrent / slskd: add/poll
                           ├── Importer: fingerprint → match → tag → rename → hardlink/move
-                          └── Library scanner (notify + periodic)
+                          └── Library scanner (periodic; notify planned)
 ```
 
 One binary and one container, plus Postgres. Workers run as tokio tasks; no microservices.
@@ -132,7 +132,7 @@ Dashboard · Artists · Artist detail (album monitor toggles) · Wanted · Downl
 - **Hardlinks instead of moves** by default so torrents keep seeding. Needs downloads and library on the same filesystem: document a single `/data` mount.
 - **Dry-run/preview for every rename or tag write.**
 - **Rename template language**, e.g. `{albumartist}/{year} - {album}/{disc}{track:02} {title}`, with live preview in settings.
-- **Quality profiles**: prefer FLAC, fall back to MP3 320, upgrade path later.
+- **Quality profiles**: editable formats (title keywords, MB-per-file size limits) ranked per profile; the active profile drives every search. Upgrade path later.
 - **Download clients** are rows in `download_clients` (kind, URL, credentials) behind a `Client` enum in `src/sources/mod.rs`; a new kind adds a variant.
 - **Respect MusicBrainz rate limits** (1 req/s, proper User-Agent). Cache responses in Postgres; optional self-hosted MB mirror later.
 - **Healthcheck endpoint** + docker compose healthchecks.
@@ -169,7 +169,8 @@ Config from env vars (`DATABASE_URL`, `DATA_DIR`, ...); everything else in the D
 - [x] **Review queue UI** for low-confidence matches.
 - [x] **Fetching:** Torznab search, result scoring, send to qBittorrent or slskd (any number of clients), download polling.
 - [x] **Auto-import:** finished download → match → tag → hardlink. Full loop end to end.
-- [ ] **Polish:** quality profiles, upgrades, notifications, media-server hooks.
+- [x] **Quality profiles:** editable formats with size limits, multiple ranked profiles.
+- [ ] **Polish:** upgrades, notifications, media-server hooks.
 - [ ] **Pages:** Wanted page, Logs page.
 - [ ] **Extras:** file watching (`notify`) for finished downloads and manual drops, ReplayGain.
 
