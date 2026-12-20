@@ -588,7 +588,7 @@ async fn search_sources(db: &PgPool) -> anyhow::Result<(Vec<Source>, Vec<String>
 }
 
 /// (artist, album) of a release group, as searched for.
-async fn album_names(db: &PgPool, id: i64) -> Result<(String, String), sqlx::Error> {
+pub(crate) async fn album_names(db: &PgPool, id: i64) -> Result<(String, String), sqlx::Error> {
     sqlx::query_as("SELECT a.name, r.title FROM release_groups r JOIN artists a ON a.id = r.artist_id WHERE r.id = $1")
         .bind(id)
         .fetch_one(db)
@@ -741,7 +741,11 @@ pub(crate) async fn send(db: &PgPool, album_id: i64, title: &str, link: &str) ->
             .fetch_one(db)
             .await?;
         match async { c.connect().await?.add(link, id).await }.await {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                let (artist, album) = album_names(db, album_id).await?;
+                crate::notify::send(db, "grabbed", format!("Grabbed: {artist} – {album}"), format!("{title}\nSent to {}.", c.name));
+                return Ok(());
+            }
             Err(e) => {
                 sqlx::query("DELETE FROM downloads WHERE id = $1").bind(id).execute(db).await?;
                 errors.push(format!("{}: {e:#}", c.name));

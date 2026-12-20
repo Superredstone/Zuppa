@@ -3,6 +3,7 @@ mod downloads;
 mod jobs;
 mod library;
 mod metadata;
+mod notify;
 mod settings;
 mod setup;
 mod sources;
@@ -73,6 +74,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(settings::routes())
         .merge(library::routes())
         .merge(downloads::routes())
+        .merge(notify::routes())
         .nest_service("/static", tower_http::services::ServeDir::new("static"))
         .layer(tower_http::trace::TraceLayer::new_for_http())
         .with_state(AppState { db });

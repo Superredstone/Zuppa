@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block title %}Notifications · Zuppa{% endblock %}
+{% block content %}
+<h1 class="title">Notifications</h1>
+<p class="subtitle is-6 has-text-grey">Get told when releases are grabbed, imports land, upgrades wait for you or a download needs a look.</p>
+{% if !targets.is_empty() %}
+<div class="table-container">
+  <table class="table is-fullwidth is-hoverable">
+    <thead><tr><th>Name</th><th>Type</th><th>Events</th><th>Status</th><th></th></tr></thead>
+    <tbody>
+      {% for t in targets %}
+      <tr>
+        <td>{{ t.name }}</td>
+        <td>{{ label(t.kind) }}</td>
+        <td>{{ t.events.len() }} of {{ events().len() }}</td>
+        <td>{% if t.enabled %}<span class="tag is-success">Enabled</span>{% else %}<span class="tag">Disabled</span>{% endif %}</td>
+        <td>
+          <div class="buttons is-right">
+            <a class="button is-small" href="/settings/notifications?edit={{ t.id }}"><span class="icon"><i class="fas fa-pen"></i></span><span>Edit</span></a>
+            <form method="post" action="/settings/notifications/{{ t.id }}/delete" onsubmit="return confirm('Remove {{ t.name }}?')"><button class="button is-small is-danger is-light"><span class="icon"><i class="fas fa-trash"></i></span><span>Remove</span></button></form>
+          </div>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+<div class="columns">
+  <div class="column is-two-thirds-tablet is-half-desktop">
+    <div class="box">
+      <h2 class="title is-5">{% if form.id == 0 %}{% if targets.is_empty() %}Add a notification{% else %}Add another notification{% endif %}{% else %}Edit {{ form.name }}{% endif %}</h2>
+      {% if let Some(e) = error %}<div class="notification is-danger" role="alert">{{ e }}</div>{% endif %}
+      {% if let Some(m) = ok %}<div class="notification is-success" role="status">{{ m }}</div>{% endif %}
+      <form method="post" action="/settings/notifications">
+        <input type="hidden" name="id" value="{{ form.id }}">
+        <div class="columns">
+          <div class="column field mb-0">
+            <label class="label" for="kind">Type</label>
+            <div class="control"><div class="select is-fullwidth"><select id="kind" name="kind"
+                onchange="document.querySelectorAll('[data-kind]').forEach(f => f.hidden = f.dataset.kind !== this.value)">
+              {% for k in kinds() %}<option value="{{ k.key }}"{% if k.key == form.kind %} selected{% endif %}>{{ k.label }}</option>{% endfor %}
+            </select></div></div>
+          </div>
+          <div class="column field">
+            <label class="label" for="name">Name</label>
+            <div class="control"><input class="input" id="name" name="name" value="{{ form.name }}" placeholder="e.g. Phone" required></div>
+          </div>
+        </div>
+        {% for k in kinds() %}
+        <div data-kind="{{ k.key }}"{% if k.key != form.kind %} hidden{% endif %}>
+          {% for f in k.fields %}
+          <div class="field">
+            <label class="label" for="{{ k.key }}-{{ f.key }}">{{ f.label }}</label>
+            <div class="control"><input class="input" id="{{ k.key }}-{{ f.key }}" name="{{ k.key }}.{{ f.key }}" autocomplete="off"
+                 {% if f.secret %}type="password"{% endif %} value="{{ value(k.key, f) }}"
+                 placeholder="{% if saved(k.key, f) %}Saved, leave blank to keep{% else %}{{ f.placeholder }}{% endif %}"></div>
+            {% if !f.help.is_empty() %}<p class="help">{{ f.help }}</p>{% endif %}
+          </div>
+          {% endfor %}
+        </div>
+        {% endfor %}
+        <div class="field">
+          <p class="label">Notify me when</p>
+          {% for (key, label) in events() %}
+          <label class="checkbox is-block mb-1"><input type="checkbox" name="events" value="{{ key }}"{% if subscribed(key) %} checked{% endif %}> {{ label }}</label>
+          {% endfor %}
+        </div>
+        <div class="field">
+          <label class="checkbox"><input type="checkbox" name="enabled" value="on"{% if form.enabled %} checked{% endif %}> Enabled</label>
+        </div>
+        <div class="buttons is-right">
+          {% if form.id != 0 %}<a class="button is-text" href="/settings/notifications">Cancel</a>{% endif %}
+          <button class="button" name="action" value="test"><span class="icon"><i class="fas fa-paper-plane"></i></span><span>Send test</span></button>
+          <button class="button is-primary" name="action" value="save"><span class="icon"><i class="fas fa-floppy-disk"></i></span><span>Save</span></button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}
