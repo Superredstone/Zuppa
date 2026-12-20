@@ -1,4 +1,5 @@
-//! Notifications: targets (ntfy, webhook, Discord, ...) told about grabs and imports.
+//! Notifications: targets (ntfy, webhook, Discord, ...) told about grabs and imports, and media
+//! servers (Jellyfin, Plex, Navidrome) told to rescan when Zuppa changes library files.
 //!
 //! Adding a kind (SMTP, Telegram, ...): a file with `KIND` (its form fields) and `send`, one entry in
 //! `KINDS` and one arm in `Target::deliver`. The settings form and storage pick the fields up from `KIND`.
@@ -16,7 +17,10 @@ use std::{collections::HashMap, sync::LazyLock, time::Duration};
 use crate::{AppError, AppState, auth::User, render};
 
 mod discord;
+mod jellyfin;
+mod navidrome;
 mod ntfy;
+mod plex;
 mod webhook;
 
 /// One setting of a kind, shown as a form field and stored under `key` in the target's config.
@@ -30,13 +34,26 @@ pub struct Field {
     pub required: bool,
 }
 
+/// Which settings page a kind lives on.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Group {
+    /// Messages to people, on chosen events (Notifications page).
+    Message,
+    /// Media servers, told to rescan on `LIBRARY` (Media servers page).
+    Media,
+}
+
 pub struct Kind {
     pub key: &'static str,
     pub label: &'static str,
+    pub group: Group,
     pub fields: &'static [Field],
 }
 
-pub const KINDS: &[Kind] = &[ntfy::KIND, discord::KIND, webhook::KIND];
+pub const KINDS: &[Kind] = &[ntfy::KIND, discord::KIND, webhook::KIND, jellyfin::KIND, plex::KIND, navidrome::KIND];
+
+/// Internal event of media servers: Zuppa added, moved or deleted library files.
+const LIBRARY: &str = "library";
 
 /// (key, label) of each event a target can subscribe to.
 pub const EVENTS: [(&str, &str); 4] = [
@@ -85,6 +102,9 @@ impl Target {
             "ntfy" => ntfy::send(&HTTP, &cfg, m).await,
             "discord" => discord::send(&HTTP, &cfg, m).await,
             "webhook" => webhook::send(&HTTP, &cfg, m).await,
+            "jellyfin" => jellyfin::send(&HTTP, &cfg, m).await,
+            "plex" => plex::send(&HTTP, &cfg, m).await,
+            "navidrome" => navidrome::send(&HTTP, &cfg, m).await,
             other => anyhow::bail!("unknown notification type {other}"),
         }
     }
@@ -134,16 +154,50 @@ pub fn send(db: &PgPool, event: &'static str, title: String, body: String) {
     });
 }
 
+/// Zuppa changed library files: media servers rescan once things settle, 30s after the last change,
+/// so a burst of imports means one rescan.
+pub fn library_changed(db: &PgPool) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let me = LAST.fetch_add(1, Ordering::SeqCst) + 1;
+    let db = db.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        if LAST.load(Ordering::SeqCst) == me {
+            send(&db, LIBRARY, "Library changed".into(), String::new());
+        }
+    });
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/settings/notifications", get(page).post(save))
-        .route("/settings/notifications/{id}/delete", post(delete))
+        .route("/settings/notifications", get(|u, s, q| page(u, s, q, Group::Message)).post(|u, s, f| save(u, s, f, Group::Message)))
+        .route("/settings/notifications/{id}/delete", post(|u, s, p| delete(u, s, p, Group::Message)))
+        .route("/settings/media-servers", get(|u, s, q| page(u, s, q, Group::Media)).post(|u, s, f| save(u, s, f, Group::Media)))
+        .route("/settings/media-servers/{id}/delete", post(|u, s, p| delete(u, s, p, Group::Media)))
+}
+
+/// Page path, title and intro of a group.
+fn group_page(g: Group) -> (&'static str, &'static str, &'static str) {
+    match g {
+        Group::Message => (
+            "/settings/notifications",
+            "Notifications",
+            "Get told when releases are grabbed, imports land, upgrades wait for you or a download needs a look.",
+        ),
+        Group::Media => (
+            "/settings/media-servers",
+            "Media servers",
+            "Zuppa asks these to rescan after it imports, upgrades or renames files, once things settle for 30 seconds.",
+        ),
+    }
 }
 
 #[derive(Template)]
 #[template(path = "settings_notifications.html")]
 struct Page {
     user: Option<User>,
+    group: Group,
     targets: Vec<Target>,
     /// The form's target; id 0 adds a new one.
     form: Target,
@@ -154,8 +208,24 @@ struct Page {
 }
 
 impl Page {
-    fn kinds(&self) -> &'static [Kind] {
-        KINDS
+    fn kinds(&self) -> Vec<&'static Kind> {
+        KINDS.iter().filter(|k| k.group == self.group).collect()
+    }
+
+    fn media(&self) -> bool {
+        self.group == Group::Media
+    }
+
+    fn base(&self) -> &'static str {
+        group_page(self.group).0
+    }
+
+    fn heading(&self) -> &'static str {
+        group_page(self.group).1
+    }
+
+    fn intro(&self) -> &'static str {
+        group_page(self.group).2
     }
 
     fn events(&self) -> &'static [(&'static str, &'static str)] {
@@ -183,15 +253,18 @@ impl Page {
     }
 }
 
-fn blank() -> Target {
-    Target {
-        id: 0,
-        name: String::new(),
-        kind: KINDS[0].key.into(),
-        config: "{}".into(),
-        events: EVENTS.iter().map(|(k, _)| k.to_string()).collect(),
-        enabled: true,
-    }
+fn blank(g: Group) -> Target {
+    let kind = KINDS.iter().find(|k| k.group == g).expect("every group has a kind");
+    let events = match g {
+        Group::Message => EVENTS.iter().map(|(k, _)| k.to_string()).collect(),
+        Group::Media => vec![LIBRARY.into()],
+    };
+    Target { id: 0, name: String::new(), kind: kind.key.into(), config: "{}".into(), events, enabled: true }
+}
+
+/// The group's targets: each page lists only its own kinds.
+async fn targets(db: &PgPool, g: Group) -> Result<Vec<Target>, sqlx::Error> {
+    Ok(Target::all(db).await?.into_iter().filter(|t| t.kind().is_some_and(|k| k.group == g)).collect())
 }
 
 #[derive(Deserialize)]
@@ -199,16 +272,16 @@ struct EditQuery {
     edit: Option<i64>,
 }
 
-async fn page(user: User, State(s): State<AppState>, Query(q): Query<EditQuery>) -> Result<Response, AppError> {
-    let targets = Target::all(&s.db).await?;
-    let form = q.edit.and_then(|id| targets.iter().find(|t| t.id == id).cloned()).unwrap_or_else(blank);
+async fn page(user: User, State(s): State<AppState>, Query(q): Query<EditQuery>, group: Group) -> Result<Response, AppError> {
+    let targets = targets(&s.db, group).await?;
+    let form = q.edit.and_then(|id| targets.iter().find(|t| t.id == id).cloned()).unwrap_or_else(|| blank(group));
     let values = form.cfg();
-    render(Page { user: Some(user), targets, form, values, ok: None, error: None })
+    render(Page { user: Some(user), group, targets, form, values, ok: None, error: None })
 }
 
 /// "test" sends a test message with the form as given and stores nothing; "save" adds or updates the target.
 /// Fields come as `<kind>.<key>`, so every kind's fields can sit in one form.
-async fn save(user: User, State(s): State<AppState>, Form(f): Form<Vec<(String, String)>>) -> Result<Response, AppError> {
+async fn save(user: User, State(s): State<AppState>, Form(f): Form<Vec<(String, String)>>, group: Group) -> Result<Response, AppError> {
     let one = |k: &str| f.iter().find(|(n, _)| n == k).map(|(_, v)| v.trim().to_owned()).unwrap_or_default();
     let id: i64 = one("id").parse().unwrap_or(0);
     let stored = Target::all(&s.db).await?.into_iter().find(|t| t.id == id);
@@ -217,13 +290,16 @@ async fn save(user: User, State(s): State<AppState>, Form(f): Form<Vec<(String, 
         name: one("name"),
         kind: one("kind"),
         config: String::new(),
-        events: f.iter().filter(|(n, _)| n == "events").map(|(_, v)| v.clone()).filter(|e| EVENTS.iter().any(|(k, _)| k == e)).collect(),
+        events: match group {
+            Group::Message => f.iter().filter(|(n, _)| n == "events").map(|(_, v)| v.clone()).filter(|e| EVENTS.iter().any(|(k, _)| k == e)).collect(),
+            Group::Media => vec![LIBRARY.into()],
+        },
         enabled: f.iter().any(|(n, _)| n == "enabled"),
     };
     let mut values = Config::new();
     let mut error = None;
-    match form.kind() {
-        None => error = Some("Pick a notification type.".into()),
+    match form.kind().filter(|k| k.group == group) {
+        None => error = Some("Pick a type.".into()),
         Some(kind) => {
             let old = stored.as_ref().filter(|t| t.kind == form.kind).map(Target::cfg).unwrap_or_default();
             for field in kind.fields {
@@ -246,6 +322,7 @@ async fn save(user: User, State(s): State<AppState>, Form(f): Form<Vec<(String, 
     if error.is_none() && one("action") == "test" {
         let m = Message { event: "test", title: "Zuppa test notification", body: "If you can read this, notifications work." };
         match form.deliver(&m).await {
+            Ok(()) if group == Group::Media => ok = Some(format!("{} accepted a library rescan.", form.name)),
             Ok(()) => ok = Some(format!("Sent a test notification to {}.", form.name)),
             Err(e) => error = Some(format!("{e:#}")),
         }
@@ -265,18 +342,18 @@ async fn save(user: User, State(s): State<AppState>, Form(f): Form<Vec<(String, 
         .execute(&s.db)
         .await;
         match saved {
-            Ok(_) => return Ok(Redirect::to("/settings/notifications").into_response()),
-            Err(sqlx::Error::Database(e)) if e.is_unique_violation() => error = Some("Another notification has that name.".into()),
+            Ok(_) => return Ok(Redirect::to(group_page(group).0).into_response()),
+            Err(sqlx::Error::Database(e)) if e.is_unique_violation() => error = Some("Another notification or media server has that name.".into()),
             Err(e) => return Err(e.into()),
         }
     }
-    let targets = Target::all(&s.db).await?;
-    render(Page { user: Some(user), targets, form, values, ok, error })
+    let targets = targets(&s.db, group).await?;
+    render(Page { user: Some(user), group, targets, form, values, ok, error })
 }
 
-async fn delete(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+async fn delete(_: User, State(s): State<AppState>, Path(id): Path<i64>, group: Group) -> Result<Response, AppError> {
     sqlx::query("DELETE FROM notifications WHERE id = $1").bind(id).execute(&s.db).await?;
-    Ok(Redirect::to("/settings/notifications").into_response())
+    Ok(Redirect::to(group_page(group).0).into_response())
 }
 
 #[cfg(test)]
@@ -285,7 +362,7 @@ mod tests {
     #[tokio::test]
     async fn every_kind_has_a_sender() {
         for k in super::KINDS {
-            let mut t = super::blank();
+            let mut t = super::blank(k.group);
             t.kind = k.key.into();
             let m = super::Message { event: "test", title: "t", body: "b" };
             let e = t.deliver(&m).await.unwrap_err().to_string();

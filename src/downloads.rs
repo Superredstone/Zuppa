@@ -117,6 +117,7 @@ async fn replace(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Res
         .await?;
     tx.commit().await?;
     crate::jobs::enqueue_once(&s.db, "library_scan", serde_json::Value::Null).await?;
+    crate::notify::library_changed(&s.db);
     Ok(Redirect::to("/downloads").into_response())
 }
 
@@ -416,6 +417,7 @@ async fn finish(db: &PgPool, id: i64, content_path: &str, force: bool) -> anyhow
         .await?;
     if state == "imported" {
         crate::jobs::enqueue_once(db, "library_scan", serde_json::Value::Null).await?;
+        crate::notify::library_changed(db);
     }
     let rg: i64 = sqlx::query_scalar("SELECT release_group_id FROM downloads WHERE id = $1").bind(id).fetch_one(db).await?;
     let (artist, album) = library::album_names(db, rg).await?;

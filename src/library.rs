@@ -1403,6 +1403,9 @@ async fn apply(_: User, State(s): State<AppState>) -> Result<Response, AppError>
         msg += &format!(" {} failed: {}", failed.len(), failed.join("; "));
     }
     set_setting(&s.db, "library.last_apply", &msg).await?;
+    if ok > 0 {
+        crate::notify::library_changed(&s.db);
+    }
     Ok(Redirect::to("/library/preview").into_response())
 }
 

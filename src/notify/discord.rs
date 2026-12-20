@@ -1,9 +1,10 @@
 //! Discord: a channel webhook gets an embed.
-use super::{Config, Field, Kind, Message, check, field};
+use super::{Config, Field, Group, Kind, Message, check, field};
 
 pub const KIND: Kind = Kind {
     key: "discord",
     label: "Discord",
+    group: Group::Message,
     fields: &[Field {
         key: "url",
         label: "Webhook URL",

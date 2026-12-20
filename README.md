@@ -137,7 +137,7 @@ Dashboard · Artists · Artist detail (album monitor toggles) · Wanted · Downl
 - **Respect MusicBrainz rate limits** (1 req/s, proper User-Agent). Cache responses in Postgres; optional self-hosted MB mirror later.
 - **Healthcheck endpoint** + docker compose healthchecks.
 - **Prometheus `/metrics`** (optional, later).
-- Later: Navidrome/Jellyfin refresh after import, ReplayGain.
+- Later: ReplayGain.
 
 ## 📁 Repo layout
 
@@ -172,7 +172,7 @@ Config from env vars (`DATABASE_URL`, `DATA_DIR`, ...); everything else in the D
 - [x] **Quality profiles:** editable formats with size limits, multiple ranked profiles.
 - [x] **Upgrades:** per-profile "upgrade until" target; each upgrade is staged and waits for Replace/Discard.
 - [x] **Notifications:** any number of ntfy, Discord and webhook targets, each with its own events; new kinds plug in as one file.
-- [ ] **Polish:** media-server hooks.
+- [x] **Media-server hooks:** Jellyfin/Emby, Plex and Navidrome/Subsonic rescan after imports, upgrades and renames.
 - [ ] **Pages:** Wanted page, Logs page.
 - [ ] **Extras:** file watching (`notify`) for finished downloads and manual drops, ReplayGain.
 

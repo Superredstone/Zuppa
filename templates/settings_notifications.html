@@ -1,23 +1,23 @@
 {% extends "base.html" %}
-{% block title %}Notifications · Zuppa{% endblock %}
+{% block title %}{{ heading() }} · Zuppa{% endblock %}
 {% block content %}
-<h1 class="title">Notifications</h1>
-<p class="subtitle is-6 has-text-grey">Get told when releases are grabbed, imports land, upgrades wait for you or a download needs a look.</p>
+<h1 class="title">{{ heading() }}</h1>
+<p class="subtitle is-6 has-text-grey">{{ intro() }}</p>
 {% if !targets.is_empty() %}
 <div class="table-container">
   <table class="table is-fullwidth is-hoverable">
-    <thead><tr><th>Name</th><th>Type</th><th>Events</th><th>Status</th><th></th></tr></thead>
+    <thead><tr><th>Name</th><th>Type</th>{% if !media() %}<th>Events</th>{% endif %}<th>Status</th><th></th></tr></thead>
     <tbody>
       {% for t in targets %}
       <tr>
         <td>{{ t.name }}</td>
         <td>{{ label(t.kind) }}</td>
-        <td>{{ t.events.len() }} of {{ events().len() }}</td>
+        {% if !media() %}<td>{{ t.events.len() }} of {{ events().len() }}</td>{% endif %}
         <td>{% if t.enabled %}<span class="tag is-success">Enabled</span>{% else %}<span class="tag">Disabled</span>{% endif %}</td>
         <td>
           <div class="buttons is-right">
-            <a class="button is-small" href="/settings/notifications?edit={{ t.id }}"><span class="icon"><i class="fas fa-pen"></i></span><span>Edit</span></a>
-            <form method="post" action="/settings/notifications/{{ t.id }}/delete" onsubmit="return confirm('Remove {{ t.name }}?')"><button class="button is-small is-danger is-light"><span class="icon"><i class="fas fa-trash"></i></span><span>Remove</span></button></form>
+            <a class="button is-small" href="{{ base() }}?edit={{ t.id }}"><span class="icon"><i class="fas fa-pen"></i></span><span>Edit</span></a>
+            <form method="post" action="{{ base() }}/{{ t.id }}/delete" onsubmit="return confirm('Remove {{ t.name }}?')"><button class="button is-small is-danger is-light"><span class="icon"><i class="fas fa-trash"></i></span><span>Remove</span></button></form>
           </div>
         </td>
       </tr>
@@ -26,11 +26,11 @@
   </table>
 </div>
 {% endif %}
-<div class="buttons"><button type="button" class="button is-primary" data-modal="edit-modal"><span class="icon"><i class="fas fa-plus"></i></span><span>Add notification</span></button></div>
+<div class="buttons"><button type="button" class="button is-primary" data-modal="edit-modal"><span class="icon"><i class="fas fa-plus"></i></span><span>{% if media() %}Add media server{% else %}Add notification{% endif %}</span></button></div>
 <div class="modal{% if form.id != 0 || error.is_some() || ok.is_some() || targets.is_empty() %} is-active{% endif %}" id="edit-modal" role="dialog" aria-modal="true" aria-labelledby="edit-title">
   <div class="modal-background"></div>
-  <form class="modal-card" method="post" action="/settings/notifications">
-    <header class="modal-card-head"><p class="modal-card-title" id="edit-title">{% if form.id == 0 %}{% if targets.is_empty() %}Add a notification{% else %}Add another notification{% endif %}{% else %}Edit {{ form.name }}{% endif %}</p>{% if form.id != 0 %}<a class="delete" aria-label="Close" href="/settings/notifications"></a>{% else %}<button type="button" class="delete" aria-label="Close"></button>{% endif %}</header>
+  <form class="modal-card" method="post" action="{{ base() }}">
+    <header class="modal-card-head"><p class="modal-card-title" id="edit-title">{% if form.id == 0 %}{% if media() %}{% if targets.is_empty() %}Add a media server{% else %}Add another media server{% endif %}{% else %}{% if targets.is_empty() %}Add a notification{% else %}Add another notification{% endif %}{% endif %}{% else %}Edit {{ form.name }}{% endif %}</p>{% if form.id != 0 %}<a class="delete" aria-label="Close" href="{{ base() }}"></a>{% else %}<button type="button" class="delete" aria-label="Close"></button>{% endif %}</header>
     <section class="modal-card-body">
       {% if let Some(e) = error %}<div class="notification is-danger" role="alert">{{ e }}</div>{% endif %}
       {% if let Some(m) = ok %}<div class="notification is-success" role="status">{{ m }}</div>{% endif %}
@@ -45,7 +45,7 @@
           </div>
           <div class="column field">
             <label class="label" for="name">Name</label>
-            <div class="control"><input class="input" id="name" name="name" value="{{ form.name }}" placeholder="e.g. Phone" required></div>
+            <div class="control"><input class="input" id="name" name="name" value="{{ form.name }}" placeholder="{% if media() %}e.g. Jellyfin{% else %}e.g. Phone{% endif %}" required></div>
           </div>
         </div>
         {% for k in kinds() %}
@@ -61,20 +61,22 @@
           {% endfor %}
         </div>
         {% endfor %}
+        {% if !media() %}
         <div class="field">
           <p class="label">Notify me when</p>
           {% for (key, label) in events() %}
           <label class="checkbox is-block mb-1"><input type="checkbox" name="events" value="{{ key }}"{% if subscribed(key) %} checked{% endif %}> {{ label }}</label>
           {% endfor %}
         </div>
+        {% endif %}
         <div class="field">
           <label class="checkbox"><input type="checkbox" name="enabled" value="on"{% if form.enabled %} checked{% endif %}> Enabled</label>
         </div>
     </section>
     <footer class="modal-card-foot is-justify-content-flex-end">
       <div class="buttons">
-          {% if form.id != 0 %}<a class="button is-text" href="/settings/notifications">Cancel</a>{% else %}<button type="button" class="button is-text" data-close>Cancel</button>{% endif %}
-          <button class="button" name="action" value="test"><span class="icon"><i class="fas fa-paper-plane"></i></span><span>Send test</span></button>
+          {% if form.id != 0 %}<a class="button is-text" href="{{ base() }}">Cancel</a>{% else %}<button type="button" class="button is-text" data-close>Cancel</button>{% endif %}
+          <button class="button" name="action" value="test"><span class="icon"><i class="fas fa-paper-plane"></i></span><span>{% if media() %}Test rescan{% else %}Send test{% endif %}</span></button>
           <button class="button is-primary" name="action" value="save"><span class="icon"><i class="fas fa-floppy-disk"></i></span><span>Save</span></button>
       </div>
     </footer>

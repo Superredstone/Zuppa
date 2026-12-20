@@ -1,9 +1,10 @@
 //! ntfy (ntfy.sh or self-hosted): POST the message to the topic URL.
-use super::{Config, Field, Kind, Message, check, field};
+use super::{Config, Field, Group, Kind, Message, check, field};
 
 pub const KIND: Kind = Kind {
     key: "ntfy",
     label: "ntfy",
+    group: Group::Message,
     fields: &[
         Field { key: "url", label: "Topic URL", placeholder: "https://ntfy.sh/my-zuppa", help: "Server address and topic.", secret: false, required: true },
         Field { key: "token", label: "Access token", placeholder: "Optional", help: "Only for protected topics.", secret: true, required: false },
