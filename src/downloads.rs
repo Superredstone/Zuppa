@@ -159,7 +159,10 @@ async fn pin(db: impl sqlx::PgExecutor<'_>, paths: &[String], rg: i64) -> Result
 #[derive(sqlx::FromRow)]
 struct DownloadRow {
     id: i64,
+    album_id: i64,
     album: String,
+    artist_id: i64,
+    artist: String,
     state: String,
     message: String,
 }
@@ -179,7 +182,8 @@ async fn list(_: User, State(s): State<AppState>) -> Result<Response, AppError> 
         errors.push("No download client is set up; add one under Download clients.".into());
     }
     let rows: Vec<DownloadRow> = sqlx::query_as(
-        "SELECT d.id, r.title AS album, d.state, d.message FROM downloads d JOIN release_groups r ON r.id = d.release_group_id",
+        "SELECT d.id, r.id AS album_id, r.title AS album, a.id AS artist_id, a.name AS artist, d.state, d.message
+         FROM downloads d JOIN release_groups r ON r.id = d.release_group_id JOIN artists a ON a.id = r.artist_id",
     )
     .fetch_all(&s.db)
     .await?;
