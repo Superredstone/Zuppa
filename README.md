@@ -40,12 +40,14 @@ Open <http://localhost:8080> and follow the setup wizard (admin account, then do
 
 ## 📦 Deployment
 
+Prebuilt images are on [GitHub Packages](https://github.com/Superredstone/Zuppa/pkgs/container/zuppa): `ghcr.io/superredstone/zuppa:nightly` (built daily from `main`) or `ghcr.io/superredstone/zuppa:latest` (last release).
+
 Mount downloads and library under one `/data` volume:
 
 ```yaml
 services:
   zuppa:
-    image: zuppa
+    image: ghcr.io/superredstone/zuppa:latest
     environment:
       DATABASE_URL: postgres://zuppa:zuppa@db/zuppa
       DATA_DIR: /data
