@@ -22,7 +22,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/downloads", get(page))
         .route("/downloads/list", get(list))
-        .route("/downloads/{id}/import", post(import_anyway))
+        .route("/downloads/{id}/import", get(import_preview).post(import_anyway))
         .route("/downloads/{id}/remove", post(remove))
         .route("/downloads/{id}/retry", post(retry))
         .route("/downloads/{id}/replace", post(replace))
@@ -219,13 +219,52 @@ pub(crate) async fn all_items(db: &PgPool) -> anyhow::Result<(Vec<(i64, Torrent)
     Ok((items, errors))
 }
 
+/// The download's files on its client, as Zuppa sees them.
+async fn content_path(db: &PgPool, id: i64) -> anyhow::Result<String> {
+    let client: Option<i64> = sqlx::query_scalar("SELECT client_id FROM downloads WHERE id = $1").bind(id).fetch_one(db).await?;
+    let c = ClientRow::all(db).await?.into_iter().find(|c| Some(c.id) == client).context("its download client was removed")?;
+    let items = c.connect().await?.items(db, c.id).await?;
+    let t = items.into_iter().find(|t| t.download_id() == Some(id)).with_context(|| format!("it is gone from {}", c.name))?;
+    Ok(t.content_path)
+}
+
+#[derive(Template)]
+#[template(path = "download_import.html")]
+struct ImportPage {
+    user: Option<User>,
+    id: i64,
+    name: String,
+    album: String,
+    upgrade: bool,
+    files: Vec<Planned>,
+    off: usize,
+    error: String,
+}
+
+/// Read-only: what "Import anyway" would do with a download's files; nothing is written.
+async fn import_preview(user: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+    let album: String = sqlx::query_scalar("SELECT r.title FROM downloads d JOIN release_groups r ON r.id = d.release_group_id WHERE d.id = $1")
+        .bind(id)
+        .fetch_one(&s.db)
+        .await?;
+    let path = content_path(&s.db, id).await;
+    let plan = match &path {
+        Ok(p) => plan_import(&s.db, id, p).await,
+        Err(e) => Err(anyhow::anyhow!("{e:#}")),
+    };
+    let name = path.as_deref().ok().and_then(|p| std::path::Path::new(p).file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let (upgrade, files, error) = match plan {
+        Ok(p) => (p.upgrade, p.files, String::new()),
+        Err(e) => (false, Vec::new(), format!("{e:#}")),
+    };
+    let off = files.iter().filter(|f| f.off).count();
+    render(ImportPage { user: Some(user), id, name, album, upgrade, files, off, error })
+}
+
 /// The user confirms a download whose files didn't look like the album: import it as that album.
 async fn import_anyway(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
-    let client: Option<i64> = sqlx::query_scalar("SELECT client_id FROM downloads WHERE id = $1").bind(id).fetch_one(&s.db).await?;
-    let c = ClientRow::all(&s.db).await?.into_iter().find(|c| Some(c.id) == client).context("its download client was removed")?;
-    let items = c.connect().await?.items(&s.db, c.id).await?;
-    let t = items.into_iter().find(|t| t.download_id() == Some(id)).with_context(|| format!("it is gone from {}", c.name))?;
-    finish(&s.db, id, &t.content_path, true).await?;
+    let path = content_path(&s.db, id).await?;
+    finish(&s.db, id, &path, true).await?;
     Ok(Redirect::to("/downloads").into_response())
 }
 
@@ -500,12 +539,29 @@ async fn finish(db: &PgPool, id: i64, content_path: &str, force: bool) -> anyhow
     Ok(())
 }
 
-/// Hardlinks the download's audio files into the library under the rename template, so the torrent keeps
-/// seeding. Ok(Err(why)) = not imported because the files don't look like the album (unless `force`).
-/// When the album already has files it's an upgrade: the files go to a staging folder instead and wait
-/// for Replace (Ok(Ok((msg, true)))), so the library is never touched without confirmation.
+/// One downloaded file and where importing puts it.
+pub(crate) struct Planned {
+    from: String,
+    /// Where it is linked: the library target, or the staging folder for an upgrade.
+    to: PathBuf,
+    target: PathBuf,
+    /// (tag, current, new) fixes to album and album artist.
+    tags: Vec<(&'static str, String, String)>,
+    /// Not tagged as this album.
+    off: bool,
+}
+
+/// What importing a download would do, before anything is written.
+struct Plan {
+    rg: i64,
+    album: String,
+    upgrade: bool,
+    files: Vec<Planned>,
+}
+
+/// Reads the download's audio files and works out each one's library path and tag fixes; writes nothing.
 // shortcut: qBittorrent's paths are used as Zuppa sees them; both containers must mount downloads at the same path.
-async fn import(db: &PgPool, id: i64, content_path: &str, force: bool) -> anyhow::Result<Result<(String, bool), String>> {
+async fn plan_import(db: &PgPool, id: i64, content_path: &str) -> anyhow::Result<Plan> {
     let (rg, artist, album, mbid, date): (i64, String, String, String, String) = sqlx::query_as(
         "SELECT r.id, a.name, r.title, r.mbid::text, r.first_release_date
          FROM downloads d JOIN release_groups r ON r.id = d.release_group_id JOIN artists a ON a.id = r.artist_id WHERE d.id = $1",
@@ -513,12 +569,13 @@ async fn import(db: &PgPool, id: i64, content_path: &str, force: bool) -> anyhow
     .bind(id)
     .fetch_one(db)
     .await?;
-    let root = library::library_path(db).await?;
+    let root = PathBuf::from(library::library_path(db).await?);
     let upgrade: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM files WHERE release_group_id = $1)").bind(rg).fetch_one(db).await?;
     let stage = staging_dir(db, id).await?;
     let template = library::setting(db, "library.rename_template").await?.unwrap_or_else(|| library::DEFAULT_TEMPLATE.into());
     let src = PathBuf::from(content_path);
-    let done = tokio::task::spawn_blocking(move || {
+    let album2 = album.clone();
+    let files = tokio::task::spawn_blocking(move || {
         let mut files = Vec::new();
         if src.is_dir() {
             library::walk(&src, &mut files).with_context(|| format!("reading {}", src.display()))?;
@@ -533,65 +590,88 @@ async fn import(db: &PgPool, id: i64, content_path: &str, force: bool) -> anyhow
             let t = library::read_tags(p.as_ref());
             (p, ext, t)
         }).collect();
-        if !force {
-            let off = tagged.iter().filter(|(_, _, t)| !belongs(t, &album, &mbid)).count();
-            if off > 0 {
-                return Ok(Err(format!("{off} of {} files are not tagged as {album}", tagged.len())));
-            }
-        }
-        let mut plan = Vec::new();
-        let mut taken = std::collections::HashSet::new();
-        for (p, ext, t) in &tagged {
-            let stem = std::path::Path::new(p).file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            let fields = PathFields {
-                artist: &artist,
-                album: &album,
-                year: date.get(..4).unwrap_or(""),
-                disc: t.disc.unwrap_or(1),
-                track: t.track.unwrap_or(0),
-                title: t.title.as_deref().unwrap_or(stem),
-            };
-            let target = PathBuf::from(&root).join(library::render_path(&template, &fields, ext));
-            // An upgrade may land on the album's old paths; Replace checks those when it runs.
-            anyhow::ensure!(upgrade || !target.exists(), "{} already exists", target.display());
-            anyhow::ensure!(taken.insert(target.clone()), "two files would go to {}", target.display());
-            let name = target.file_name().context("no file name")?.to_string_lossy();
-            let to = if upgrade { stage.join(format!("{:03}-{name}", plan.len())) } else { target.clone() };
-            plan.push((p, to, t, target));
-        }
-        for (from, to, t, _) in &plan {
-            let dir = to.parent().context("no parent folder")?;
-            std::fs::create_dir_all(dir).with_context(|| format!("creating folder {}", dir.display()))?;
-            // Hardlink so the torrent keeps seeding; copy when downloads and library are on different filesystems.
-            if std::fs::hard_link(from, to).is_err() {
-                std::fs::copy(from, to).with_context(|| format!("copying {from} to {}", to.display()))?;
-            }
-            // Fix album and album artist to the MusicBrainz names; apply_one unlinks first, so the torrent's copy stays as it was.
-            let tags: Vec<_> = [("Album artist", &t.album_artist, &artist), ("Album", &t.album, &album)]
-                .into_iter()
-                .filter(|(_, cur, new)| cur.as_deref() != Some(new.as_str()))
-                .map(|(k, cur, new)| (k, cur.clone().unwrap_or_default(), new.clone()))
-                .collect();
-            if !tags.is_empty() {
-                let row = library::PreviewRow { from: to.to_string_lossy().into_owned(), to: None, tags, confidence: 1.0 };
-                library::apply_one(&row).with_context(|| format!("tagging {}", to.display()))?;
-            }
-        }
-        let dir = plan[0].3.parent().map(|d| d.display().to_string()).unwrap_or_default();
-        let msg = if upgrade {
-            format!("Upgrade ready: {} files for {dir}", plan.len())
-        } else {
-            format!("{} files imported to {dir}", plan.len())
-        };
-        let s = |p: &PathBuf| p.to_string_lossy().into_owned();
-        let (staged, targets) = plan.iter().map(|(_, to, _, target)| (s(to), s(target))).unzip::<_, _, Vec<_>, Vec<_>>();
-        Ok(Ok((msg, staged, targets)))
+        plan_files(tagged, &root, &stage, &template, &artist, &album2, &mbid, &date, upgrade)
     })
     .await??;
-    let (msg, staged, targets) = match done {
-        Ok(v) => v,
-        Err(why) => return Ok(Err(why)),
-    };
+    Ok(Plan { rg, album, upgrade, files })
+}
+
+/// The pure part of `plan_import`: (path, extension, tags) of each file → where it goes and what tags change.
+#[allow(clippy::too_many_arguments)]
+fn plan_files(
+    tagged: Vec<(String, String, library::Tags)>,
+    root: &std::path::Path,
+    stage: &std::path::Path,
+    template: &str,
+    artist: &str,
+    album: &str,
+    mbid: &str,
+    date: &str,
+    upgrade: bool,
+) -> anyhow::Result<Vec<Planned>> {
+    let mut plan = Vec::new();
+    let mut taken = std::collections::HashSet::new();
+    for (p, ext, t) in tagged {
+        let stem = std::path::Path::new(&p).file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        let fields = PathFields {
+            artist,
+            album,
+            year: date.get(..4).unwrap_or(""),
+            disc: t.disc.unwrap_or(1),
+            track: t.track.unwrap_or(0),
+            title: t.title.as_deref().unwrap_or(stem),
+        };
+        let target = root.join(library::render_path(template, &fields, &ext));
+        // An upgrade may land on the album's old paths; Replace checks those when it runs.
+        anyhow::ensure!(upgrade || !target.exists(), "{} already exists", target.display());
+        anyhow::ensure!(taken.insert(target.clone()), "two files would go to {}", target.display());
+        let name = target.file_name().context("no file name")?.to_string_lossy();
+        let to = if upgrade { stage.join(format!("{:03}-{name}", plan.len())) } else { target.clone() };
+        let tags = [("Album artist", &t.album_artist, artist), ("Album", &t.album, album)]
+            .into_iter()
+            .filter(|(_, cur, new)| cur.as_deref() != Some(*new))
+            .map(|(k, cur, new)| (k, cur.clone().unwrap_or_default(), new.to_owned()))
+            .collect();
+        plan.push(Planned { off: !belongs(&t, album, mbid), from: p, to, target, tags });
+    }
+    Ok(plan)
+}
+
+/// Hardlinks the download's audio files into the library under the rename template, so the torrent keeps
+/// seeding. Ok(Err(why)) = not imported because the files don't look like the album (unless `force`).
+/// When the album already has files it's an upgrade: the files go to a staging folder instead and wait
+/// for Replace (Ok(Ok((msg, true)))), so the library is never touched without confirmation.
+async fn import(db: &PgPool, id: i64, content_path: &str, force: bool) -> anyhow::Result<Result<(String, bool), String>> {
+    let Plan { rg, album, upgrade, files } = plan_import(db, id, content_path).await?;
+    let off = files.iter().filter(|f| f.off).count();
+    if !force && off > 0 {
+        return Ok(Err(format!("{off} of {} files are not tagged as {album}", files.len())));
+    }
+    let (msg, staged, targets) = tokio::task::spawn_blocking(move || {
+        for f in &files {
+            let dir = f.to.parent().context("no parent folder")?;
+            std::fs::create_dir_all(dir).with_context(|| format!("creating folder {}", dir.display()))?;
+            // Hardlink so the torrent keeps seeding; copy when downloads and library are on different filesystems.
+            if std::fs::hard_link(&f.from, &f.to).is_err() {
+                std::fs::copy(&f.from, &f.to).with_context(|| format!("copying {} to {}", f.from, f.to.display()))?;
+            }
+            // Fix album and album artist to the MusicBrainz names; apply_one unlinks first, so the torrent's copy stays as it was.
+            if !f.tags.is_empty() {
+                let row = library::PreviewRow { from: f.to.to_string_lossy().into_owned(), to: None, tags: f.tags.clone(), confidence: 1.0 };
+                library::apply_one(&row).with_context(|| format!("tagging {}", f.to.display()))?;
+            }
+        }
+        let dir = files[0].target.parent().map(|d| d.display().to_string()).unwrap_or_default();
+        let msg = if upgrade {
+            format!("Upgrade ready: {} files for {dir}", files.len())
+        } else {
+            format!("{} files imported to {dir}", files.len())
+        };
+        let s = |p: &PathBuf| p.to_string_lossy().into_owned();
+        let (staged, targets) = files.iter().map(|f| (s(&f.to), s(&f.target))).unzip::<_, _, Vec<_>, Vec<_>>();
+        anyhow::Ok((msg, staged, targets))
+    })
+    .await??;
     if upgrade {
         sqlx::query("UPDATE downloads SET staged = $2, targets = $3 WHERE id = $1").bind(id).bind(&staged).bind(&targets).execute(db).await?;
     } else {
@@ -664,5 +744,21 @@ mod tests {
         assert!(super::belongs(&tag(Some("Other"), Some(&mbid.to_uppercase())), "Album", mbid));
         assert!(!super::belongs(&tag(Some("Album (Live)"), None), "Album", mbid));
         assert!(!super::belongs(&tag(None, None), "Album", mbid));
+    }
+
+    #[test]
+    fn plans_targets_tags_and_off_files() {
+        use std::path::Path;
+        let t = |album: &str, track| Tags { album: Some(album.into()), album_artist: Some("A".into()), title: Some(format!("T{track}")), track: Some(track), ..Default::default() };
+        let files = || vec![("/dl/1.flac".to_owned(), "flac".to_owned(), t("Album", 1)), ("/dl/2.flac".into(), "flac".into(), t("Other", 2))];
+        let root = Path::new("/nonexistent-zuppa-lib");
+        let plan = super::plan_files(files(), root, Path::new("/stage"), "{artist}/{album}/{track} {title}", "A", "Album", "x", "2001", false).unwrap();
+        assert_eq!(plan[0].target, root.join("A/Album/01 T1.flac"));
+        assert_eq!(plan[0].to, plan[0].target);
+        assert!(plan[0].tags.is_empty() && !plan[0].off);
+        assert_eq!(plan[1].tags, vec![("Album", "Other".to_owned(), "Album".to_owned())]);
+        assert!(plan[1].off);
+        let up = super::plan_files(files(), root, Path::new("/stage"), "{artist}/{album}/{track} {title}", "A", "Album", "x", "2001", true).unwrap();
+        assert_eq!(up[1].to, Path::new("/stage/001-02 T2.flac"));
     }
 }

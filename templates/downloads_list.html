@@ -27,7 +27,7 @@
           {% if t.done() && d.message != "Ignored" %}<form method="post" action="/downloads/{{ d.id }}/import" class="is-inline"><button class="button is-small is-light" title="Import these files as {{ d.album }} again, e.g. after fixing folder permissions">Retry import</button></form>{% endif %}
           {% else if d.state == "review" %}
           <span class="tag is-warning" title="{{ d.message }}">Check</span>
-          <form method="post" action="/downloads/{{ d.id }}/import" class="is-inline"><button class="button is-small is-warning is-light" title="Import as {{ d.album }} anyway">Import anyway</button></form>
+          <a href="/downloads/{{ d.id }}/import" class="button is-small is-warning is-light" title="Preview importing as {{ d.album }} anyway">Import anyway</a>
           {% else %}<span class="tag">Waiting</span>{% endif %}
           {% if !d.message.is_empty() %}<p class="is-size-7 has-text-grey">{{ d.message }}</p>{% endif %}
           {% else %}<span class="has-text-grey">–</span>{% endif %}

@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Import preview · Zuppa{% endblock %}
+{% block content %}
+<nav class="breadcrumb" aria-label="breadcrumbs">
+  <ul><li><a href="/downloads">Downloads</a></li><li class="is-active"><a href="#" aria-current="page">Import preview</a></li></ul>
+</nav>
+<h1 class="title">Import as {{ album }}</h1>
+<p class="subtitle is-6 has-text-grey">{{ name }} · {{ files.len() }} files{% if off > 0 %} · {{ off }} not tagged as this album{% endif %}. Nothing changes until you import.</p>
+
+{% if !error.is_empty() %}
+<div class="notification is-danger">Can't import: {{ error }}</div>
+{% else %}
+{% if upgrade %}<div class="notification is-info">The album already has files: these are staged as an upgrade and wait for Replace on the Downloads page.</div>{% endif %}
+<div class="table-container">
+<table class="table is-fullwidth is-striped is-narrow">
+  <thead><tr><th>Downloaded file</th><th>Goes to</th><th>Tag changes</th></tr></thead>
+  <tbody>
+    {% for f in files %}
+    <tr>
+      <td>{{ f.from }}{% if f.off %} <span class="tag is-warning">Not tagged as {{ album }}</span>{% endif %}</td>
+      <td class="is-family-monospace is-size-7">{{ f.target.display() }}</td>
+      <td class="is-size-7">{% for (k, cur, new) in f.tags %}{{ k }}: <s>{{ cur }}</s> → {{ new }}<br>{% endfor %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+<form method="post" action="/downloads/{{ id }}/import" class="buttons">
+  <button class="button is-warning"><span class="icon"><i class="fas fa-file-import"></i></span><span>Import {{ files.len() }} files</span></button>
+  <a class="button" href="/downloads">Cancel</a>
+</form>
+{% endif %}
+{% endblock %}
