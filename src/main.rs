@@ -72,6 +72,7 @@ async fn main() -> anyhow::Result<()> {
     }
     jobs::start(db.clone()).await?;
     downloads::start(db.clone());
+    library::start_refresh(db.clone());
 
     let app = Router::new()
         .route("/", get(dashboard))

@@ -225,7 +225,49 @@ async fn insert_artist(db: &PgPool, mbid: Uuid) -> anyhow::Result<i64> {
     {
         return Ok(id);
     }
-    Ok(refresh(db, mbid).await?.0)
+    let (id, ..) = refresh(db, mbid).await?;
+    tokio::spawn(fill_dates(db.clone(), id));
+    Ok(id)
+}
+
+/// Every hour, refreshes artists not refreshed for a day, one at a time.
+pub fn start_refresh(db: PgPool) {
+    tokio::spawn(async move {
+        loop {
+            if let Err(e) = refresh_due(&db).await {
+                tracing::warn!("Artist refresh failed: {e:#}");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+        }
+    });
+}
+
+async fn refresh_due(db: &PgPool) -> anyhow::Result<()> {
+    let due: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT mbid, name FROM artists WHERE refreshed_at IS NULL OR refreshed_at < now() - interval '1 day' ORDER BY refreshed_at NULLS FIRST",
+    )
+    .fetch_all(db)
+    .await?;
+    if due.is_empty() {
+        return Ok(());
+    }
+    let (mut added, mut removed) = (0, 0);
+    for (mbid, name) in &due {
+        match refresh(db, *mbid).await {
+            Ok((id, a, r)) => {
+                (added, removed) = (added + a, removed + r);
+                // Inline, not spawned: one artist at a time keeps MusicBrainz's rate limit.
+                fill_dates(db.clone(), id).await;
+            }
+            // One artist failing (source down, artist merged) must not stop the rest.
+            Err(e) => tracing::warn!("Could not refresh {name}: {e:#}"),
+        }
+    }
+    if added > 0 {
+        match_files(db).await?;
+    }
+    tracing::info!("Refreshed {} artists: {added} new albums, {removed} removed", due.len());
+    Ok(())
 }
 
 /// Fetches the artist and its albums and saves them: new albums come in unmonitored, known ones get the
@@ -241,8 +283,9 @@ pub(crate) async fn refresh(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, u64
 
     let mut tx = db.begin().await?;
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO artists (mbid, name, sort_name, disambiguation) VALUES ($1, $2, $3, $4)
-         ON CONFLICT (mbid) DO UPDATE SET name = EXCLUDED.name, sort_name = EXCLUDED.sort_name, disambiguation = EXCLUDED.disambiguation
+        "INSERT INTO artists (mbid, name, sort_name, disambiguation, refreshed_at) VALUES ($1, $2, $3, $4, now())
+         ON CONFLICT (mbid) DO UPDATE SET name = EXCLUDED.name, sort_name = EXCLUDED.sort_name,
+             disambiguation = EXCLUDED.disambiguation, refreshed_at = now()
          RETURNING id",
     )
     .bind(mbid)
@@ -285,14 +328,14 @@ pub(crate) async fn refresh(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, u64
     .await?
     .rows_affected();
     tx.commit().await?;
-    if lidarr {
-        tokio::spawn(fill_dates(db.clone(), id));
-    }
     Ok((id, added, removed))
 }
 
 /// Lidarr leaves some release dates out that MusicBrainz has; fill them in the background (MusicBrainz allows 1 request/s).
 async fn fill_dates(db: PgPool, artist_id: i64) {
+    if !metadata::use_lidarr(&db).await.unwrap_or(false) {
+        return;
+    }
     let rows: Vec<(i64, Uuid)> = sqlx::query_as("SELECT id, mbid FROM release_groups WHERE artist_id = $1 AND first_release_date = ''")
         .bind(artist_id)
         .fetch_all(&db)
@@ -306,7 +349,8 @@ async fn fill_dates(db: PgPool, artist_id: i64) {
                 }
             }
             Ok(_) => {}
-            Err(e) => tracing::warn!("Could not fetch the release date of {mbid} from MusicBrainz: {e:#}"),
+            // Usually MusicBrainz being busy: stop here, the next refresh retries the rest.
+            Err(e) => return tracing::warn!("Could not fetch release dates from MusicBrainz: {e:#}"),
         }
     }
 }
@@ -486,6 +530,7 @@ struct Refreshed {
 async fn refresh_artist(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
     let mbid: Uuid = sqlx::query_scalar("SELECT mbid FROM artists WHERE id = $1").bind(id).fetch_one(&s.db).await?;
     let (_, added, removed) = refresh(&s.db, mbid).await?;
+    tokio::spawn(fill_dates(s.db.clone(), id));
     match_files(&s.db).await?;
     Ok(Redirect::to(&format!("/artists/{id}?added={added}&removed={removed}")).into_response())
 }
