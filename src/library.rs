@@ -1430,7 +1430,8 @@ pub(crate) fn apply_one(r: &PreviewRow) -> anyhow::Result<()> {
     }
     if let Some(to) = &r.to {
         let to = std::path::Path::new(to);
-        std::fs::create_dir_all(to.parent().context("no parent folder")?).context("creating folder")?;
+        let dir = to.parent().context("no parent folder")?;
+        std::fs::create_dir_all(dir).with_context(|| format!("creating folder {}", dir.display()))?;
         // shortcut: rename fails across filesystems; add copy+delete if libraries ever span mounts.
         std::fs::rename(from, to).context("moving")?;
     }

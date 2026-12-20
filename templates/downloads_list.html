@@ -24,6 +24,7 @@
           {% if d.state == "imported" %}<span class="tag is-success" title="{{ d.message }}">Imported</span>
           {% else if d.state == "upgrade" %}<span class="tag is-success is-light" title="{{ d.message }}">Upgrade ready</span>
           {% else if d.state == "failed" %}<span class="tag is-danger" title="{{ d.message }}">Failed</span>
+          {% if t.done() && d.message != "Ignored" %}<form method="post" action="/downloads/{{ d.id }}/import" class="is-inline"><button class="button is-small is-light" title="Import these files as {{ d.album }} again, e.g. after fixing folder permissions">Retry import</button></form>{% endif %}
           {% else if d.state == "review" %}
           <span class="tag is-warning" title="{{ d.message }}">Check</span>
           <form method="post" action="/downloads/{{ d.id }}/import" class="is-inline"><button class="button is-small is-warning is-light" title="Import as {{ d.album }} anyway">Import anyway</button></form>

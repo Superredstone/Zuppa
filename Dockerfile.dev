@@ -2,5 +2,7 @@
 FROM rust:1-slim
 RUN apt-get update && apt-get install -y --no-install-recommends libchromaprint-tools && rm -rf /var/lib/apt/lists/* \
     && cargo install --locked cargo-watch
+# Compose runs this as PUID (default 1000); new named volumes copy these folders' owner.
+RUN mkdir -p /src/target /usr/local/cargo/registry && chown 1000:1000 /src/target /usr/local/cargo/registry
 WORKDIR /src
 CMD ["cargo", "watch", "-w", "src", "-w", "templates", "-w", "migrations", "-w", "Cargo.toml", "-x", "run"]

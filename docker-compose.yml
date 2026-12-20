@@ -1,6 +1,9 @@
 services:
   zuppa:
     build: .
+    # Same user as your download client (qBittorrent's PUID/PGID), so Zuppa can hardlink its files
+    # and write into the library; ./data must belong to this user.
+    user: "${PUID:-1000}:${PGID:-1000}"
     environment:
       DATABASE_URL: postgres://zuppa:zuppa@db/zuppa
     volumes: ["./data:/data"]  # music library at ./data/music

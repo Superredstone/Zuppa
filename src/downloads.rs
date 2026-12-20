@@ -99,7 +99,8 @@ async fn replace(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Res
             }
         }
         for (from, to) in staged.iter().zip(&targets2) {
-            std::fs::create_dir_all(std::path::Path::new(to).parent().context("no parent folder")?).context("creating folder")?;
+            let dir = std::path::Path::new(to).parent().context("no parent folder")?;
+            std::fs::create_dir_all(dir).with_context(|| format!("creating folder {}", dir.display()))?;
             std::fs::rename(from, to).with_context(|| format!("moving {from} to {to}"))?;
         }
         // Best effort: what's left is an empty folder.
@@ -555,7 +556,8 @@ async fn import(db: &PgPool, id: i64, content_path: &str, force: bool) -> anyhow
             plan.push((p, to, t, target));
         }
         for (from, to, t, _) in &plan {
-            std::fs::create_dir_all(to.parent().context("no parent folder")?).context("creating folder")?;
+            let dir = to.parent().context("no parent folder")?;
+            std::fs::create_dir_all(dir).with_context(|| format!("creating folder {}", dir.display()))?;
             // Hardlink so the torrent keeps seeding; copy when downloads and library are on different filesystems.
             if std::fs::hard_link(from, to).is_err() {
                 std::fs::copy(from, to).with_context(|| format!("copying {from} to {}", to.display()))?;
