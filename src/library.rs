@@ -235,12 +235,17 @@ async fn bulk_add(_: User, State(s): State<AppState>, Form(f): Form<Vec<(String,
             sqlx::query("INSERT INTO ignored_artist_names SELECT norm_name($1) ON CONFLICT DO NOTHING").bind(name).execute(&s.db).await?;
             continue;
         }
-        let Ok(mbid) = Uuid::parse_str(&v) else { continue };
-        {
-            // One bad artist must not stop the rest.
-            if let Err(e) = insert_artist(&s.db, mbid).await {
-                tracing::warn!("bulk add {mbid}: {e:#}");
+        // `<mbid>:<tag name>`: the tag name is hidden from suggestions once added, since the
+        // MusicBrainz name may differ from the tag and would otherwise keep it suggested.
+        let (id, tag) = v.split_once(':').unwrap_or((v.as_str(), ""));
+        let Ok(mbid) = Uuid::parse_str(id) else { continue };
+        // One bad artist must not stop the rest.
+        match insert_artist(&s.db, mbid).await {
+            Ok(_) if !tag.is_empty() => {
+                sqlx::query("INSERT INTO ignored_artist_names SELECT norm_name($1) ON CONFLICT DO NOTHING").bind(tag).execute(&s.db).await?;
             }
+            Ok(_) => {}
+            Err(e) => tracing::warn!("bulk add {mbid}: {e:#}"),
         }
     }
     match_files(&s.db).await?;

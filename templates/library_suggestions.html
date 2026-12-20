@@ -12,7 +12,7 @@
           <option value=""{% if !r.confident %} selected{% endif %}>Skip</option>
           <option value="ignore:{{ r.name }}">Ignore (don't suggest again)</option>
           {% for a in r.choices %}
-          <option value="{{ a.id }}"{% if r.confident && loop.first %} selected{% endif %}>{{ a.name }}{% if !a.disambiguation.is_empty() %} ({{ a.disambiguation }}){% endif %}{% if let Some(c) = a.country %} · {{ c }}{% endif %}</option>
+          <option value="{{ a.id }}:{{ r.name }}"{% if r.confident && loop.first %} selected{% endif %}>{{ a.name }}{% if !a.disambiguation.is_empty() %} ({{ a.disambiguation }}){% endif %}{% if let Some(c) = a.country %} · {{ c }}{% endif %}</option>
           {% endfor %}
         </select></div>
       </div>
