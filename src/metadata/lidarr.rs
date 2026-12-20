@@ -45,6 +45,8 @@ struct Album {
     kind: String,
     #[serde(rename = "ReleaseDate", default)]
     release_date: Option<String>,
+    #[serde(rename = "ReleaseStatuses", default)]
+    statuses: Vec<String>,
 }
 
 impl From<LArtist> for Artist {
@@ -75,12 +77,13 @@ pub async fn search_artists(q: &str) -> anyhow::Result<Vec<Artist>> {
     Ok(r.into_iter().map(Artist::from).collect())
 }
 
-/// The artist and its albums and EPs.
+/// The artist and its official albums and EPs.
 pub async fn artist(mbid: &uuid::Uuid) -> anyhow::Result<(Artist, Vec<ReleaseGroup>)> {
     let mut a: LArtist = get(&format!("artist/{mbid}"), &[]).await?;
     let groups = std::mem::take(&mut a.albums)
         .into_iter()
-        .filter(|g| g.kind == "Album" || g.kind == "EP")
+        // Bootleg-only groups (live tapes and the like) are typed Album too; keep groups with an official release.
+        .filter(|g| (g.kind == "Album" || g.kind == "EP") && g.statuses.iter().any(|s| s == "Official"))
         .map(|g| ReleaseGroup {
             id: g.id,
             title: g.title,

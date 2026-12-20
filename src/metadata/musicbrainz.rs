@@ -75,7 +75,7 @@ pub async fn artist(mbid: &uuid::Uuid) -> anyhow::Result<Artist> {
     get(&format!("artist/{mbid}"), &[]).await
 }
 
-/// Albums and EPs of an artist, all pages.
+/// Official albums and EPs of an artist (no bootleg-only groups), all pages.
 pub async fn release_groups(mbid: &uuid::Uuid) -> anyhow::Result<Vec<ReleaseGroup>> {
     #[derive(Deserialize)]
     struct Page {
@@ -89,7 +89,7 @@ pub async fn release_groups(mbid: &uuid::Uuid) -> anyhow::Result<Vec<ReleaseGrou
         let offset = all.len().to_string();
         let page: Page = get(
             "release-group",
-            &[("artist", &artist), ("type", "album|ep"), ("limit", "100"), ("offset", &offset)],
+            &[("artist", &artist), ("type", "album|ep"), ("release-group-status", "website-default"), ("limit", "100"), ("offset", &offset)],
         )
         .await?;
         let done = page.items.is_empty();
