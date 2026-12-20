@@ -12,7 +12,13 @@
     <h1 class="title">{{ name }}</h1>
     <p class="subtitle is-6 has-text-grey">{{ disambiguation }}&nbsp;</p>
   </div>
+  <div class="media-right">
+    <form method="post" action="/artists/{{ id }}/refresh"><button class="button is-small" title="Fetch new albums and updated details"><span class="icon"><i class="fas fa-rotate"></i></span><span>Refresh</span></button></form>
+  </div>
 </div>
+{% if let (Some(added), Some(removed)) = (refreshed.added, refreshed.removed) %}
+<div class="notification is-success is-light" role="status">Refreshed: {{ added }} new {% if *added == 1 %}album{% else %}albums{% endif %}, {{ removed }} removed.</div>
+{% endif %}
 
 {% if albums.is_empty() %}
 <div class="notification">MusicBrainz lists no albums or EPs for this artist.</div>

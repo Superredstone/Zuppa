@@ -37,6 +37,7 @@ pub fn routes() -> Router<AppState> {
         .route("/artists", get(artists).post(add_artist))
         .route("/artists/suggest", get(suggest_artists))
         .route("/artists/{id}", get(artist))
+        .route("/artists/{id}/refresh", post(refresh_artist))
         .route("/artists/image/{mbid}", get(artist_image))
         .route("/albums/cover/{mbid}", get(album_cover))
         .route("/albums/{id}", get(album))
@@ -224,6 +225,13 @@ async fn insert_artist(db: &PgPool, mbid: Uuid) -> anyhow::Result<i64> {
     {
         return Ok(id);
     }
+    Ok(refresh(db, mbid).await?.0)
+}
+
+/// Fetches the artist and its albums and saves them: new albums come in unmonitored, known ones get the
+/// source's title, type and date (a date only when the source has one), and albums the source dropped go
+/// unless they have files or downloads. Returns (artist id, albums added, albums removed).
+pub(crate) async fn refresh(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, u64, u64)> {
     let lidarr = metadata::use_lidarr(db).await?;
     let (a, groups) = if lidarr {
         lidarr::artist(&mbid).await?
@@ -233,7 +241,9 @@ async fn insert_artist(db: &PgPool, mbid: Uuid) -> anyhow::Result<i64> {
 
     let mut tx = db.begin().await?;
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO artists (mbid, name, sort_name, disambiguation) VALUES ($1, $2, $3, $4) RETURNING id",
+        "INSERT INTO artists (mbid, name, sort_name, disambiguation) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (mbid) DO UPDATE SET name = EXCLUDED.name, sort_name = EXCLUDED.sort_name, disambiguation = EXCLUDED.disambiguation
+         RETURNING id",
     )
     .bind(mbid)
     .bind(&a.name)
@@ -241,24 +251,44 @@ async fn insert_artist(db: &PgPool, mbid: Uuid) -> anyhow::Result<i64> {
     .bind(&a.disambiguation)
     .fetch_one(&mut *tx)
     .await?;
+    let (mut added, mut keep) = (0, Vec::with_capacity(groups.len()));
     for g in groups {
-        sqlx::query(
+        let gid = Uuid::parse_str(&g.id)?;
+        keep.push(gid);
+        // xmax = 0 only on a fresh insert. A group already held by another artist is left alone.
+        let inserted: Option<bool> = sqlx::query_scalar(
             "INSERT INTO release_groups (mbid, artist_id, title, primary_type, first_release_date)
-             VALUES ($1, $2, $3, $4, $5) ON CONFLICT (mbid) DO NOTHING",
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (mbid) DO UPDATE SET title = EXCLUDED.title, primary_type = EXCLUDED.primary_type,
+                 first_release_date = COALESCE(NULLIF(EXCLUDED.first_release_date, ''), release_groups.first_release_date)
+             WHERE release_groups.artist_id = EXCLUDED.artist_id
+             RETURNING xmax = 0",
         )
-        .bind(Uuid::parse_str(&g.id)?)
+        .bind(gid)
         .bind(id)
         .bind(&g.title)
         .bind(g.primary_type.unwrap_or_default())
         .bind(&g.first_release_date)
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
+        added += u64::from(inserted == Some(true));
     }
+    // Deleting a group cascades to its downloads, so keep any with downloads or files.
+    let removed = sqlx::query(
+        "DELETE FROM release_groups r WHERE r.artist_id = $1 AND r.mbid <> ALL($2)
+           AND NOT EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id OR f.manual_release_group_id = r.id)
+           AND NOT EXISTS (SELECT 1 FROM downloads d WHERE d.release_group_id = r.id)",
+    )
+    .bind(id)
+    .bind(&keep)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
     tx.commit().await?;
     if lidarr {
         tokio::spawn(fill_dates(db.clone(), id));
     }
-    Ok(id)
+    Ok((id, added, removed))
 }
 
 /// Lidarr leaves some release dates out that MusicBrainz has; fill them in the background (MusicBrainz allows 1 request/s).
@@ -444,9 +474,28 @@ struct ArtistPage {
     name: String,
     disambiguation: String,
     albums: Vec<AlbumRow>,
+    refreshed: Refreshed,
 }
 
-async fn artist(user: User, State(s): State<AppState>, Path(id): Path<String>) -> Result<Response, AppError> {
+#[derive(Deserialize)]
+struct Refreshed {
+    added: Option<u64>,
+    removed: Option<u64>,
+}
+
+async fn refresh_artist(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+    let mbid: Uuid = sqlx::query_scalar("SELECT mbid FROM artists WHERE id = $1").bind(id).fetch_one(&s.db).await?;
+    let (_, added, removed) = refresh(&s.db, mbid).await?;
+    match_files(&s.db).await?;
+    Ok(Redirect::to(&format!("/artists/{id}?added={added}&removed={removed}")).into_response())
+}
+
+async fn artist(
+    user: User,
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Query(refreshed): Query<Refreshed>,
+) -> Result<Response, AppError> {
     let Some(id) = slug_id(&id) else { return Ok(Redirect::to("/artists").into_response()) };
     let Some((mbid, name, disambiguation)) =
         sqlx::query_as::<_, (String, String, String)>("SELECT mbid::text, name, disambiguation FROM artists WHERE id = $1")
@@ -464,7 +513,7 @@ async fn artist(user: User, State(s): State<AppState>, Path(id): Path<String>) -
     .bind(id)
     .fetch_all(&s.db)
     .await?;
-    render(ArtistPage { user: Some(user), id, mbid, name, disambiguation, albums })
+    render(ArtistPage { user: Some(user), id, mbid, name, disambiguation, albums, refreshed })
 }
 
 #[derive(sqlx::FromRow)]
