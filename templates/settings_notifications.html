@@ -26,13 +26,14 @@
   </table>
 </div>
 {% endif %}
-<div class="columns">
-  <div class="column is-two-thirds-tablet is-half-desktop">
-    <div class="box">
-      <h2 class="title is-5">{% if form.id == 0 %}{% if targets.is_empty() %}Add a notification{% else %}Add another notification{% endif %}{% else %}Edit {{ form.name }}{% endif %}</h2>
+<div class="buttons"><button type="button" class="button is-primary" data-modal="edit-modal"><span class="icon"><i class="fas fa-plus"></i></span><span>Add notification</span></button></div>
+<div class="modal{% if form.id != 0 || error.is_some() || ok.is_some() || targets.is_empty() %} is-active{% endif %}" id="edit-modal" role="dialog" aria-modal="true" aria-labelledby="edit-title">
+  <div class="modal-background"></div>
+  <form class="modal-card" method="post" action="/settings/notifications">
+    <header class="modal-card-head"><p class="modal-card-title" id="edit-title">{% if form.id == 0 %}{% if targets.is_empty() %}Add a notification{% else %}Add another notification{% endif %}{% else %}Edit {{ form.name }}{% endif %}</p>{% if form.id != 0 %}<a class="delete" aria-label="Close" href="/settings/notifications"></a>{% else %}<button type="button" class="delete" aria-label="Close"></button>{% endif %}</header>
+    <section class="modal-card-body">
       {% if let Some(e) = error %}<div class="notification is-danger" role="alert">{{ e }}</div>{% endif %}
       {% if let Some(m) = ok %}<div class="notification is-success" role="status">{{ m }}</div>{% endif %}
-      <form method="post" action="/settings/notifications">
         <input type="hidden" name="id" value="{{ form.id }}">
         <div class="columns">
           <div class="column field mb-0">
@@ -69,13 +70,14 @@
         <div class="field">
           <label class="checkbox"><input type="checkbox" name="enabled" value="on"{% if form.enabled %} checked{% endif %}> Enabled</label>
         </div>
-        <div class="buttons is-right">
-          {% if form.id != 0 %}<a class="button is-text" href="/settings/notifications">Cancel</a>{% endif %}
+    </section>
+    <footer class="modal-card-foot is-justify-content-flex-end">
+      <div class="buttons">
+          {% if form.id != 0 %}<a class="button is-text" href="/settings/notifications">Cancel</a>{% else %}<button type="button" class="button is-text" data-close>Cancel</button>{% endif %}
           <button class="button" name="action" value="test"><span class="icon"><i class="fas fa-paper-plane"></i></span><span>Send test</span></button>
           <button class="button is-primary" name="action" value="save"><span class="icon"><i class="fas fa-floppy-disk"></i></span><span>Save</span></button>
-        </div>
-      </form>
-    </div>
-  </div>
+      </div>
+    </footer>
+  </form>
 </div>
 {% endblock %}
