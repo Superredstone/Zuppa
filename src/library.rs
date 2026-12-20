@@ -192,7 +192,8 @@ async fn insert_artist(db: &PgPool, mbid: Uuid) -> anyhow::Result<i64> {
     {
         return Ok(id);
     }
-    let (a, groups) = if metadata::use_lidarr(db).await? {
+    let lidarr = metadata::use_lidarr(db).await?;
+    let (a, groups) = if lidarr {
         lidarr::artist(&mbid).await?
     } else {
         (mb::artist(&mbid).await?, mb::release_groups(&mbid).await?)
@@ -222,7 +223,30 @@ async fn insert_artist(db: &PgPool, mbid: Uuid) -> anyhow::Result<i64> {
         .await?;
     }
     tx.commit().await?;
+    if lidarr {
+        tokio::spawn(fill_dates(db.clone(), id));
+    }
     Ok(id)
+}
+
+/// Lidarr leaves some release dates out that MusicBrainz has; fill them in the background (MusicBrainz allows 1 request/s).
+async fn fill_dates(db: PgPool, artist_id: i64) {
+    let rows: Vec<(i64, Uuid)> = sqlx::query_as("SELECT id, mbid FROM release_groups WHERE artist_id = $1 AND first_release_date = ''")
+        .bind(artist_id)
+        .fetch_all(&db)
+        .await
+        .unwrap_or_default();
+    for (id, mbid) in rows {
+        match mb::release_group_date(&mbid).await {
+            Ok(d) if !d.is_empty() => {
+                if let Err(e) = sqlx::query("UPDATE release_groups SET first_release_date = $1 WHERE id = $2").bind(d).bind(id).execute(&db).await {
+                    tracing::warn!("Could not save the release date of {mbid}: {e:#}");
+                }
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!("Could not fetch the release date of {mbid} from MusicBrainz: {e:#}"),
+        }
+    }
 }
 
 /// Ticked checkboxes arrive as repeated `mbid` fields.

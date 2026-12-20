@@ -71,6 +71,11 @@ pub async fn search_artists(q: &str) -> anyhow::Result<Vec<Artist>> {
     Ok(get::<Res>("artist", &[("query", q), ("limit", "10")]).await?.artists)
 }
 
+/// One release group's first release date ("" if MusicBrainz has none).
+pub async fn release_group_date(mbid: &uuid::Uuid) -> anyhow::Result<String> {
+    Ok(get::<ReleaseGroup>(&format!("release-group/{mbid}"), &[]).await?.first_release_date)
+}
+
 pub async fn artist(mbid: &uuid::Uuid) -> anyhow::Result<Artist> {
     get(&format!("artist/{mbid}"), &[]).await
 }
