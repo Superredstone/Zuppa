@@ -32,8 +32,10 @@
   <form class="modal-card" method="post" action="/setup/clients">
     <header class="modal-card-head"><p class="modal-card-title" id="edit-title">{% if form.id == 0 %}Add a client{% else %}Edit {{ form.name }}{% endif %}</p>{% if form.id != 0 %}<a class="delete" aria-label="Close" href="/setup/clients"></a>{% else %}<button type="button" class="delete" aria-label="Close"></button>{% endif %}</header>
     <section class="modal-card-body">
+      <div id="test-result" aria-live="polite">
       {% if let Some(e) = error %}<div class="notification is-danger" role="alert">{{ e }}</div>{% endif %}
       {% if let Some(m) = ok %}<div class="notification is-success" role="status">{{ m }}</div>{% endif %}
+      </div>
         <input type="hidden" name="id" value="{{ form.id }}">
         <div class="columns">
           <div class="column field mb-0">
@@ -69,7 +71,7 @@
     <footer class="modal-card-foot is-justify-content-flex-end">
       <div class="buttons">
           {% if form.id != 0 %}<a class="button is-text" href="/setup/clients">Cancel</a>{% else %}<a class="button is-text" href="/">Skip for now</a>{% endif %}
-          <button class="button" name="action" value="test"><span class="icon"><i class="fas fa-plug"></i></span><span>Test</span></button>
+          <button type="button" class="button" hx-post="/setup/clients" hx-vals='{"action": "test"}' hx-target="#test-result" hx-select="#test-result" hx-swap="outerHTML"><span class="icon"><i class="fas fa-plug"></i></span><span>Test</span></button>
           <button class="button is-primary" name="action" value="save"><span class="icon"><i class="fas fa-floppy-disk"></i></span><span>Save</span></button>
       </div>
     </footer>
