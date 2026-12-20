@@ -168,6 +168,8 @@ pub struct Format {
 pub struct Quality {
     pub formats: Vec<Format>,
     pub allowed: Vec<i64>,
+    /// Upgrade albums until they have this format (or better); None = upgrades off.
+    pub upgrade_until: Option<i64>,
 }
 
 impl Quality {
@@ -178,6 +180,33 @@ impl Quality {
             .iter()
             .find(|f| f.keywords.iter().map(|k| words(k)).any(|k| k.trim() != "" && t.contains(&k)))
             .or_else(|| self.formats.iter().find(|f| f.fallback))
+    }
+
+    /// Place of a format in the profile, 0 = best; formats the profile doesn't allow rank last.
+    pub fn rank(&self, format: &Format) -> usize {
+        self.allowed.iter().position(|id| *id == format.id).unwrap_or(self.allowed.len())
+    }
+
+    /// Format of a library file, from its extension, bitrate (kbps) and bit depth, matched against the
+    /// same keywords as release titles. None while the bitrate of a lossy file is unknown (not rescanned yet).
+    pub fn file_format(&self, ext: &str, bitrate: Option<i32>, bit_depth: Option<i32>) -> Option<&Format> {
+        let ext = ext.to_ascii_lowercase();
+        let words = match ext.as_str() {
+            "flac" | "wav" | "aiff" | "aif" | "ape" | "wv" | "alac" => match bit_depth {
+                Some(b) if b > 16 => format!("{ext} lossless {b}bit"),
+                _ => format!("{ext} lossless"),
+            },
+            "mp3" => match bitrate? {
+                b if b >= 315 => "mp3 320".into(),
+                // shortcut: V0 is told by its average bitrate; an unusual VBR rip may land in plain MP3 or here by mistake.
+                220..=280 => "mp3 v0".into(),
+                _ => "mp3".into(),
+            },
+            "m4a" | "aac" => "aac m4a".into(),
+            "ogg" | "oga" => "ogg vorbis".into(),
+            other => other.to_owned(),
+        };
+        self.detect(&words)
     }
 
     /// Checks the format's MB-per-file limits; unknown size or file count passes.
@@ -306,7 +335,7 @@ mod tests {
             fmt(4, "MP3", &["mp3"], None, None),
             fmt(5, "Unlabeled", &[], None, None),
         ];
-        super::Quality { formats, allowed: if allowed.is_empty() { vec![1, 2, 3, 4, 5] } else { allowed.to_vec() } }
+        super::Quality { formats, allowed: if allowed.is_empty() { vec![1, 2, 3, 4, 5] } else { allowed.to_vec() }, upgrade_until: None }
     }
 
     fn all() -> super::Quality {
@@ -319,6 +348,19 @@ mod tests {
         assert_eq!(super::score(&rel("A - B [MP3 320]", Some(1)), "A", "B", &mp3), Ok(201));
         assert_eq!(super::score(&rel("A - B FLAC", Some(99)), "A", "B", &mp3), Ok(199));
         assert_eq!(super::score(&rel("A - B V0", Some(99)), "A", "B", &mp3), Err("MP3 V0 isn't in the profile".into()));
+    }
+
+    #[test]
+    fn library_files_map_to_formats() {
+        let q = all();
+        let name = |ext, br, bd| q.file_format(ext, br, bd).map(|f| f.name.as_str());
+        assert_eq!(name("FLAC", Some(900), Some(16)), Some("FLAC"));
+        assert_eq!(name("mp3", Some(320), None), Some("MP3 320"));
+        assert_eq!(name("mp3", Some(245), None), Some("MP3 V0"));
+        assert_eq!(name("mp3", Some(192), None), Some("MP3"));
+        assert_eq!(name("mp3", None, None), None); // not rescanned yet
+        assert_eq!(name("opus", Some(128), None), Some("Unlabeled"));
+        assert_eq!(q.rank(q.file_format("mp3", Some(192), None).unwrap()), 3);
     }
 
     #[test]

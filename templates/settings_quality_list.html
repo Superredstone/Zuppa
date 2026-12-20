@@ -37,6 +37,18 @@
         {% endif %}
       </div>
       {% endfor %}
+      <div class="field mt-4">
+        <label class="label is-small" for="until-{{ p.id }}">Upgrade until</label>
+        <div class="control"><div class="select is-small is-fullwidth">
+          <select id="until-{{ p.id }}" name="until" hx-post="/settings/quality/{{ p.id }}/upgrade_until" hx-trigger="change" hx-target="#profiles">
+            <option value="" {% if p.upgrade_until.is_none() %}selected{% endif %}>Off: keep what I have</option>
+            {% for (fid, label, allowed) in p.rows %}{% if *allowed %}
+            <option value="{{ fid }}" {% if p.upgrade_until.as_ref() == Some(fid) %}selected{% endif %}>{{ label }}{% if loop.first %} (best){% endif %}</option>
+            {% endif %}{% endfor %}
+          </select>
+        </div></div>
+        <p class="help">Albums below this get searched again; each upgrade waits for you to confirm on the Downloads page.</p>
+      </div>
       {% if !p.active %}
       <div class="buttons is-right mt-4">
         <button class="button is-small is-danger is-light" hx-post="/settings/quality/{{ p.id }}/delete" hx-target="#profiles"

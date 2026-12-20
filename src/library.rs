@@ -1007,6 +1007,9 @@ pub(crate) struct Tags {
     pub(crate) mb_recording_id: Option<String>,
     pub(crate) mb_release_group_id: Option<String>,
     pub(crate) mb_artist_id: Option<Uuid>,
+    /// Audio bitrate in kbps and bits per sample (lossless only), for telling qualities apart.
+    pub(crate) bitrate: Option<i32>,
+    pub(crate) bit_depth: Option<i32>,
 }
 
 pub(crate) fn read_tags(path: &std::path::Path) -> Tags {
@@ -1018,7 +1021,10 @@ pub(crate) fn read_tags(path: &std::path::Path) -> Tags {
             return Tags::default();
         }
     };
-    let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) else { return Tags::default() };
+    let props = file.properties();
+    let bitrate = props.audio_bitrate().map(|b| b as i32);
+    let bit_depth = props.bit_depth().map(i32::from);
+    let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) else { return Tags { bitrate, bit_depth, ..Tags::default() } };
     let s = |k| tag.get_string(k).map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned);
     Tags {
         artist: s(ItemKey::TrackArtist),
@@ -1031,6 +1037,8 @@ pub(crate) fn read_tags(path: &std::path::Path) -> Tags {
         mb_recording_id: s(ItemKey::MusicBrainzRecordingId),
         mb_release_group_id: s(ItemKey::MusicBrainzReleaseGroupId),
         mb_artist_id: first_uuid(s(ItemKey::MusicBrainzReleaseArtistId)).or_else(|| first_uuid(s(ItemKey::MusicBrainzArtistId))),
+        bitrate,
+        bit_depth,
     }
 }
 
@@ -1055,7 +1063,7 @@ async fn scan(db: &PgPool, root: std::path::PathBuf) -> anyhow::Result<usize> {
     let (mut path, mut size, mut format) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
     let (mut artist, mut album_artist, mut album, mut title) = (vec![], vec![], vec![], vec![]);
     let (mut track, mut disc, mut year, mut rec, mut rg) = (vec![], vec![], vec![], vec![], vec![]);
-    let mut aid = vec![];
+    let (mut aid, mut bitrate, mut bit_depth) = (vec![], vec![], vec![]);
     for (p, sz, fmt, t) in found {
         path.push(p);
         size.push(sz);
@@ -1070,16 +1078,19 @@ async fn scan(db: &PgPool, root: std::path::PathBuf) -> anyhow::Result<usize> {
         rec.push(t.mb_recording_id);
         rg.push(t.mb_release_group_id);
         aid.push(t.mb_artist_id);
+        bitrate.push(t.bitrate);
+        bit_depth.push(t.bit_depth);
     }
     let mut tx = db.begin().await?;
     sqlx::query(
-        "INSERT INTO files (path, size, format, artist, album_artist, album, title, track, disc, year, mb_recording_id, mb_release_group_id, mb_artist_id)
+        "INSERT INTO files (path, size, format, artist, album_artist, album, title, track, disc, year, mb_recording_id, mb_release_group_id, mb_artist_id, bitrate, bit_depth)
          SELECT * FROM UNNEST($1::text[], $2::bigint[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[],
-                              $8::int[], $9::int[], $10::text[], $11::text[], $12::text[], $13::uuid[])
+                              $8::int[], $9::int[], $10::text[], $11::text[], $12::text[], $13::uuid[], $14::int[], $15::int[])
          ON CONFLICT (path) DO UPDATE SET size = EXCLUDED.size, format = EXCLUDED.format, artist = EXCLUDED.artist,
              album_artist = EXCLUDED.album_artist, album = EXCLUDED.album, title = EXCLUDED.title, track = EXCLUDED.track,
              disc = EXCLUDED.disc, year = EXCLUDED.year, mb_recording_id = EXCLUDED.mb_recording_id,
-             mb_release_group_id = EXCLUDED.mb_release_group_id, mb_artist_id = EXCLUDED.mb_artist_id, seen_at = now()",
+             mb_release_group_id = EXCLUDED.mb_release_group_id, mb_artist_id = EXCLUDED.mb_artist_id,
+             bitrate = EXCLUDED.bitrate, bit_depth = EXCLUDED.bit_depth, seen_at = now()",
     )
     .bind(&path)
     .bind(&size)
@@ -1094,6 +1105,8 @@ async fn scan(db: &PgPool, root: std::path::PathBuf) -> anyhow::Result<usize> {
     .bind(&rec)
     .bind(&rg)
     .bind(&aid)
+    .bind(&bitrate)
+    .bind(&bit_depth)
     .execute(&mut *tx)
     .await?;
     // now() is fixed for the transaction, so every file seen above has seen_at = now().
@@ -1103,6 +1116,9 @@ async fn scan(db: &PgPool, root: std::path::PathBuf) -> anyhow::Result<usize> {
     Ok(n)
 }
 
+/// Folder under the library root where upgrades wait for confirmation.
+pub(crate) const UPGRADES_DIR: &str = ".zuppa-upgrades";
+
 /// Collects (path, size, format) of audio files. Unreadable subfolders are skipped with a warning.
 pub(crate) fn walk(dir: &std::path::Path, out: &mut Vec<(String, i64, String)>) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
@@ -1110,6 +1126,10 @@ pub(crate) fn walk(dir: &std::path::Path, out: &mut Vec<(String, i64, String)>) 
         let path = entry.path();
         let ft = entry.file_type()?;
         if ft.is_dir() {
+            // Staged upgrades are not library files until the user replaces the old ones.
+            if entry.file_name() == UPGRADES_DIR {
+                continue;
+            }
             if let Err(e) = walk(&path, out) {
                 tracing::warn!("skipping {}: {e}", path.display());
             }

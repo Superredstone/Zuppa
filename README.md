@@ -132,7 +132,7 @@ Dashboard · Artists · Artist detail (album monitor toggles) · Wanted · Downl
 - **Hardlinks instead of moves** by default so torrents keep seeding. Needs downloads and library on the same filesystem: document a single `/data` mount.
 - **Dry-run/preview for every rename or tag write.**
 - **Rename template language**, e.g. `{albumartist}/{year} - {album}/{disc}{track:02} {title}`, with live preview in settings.
-- **Quality profiles**: editable formats (title keywords, MB-per-file size limits) ranked per profile; the active profile drives every search. Upgrade path later.
+- **Quality profiles**: editable formats (title keywords, MB-per-file size limits) ranked per profile; the active profile drives every search. Upgrades search again until an album reaches the profile's target format; each one waits for confirmation.
 - **Download clients** are rows in `download_clients` (kind, URL, credentials) behind a `Client` enum in `src/sources/mod.rs`; a new kind adds a variant.
 - **Respect MusicBrainz rate limits** (1 req/s, proper User-Agent). Cache responses in Postgres; optional self-hosted MB mirror later.
 - **Healthcheck endpoint** + docker compose healthchecks.
@@ -170,7 +170,8 @@ Config from env vars (`DATABASE_URL`, `DATA_DIR`, ...); everything else in the D
 - [x] **Fetching:** Torznab search, result scoring, send to qBittorrent or slskd (any number of clients), download polling.
 - [x] **Auto-import:** finished download → match → tag → hardlink. Full loop end to end.
 - [x] **Quality profiles:** editable formats with size limits, multiple ranked profiles.
-- [ ] **Polish:** upgrades, notifications, media-server hooks.
+- [x] **Upgrades:** per-profile "upgrade until" target; each upgrade is staged and waits for Replace/Discard.
+- [ ] **Polish:** notifications, media-server hooks.
 - [ ] **Pages:** Wanted page, Logs page.
 - [ ] **Extras:** file watching (`notify`) for finished downloads and manual drops, ReplayGain.
 

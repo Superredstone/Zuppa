@@ -106,6 +106,7 @@ struct Stats {
     to_review: i64,
     downloading: i64,
     download_review: i64,
+    upgrades: i64,
     failed: i64,
     imported: i64,
 }
@@ -123,6 +124,7 @@ async fn dashboard(user: auth::User, State(s): State<AppState>) -> Result<Respon
                 (SELECT count(*) FROM files WHERE release_group_id IS NOT NULL AND match_confidence < $1) AS to_review,
                 (SELECT count(*) FROM downloads WHERE state = 'downloading') AS downloading,
                 (SELECT count(*) FROM downloads WHERE state = 'review') AS download_review,
+                (SELECT count(*) FROM downloads WHERE state = 'upgrade') AS upgrades,
                 (SELECT count(*) FROM downloads WHERE state = 'failed') AS failed,
                 (SELECT count(*) FROM downloads WHERE state = 'imported') AS imported",
     )
@@ -142,6 +144,7 @@ async fn dashboard(user: auth::User, State(s): State<AppState>) -> Result<Respon
         ("fa-pen-to-square", "Files to rename", to_rename, "/library/preview", "is-info"),
         ("fa-list-check", "Files to review", stats.to_review, "/library/review", "is-warning"),
         ("fa-download", "Downloading", stats.downloading, "/downloads", "is-link"),
+        ("fa-arrow-up", "Upgrades to confirm", stats.upgrades, "/downloads", "is-success"),
         ("fa-triangle-exclamation", "Downloads to check", stats.download_review + stats.failed, "/downloads", "is-danger"),
         ("fa-magnifying-glass", "Wanted albums", stats.wanted, "/artists", "is-primary"),
     ];

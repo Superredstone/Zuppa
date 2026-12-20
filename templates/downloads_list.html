@@ -22,6 +22,7 @@
         <td>
           {% if let Some(d) = d %}
           {% if d.state == "imported" %}<span class="tag is-success" title="{{ d.message }}">Imported</span>
+          {% else if d.state == "upgrade" %}<span class="tag is-success is-light" title="{{ d.message }}">Upgrade ready</span>
           {% else if d.state == "failed" %}<span class="tag is-danger" title="{{ d.message }}">Failed</span>
           {% else if d.state == "review" %}
           <span class="tag is-warning" title="{{ d.message }}">Check</span>

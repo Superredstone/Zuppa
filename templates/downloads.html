@@ -2,6 +2,29 @@
 {% block content %}
 <h1 class="title">Downloads</h1>
 <p class="subtitle has-text-grey">Torrents Zuppa sent to qBittorrent. Finished ones are hardlinked into the library when their files are tagged as the album; the rest wait for you here.</p>
+{% for u in upgrades %}
+<div class="box">
+  <p class="heading has-text-success mb-1"><span class="icon"><i class="fas fa-arrow-up"></i></span>Upgrade ready</p>
+  <p class="title is-5 mb-1">{{ u.album }}</p>
+  <p class="is-size-7 has-text-grey mb-2">{{ u.title }}</p>
+  <p class="mb-2"><strong>{{ u.targets.len() }}</strong> new files replace <strong>{{ u.old.len() }}</strong> current ones. Nothing in your library changes until you click Replace.</p>
+  <div class="buttons mb-2">
+    <form method="post" action="/downloads/{{ u.id }}/replace" onsubmit="return confirm('Delete the {{ u.old.len() }} current files of this album and put the {{ u.targets.len() }} new ones in their place?')">
+      <button class="button is-success"><span class="icon"><i class="fas fa-check"></i></span><span>Replace</span></button>
+    </form>
+    <form method="post" action="/downloads/{{ u.id }}/discard">
+      <button class="button is-light" title="Delete the downloaded upgrade, keep the current files"><span class="icon"><i class="fas fa-xmark"></i></span><span>Discard</span></button>
+    </form>
+  </div>
+  <details>
+    <summary class="is-clickable has-text-link">Show files</summary>
+    <div class="columns mt-2 is-size-7">
+      <div class="column"><p class="heading">Deleted</p>{% for p in u.old %}<p class="has-text-danger">{{ p }}</p>{% endfor %}</div>
+      <div class="column"><p class="heading">New</p>{% for p in u.targets %}<p class="has-text-success">{{ p }}</p>{% endfor %}</div>
+    </div>
+  </details>
+</div>
+{% endfor %}
 <div hx-get="/downloads/list" hx-trigger="load, every 3s">
   <progress class="progress is-small is-primary"></progress>
 </div>

@@ -118,12 +118,12 @@ async fn all_formats(db: &sqlx::PgPool) -> Result<Vec<Format>, sqlx::Error> {
 /// Every format plus the active profile's allowed ones (the first profile if none is set).
 pub(crate) async fn active_quality(db: &sqlx::PgPool) -> Result<Quality, sqlx::Error> {
     let id: i64 = setting_num(db, PROFILE, 0).await?;
-    let allowed = sqlx::query_scalar("SELECT format_ids FROM quality_profiles ORDER BY id = $1 DESC, id LIMIT 1")
+    let (allowed, upgrade_until) = sqlx::query_as("SELECT format_ids, upgrade_until FROM quality_profiles ORDER BY id = $1 DESC, id LIMIT 1")
         .bind(id)
         .fetch_optional(db)
         .await?
         .unwrap_or_default();
-    Ok(Quality { formats: all_formats(db).await?, allowed })
+    Ok(Quality { formats: all_formats(db).await?, allowed, upgrade_until })
 }
 
 struct ProfileView {
@@ -133,6 +133,8 @@ struct ProfileView {
     /// (format id, name, allowed): allowed ones in profile order, then the rest greyed out.
     rows: Vec<(i64, String, bool)>,
     allowed: usize,
+    /// Format id upgrades stop at; None = upgrades off.
+    upgrade_until: Option<i64>,
 }
 
 #[derive(Template)]
@@ -150,13 +152,13 @@ struct QualityList {
 
 async fn profiles(db: &sqlx::PgPool) -> Result<Vec<ProfileView>, sqlx::Error> {
     let formats = all_formats(db).await?;
-    let rows: Vec<(i64, String, Vec<i64>)> =
-        sqlx::query_as("SELECT id, name, format_ids FROM quality_profiles ORDER BY id").fetch_all(db).await?;
+    let rows: Vec<(i64, String, Vec<i64>, Option<i64>)> =
+        sqlx::query_as("SELECT id, name, format_ids, upgrade_until FROM quality_profiles ORDER BY id").fetch_all(db).await?;
     let active: i64 = setting_num(db, PROFILE, 0).await?;
     let active = rows.iter().find(|r| r.0 == active).or(rows.first()).map(|r| r.0);
     Ok(rows
         .into_iter()
-        .map(|(id, name, ids)| {
+        .map(|(id, name, ids, upgrade_until)| {
             let mut rows: Vec<_> = ids
                 .iter()
                 .filter_map(|i| formats.iter().find(|f| f.id == *i))
@@ -164,7 +166,9 @@ async fn profiles(db: &sqlx::PgPool) -> Result<Vec<ProfileView>, sqlx::Error> {
                 .collect();
             let allowed = rows.len();
             rows.extend(formats.iter().filter(|f| !ids.contains(&f.id)).map(|f| (f.id, f.name.clone(), false)));
-            ProfileView { id, name, active: Some(id) == active, rows, allowed }
+            // An upgrade target the profile no longer allows means nothing; show it as off.
+            let upgrade_until = upgrade_until.filter(|u| ids.contains(u));
+            ProfileView { id, name, active: Some(id) == active, rows, allowed, upgrade_until }
         })
         .collect())
 }
@@ -198,6 +202,9 @@ struct EditForm {
     format: i64,
     #[serde(default)]
     name: String,
+    /// Format id for "Upgrade until", blank = off.
+    #[serde(default)]
+    until: String,
 }
 
 /// Every click saves at once and returns the refreshed list (htmx swaps it in).
@@ -220,6 +227,10 @@ async fn quality_edit(
             rename(&s.db, sql, id, &f.name).await?
         }
         ("use", _) => set_setting(&s.db, PROFILE, &id.to_string()).await?,
+        ("upgrade_until", _) => {
+            let until = f.until.parse::<i64>().ok().filter(|u| ids.contains(u));
+            sqlx::query("UPDATE quality_profiles SET upgrade_until = $2 WHERE id = $1").bind(id).bind(until).execute(&s.db).await?;
+        }
         // The active profile stays, so searches always have one.
         ("delete", _) if !is_active => {
             sqlx::query("DELETE FROM quality_profiles WHERE id = $1").bind(id).execute(&s.db).await?;
