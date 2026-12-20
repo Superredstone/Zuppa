@@ -8,7 +8,11 @@
   </div></div></div>
   <div class="level-right"><div class="level-item">
     <form method="get" action="/artists" class="field has-addons">
-      <div class="control has-icons-left dropdown is-active"><input class="input" name="q" value="{{ q }}" placeholder="Add artist from MusicBrainz" aria-label="Artist name" required autocomplete="off"
+      <div class="control"><div class="select"><select name="kind" aria-label="Search for">
+        <option value="artist">Artists</option>
+        <option value="album"{% if album_search %} selected{% endif %}>Albums</option>
+      </select></div></div>
+      <div class="control has-icons-left dropdown is-active"><input class="input" name="q" value="{{ q }}" placeholder="Artist or album name" aria-label="Artist or album name" required autocomplete="off"
         hx-get="/artists/suggest" hx-trigger="input changed delay:250ms, focus" hx-target="#artist-suggest" aria-controls="artist-suggest"><span class="icon is-left"><i class="fas fa-magnifying-glass"></i></span>
         <div class="dropdown-menu" id="artist-suggest" role="menu"></div></div>
       <div class="control"><button class="button is-primary">Search</button></div>
@@ -40,8 +44,28 @@
   </article>
   {% endfor %}
 </div>
+{% else if !albums.is_empty() %}
+<div class="box">
+  <p class="heading mb-3">Album results for “{{ q }}”</p>
+  {% for r in albums %}
+  <article class="media">
+    <figure class="media-left"><p class="image is-64x64"><img src="/albums/cover/{{ r.id }}" alt="" loading="lazy" style="object-fit: cover; height: 64px" onerror="this.remove()"></p></figure>
+    <div class="media-content">
+      <p><strong>{{ r.title }}</strong> <span class="tag">{{ r.primary_type }}</span></p>
+      <p class="is-size-7 has-text-grey">{{ r.artist }}{% if !r.date.is_empty() %} · {{ r.date }}{% endif %}</p>
+    </div>
+    <div class="media-right">
+      <form method="post" action="/albums/add">
+        <input type="hidden" name="mbid" value="{{ r.id }}">
+        <input type="hidden" name="artist" value="{{ r.artist_id }}">
+        <button class="button is-small is-primary" title="Adds {{ r.artist }} and monitors this album" aria-label="Add {{ r.title }}"><span class="icon"><i class="fas fa-plus"></i></span><span>Add</span></button>
+      </form>
+    </div>
+  </article>
+  {% endfor %}
+</div>
 {% else if !q.is_empty() && error.is_none() %}
-<div class="notification">No artists found for “{{ q }}”.</div>
+<div class="notification">No {% if album_search %}albums{% else %}artists{% endif %} found for “{{ q }}”.</div>
 {% endif %}
 
 {% if artists.is_empty() %}

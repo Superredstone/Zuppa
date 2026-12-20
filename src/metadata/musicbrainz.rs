@@ -71,6 +71,58 @@ pub async fn search_artists(q: &str) -> anyhow::Result<Vec<Artist>> {
     Ok(get::<Res>("artist", &[("query", q), ("limit", "10")]).await?.artists)
 }
 
+/// An album search hit with its (first credited) artist.
+pub struct AlbumHit {
+    pub id: String,
+    pub title: String,
+    pub primary_type: String,
+    pub date: String,
+    pub artist_id: String,
+    pub artist: String,
+}
+
+/// Official albums and EPs whose title matches.
+pub async fn search_albums(q: &str) -> anyhow::Result<Vec<AlbumHit>> {
+    #[derive(Deserialize)]
+    struct Res {
+        #[serde(rename = "release-groups")]
+        groups: Vec<Hit>,
+    }
+    #[derive(Deserialize)]
+    struct Hit {
+        #[serde(flatten)]
+        g: ReleaseGroup,
+        #[serde(rename = "artist-credit", default)]
+        credit: Vec<Credit>,
+    }
+    #[derive(Deserialize)]
+    struct Credit {
+        artist: Named,
+    }
+    #[derive(Deserialize)]
+    struct Named {
+        id: String,
+        name: String,
+    }
+    let query = format!("releasegroup:({q}) AND (primarytype:album OR primarytype:ep) AND status:official");
+    let res: Res = get("release-group", &[("query", &query), ("limit", "15")]).await?;
+    Ok(res
+        .groups
+        .into_iter()
+        .filter_map(|h| {
+            let a = h.credit.into_iter().next()?.artist;
+            Some(AlbumHit {
+                id: h.g.id,
+                title: h.g.title,
+                primary_type: h.g.primary_type.unwrap_or_default(),
+                date: h.g.first_release_date,
+                artist_id: a.id,
+                artist: a.name,
+            })
+        })
+        .collect())
+}
+
 /// One release group's first release date ("" if MusicBrainz has none).
 pub async fn release_group_date(mbid: &uuid::Uuid) -> anyhow::Result<String> {
     Ok(get::<ReleaseGroup>(&format!("release-group/{mbid}"), &[]).await?.first_release_date)

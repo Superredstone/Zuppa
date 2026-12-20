@@ -45,6 +45,7 @@ pub fn routes() -> Router<AppState> {
         .route("/albums/{id}/search/results", get(interactive_search))
         .route("/albums/{id}/search/source", get(search_source))
         .route("/albums/grab", post(grab))
+        .route("/albums/add", post(add_album))
         .route("/artists/bulk", post(bulk_add))
         .route("/library", get(library).post(scan_library))
         .route("/library/suggestions", get(suggestions))
@@ -71,6 +72,8 @@ struct ArtistsPage {
     q: String,
     artists: Vec<ArtistRow>,
     results: Vec<mb::Artist>,
+    albums: Vec<mb::AlbumHit>,
+    album_search: bool,
     error: Option<String>,
 }
 
@@ -105,6 +108,9 @@ async fn suggest_artists(_: User, State(s): State<AppState>, Query(sq): Query<Se
 struct SearchQuery {
     #[serde(default)]
     q: String,
+    /// "album" searches album titles instead of artist names.
+    #[serde(default)]
+    kind: String,
 }
 
 async fn artists(user: User, State(s): State<AppState>, Query(sq): Query<SearchQuery>) -> Result<Response, AppError> {
@@ -116,15 +122,21 @@ async fn artists(user: User, State(s): State<AppState>, Query(sq): Query<SearchQ
     .fetch_all(&s.db)
     .await?;
     let q = sq.q.trim().to_owned();
-    let (mut results, mut error) = (Vec::new(), None);
+    let album_search = sq.kind == "album";
+    let (mut results, mut albums, mut error) = (Vec::new(), Vec::new(), None);
     if !q.is_empty() {
-        let found = if metadata::use_lidarr(&s.db).await? { lidarr::search_artists(&q).await } else { mb::search_artists(&q).await };
-        match found {
-            Ok(r) => results = r,
-            Err(e) => error = Some(format!("{e:#}")),
+        let lidarr = metadata::use_lidarr(&s.db).await?;
+        let found = match (album_search, lidarr) {
+            (true, true) => lidarr::search_albums(&q).await.map(|r| albums = r),
+            (true, false) => mb::search_albums(&q).await.map(|r| albums = r),
+            (false, true) => lidarr::search_artists(&q).await.map(|r| results = r),
+            (false, false) => mb::search_artists(&q).await.map(|r| results = r),
+        };
+        if let Err(e) = found {
+            error = Some(format!("{e:#}"));
         }
     }
-    render(ArtistsPage { user: Some(user), q, artists, results, error })
+    render(ArtistsPage { user: Some(user), q, artists, results, albums, album_search, error })
 }
 
 #[derive(Deserialize)]
@@ -183,6 +195,26 @@ async fn add_artist(_: User, State(s): State<AppState>, Form(f): Form<AddForm>) 
     let id = insert_artist(&s.db, f.mbid).await?;
     match_files(&s.db).await?;
     Ok(Redirect::to(&format!("/artists/{id}")).into_response())
+}
+
+#[derive(Deserialize)]
+struct AddAlbumForm {
+    mbid: Uuid,
+    artist: Uuid,
+}
+
+/// Adds the album's artist (if needed) and monitors just that album.
+async fn add_album(_: User, State(s): State<AppState>, Form(f): Form<AddAlbumForm>) -> Result<Response, AppError> {
+    let artist = insert_artist(&s.db, f.artist).await?;
+    let album: Option<i64> =
+        sqlx::query_scalar("UPDATE release_groups SET monitored = true WHERE mbid = $1 AND artist_id = $2 RETURNING id")
+            .bind(f.mbid)
+            .bind(artist)
+            .fetch_optional(&s.db)
+            .await?;
+    match_files(&s.db).await?;
+    // The album search and the artist's album list can disagree (e.g. a group credited to another artist): fall back to the artist.
+    Ok(Redirect::to(&album.map_or(format!("/artists/{artist}"), |id| format!("/albums/{id}"))).into_response())
 }
 
 /// Adds the artist and its albums unless already added; returns its id. Callers run `match_files` afterwards.

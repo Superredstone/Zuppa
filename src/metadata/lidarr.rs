@@ -1,5 +1,5 @@
 //! Lidarr's public metadata server (SkyHook): MusicBrainz data plus cached artist images, one request each.
-use super::musicbrainz::{Artist, ReleaseGroup};
+use super::musicbrainz::{AlbumHit, Artist, ReleaseGroup};
 use anyhow::Context;
 use serde::{Deserialize, de::DeserializeOwned};
 use std::{sync::LazyLock, time::Duration};
@@ -75,6 +75,42 @@ async fn get<T: DeserializeOwned>(path: &str, query: &[(&str, &str)]) -> anyhow:
 pub async fn search_artists(q: &str) -> anyhow::Result<Vec<Artist>> {
     let r: Vec<LArtist> = get("search", &[("type", "artist"), ("query", q)]).await?;
     Ok(r.into_iter().map(Artist::from).collect())
+}
+
+/// Official albums and EPs whose title matches.
+pub async fn search_albums(q: &str) -> anyhow::Result<Vec<AlbumHit>> {
+    #[derive(Deserialize)]
+    struct Hit {
+        id: String,
+        title: String,
+        #[serde(rename = "type")]
+        kind: String,
+        #[serde(default)]
+        releasedate: Option<String>,
+        #[serde(default)]
+        releasestatuses: Vec<String>,
+        artistid: String,
+        #[serde(default)]
+        artists: Vec<Named>,
+    }
+    #[derive(Deserialize)]
+    struct Named {
+        id: String,
+        artistname: String,
+    }
+    let hits: Vec<Hit> = get("search", &[("type", "album"), ("query", q)]).await?;
+    Ok(hits
+        .into_iter()
+        .filter(|h| (h.kind == "Album" || h.kind == "EP") && h.releasestatuses.iter().any(|s| s == "Official"))
+        .map(|h| AlbumHit {
+            artist: h.artists.iter().find(|a| a.id == h.artistid).map(|a| a.artistname.clone()).unwrap_or_default(),
+            id: h.id,
+            title: h.title,
+            primary_type: h.kind,
+            date: h.releasedate.unwrap_or_default(),
+            artist_id: h.artistid,
+        })
+        .collect())
 }
 
 /// The artist and its official albums and EPs.
