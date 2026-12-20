@@ -10,12 +10,14 @@ Zuppa: self-hosted music organizer (Lidarr-like). One Rust binary (Axum + Askama
 
 ```bash
 docker compose up -d --build      # full stack, app on http://localhost:8080
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build   # dev: auto-rebuild on src/templates change
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build   # dev: auto-rebuild on src/templates change
 cargo build
 cargo clippy
 cargo test                        # unit tests in src/; single test: cargo test <name>
 DATABASE_URL=postgres://zuppa:zuppa@localhost/zuppa cargo run
 ```
+
+When developing, use the dev compose command above (it rebuilds on `src`/`templates` changes), not the plain `docker compose up --build`, which recompiles everything each time.
 
 Compose does not publish the Postgres port; for `cargo run` against it, expose `5432` or run your own Postgres. Env: `DATABASE_URL` (required), `BIND` (default `0.0.0.0:8080`), `RUST_LOG`, optional `TORZNAB_URL`/`TORZNAB_API_KEY` and `QBITTORRENT_URL`/`_USERNAME`/`_PASSWORD` and `SLSKD_URL`/`_USERNAME`/`_PASSWORD` (TORZNAB_* add or update an indexer named `Indexer` at startup, QBITTORRENT_*/SLSKD_* add or update a download client named `qBittorrent`/`slskd`; dev compose sets them for its own Prowlarr on :9696 and qBittorrent on :8090, both configured by init jobs in `dev/`, and slskd on :5030; logins admin / zuppadev; slskd needs `SLSK_USERNAME`/`SLSK_PASSWORD` in the shell or `.env` to reach Soulseek). Migrations in `migrations/` run automatically at startup (`sqlx::migrate!`); add new ones as `NNNN_name.sql`.
 
