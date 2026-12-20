@@ -1,0 +1,30 @@
+{% if first %}
+{% if rows.is_empty() %}
+<p class="has-text-grey">No log entries.</p>
+{% else %}
+<div class="table-container">
+<table class="table is-fullwidth is-narrow is-hoverable">
+  <thead><tr><th>Time</th><th>Level</th><th>Source</th><th>Message</th></tr></thead>
+  <tbody>
+{% endif %}
+{% endif %}
+{% for r in rows %}
+    <tr>
+      <td class="is-size-7 has-text-grey">{{ r.time() }}</td>
+      <td><span class="tag {{ r.color() }}">{{ r.level }}</span></td>
+      <td class="is-size-7 has-text-grey">{{ r.target }}</td>
+      <td class="text-break">{{ r.message }}</td>
+    </tr>
+{% endfor %}
+{% if let Some(id) = more %}
+    <tr hx-target="this" hx-swap="outerHTML">
+      <td colspan="4" class="has-text-centered">
+        <button class="button is-small" hx-get="/logs/list?before={{ id }}" hx-include="#filters">Load more</button>
+      </td>
+    </tr>
+{% endif %}
+{% if first && !rows.is_empty() %}
+  </tbody>
+</table>
+</div>
+{% endif %}

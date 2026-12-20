@@ -2,6 +2,7 @@ mod auth;
 mod downloads;
 mod jobs;
 mod library;
+mod logs;
 mod metadata;
 mod notify;
 mod settings;
@@ -25,15 +26,20 @@ pub struct AppState {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
+    use tracing_subscriber::prelude::*;
+    let (log_layer, log_rx) = logs::layer();
+    tracing_subscriber::registry()
+        .with(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "zuppa=info,tower_http=info".into()),
         )
+        .with(tracing_subscriber::fmt::layer())
+        .with(log_layer)
         .init();
 
     let db = PgPool::connect(&std::env::var("DATABASE_URL")?).await?;
     sqlx::migrate!().run(&db).await?;
+    logs::start(db.clone(), log_rx);
     library::ensure_root(&db).await?;
     // Set env vars win over the setup pages, so containers can be configured up front; not connection-tested.
     // TORZNAB_URL (plus optional TORZNAB_API_KEY) adds or updates an indexer named "Indexer".
@@ -75,6 +81,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(library::routes())
         .merge(downloads::routes())
         .merge(notify::routes())
+        .merge(logs::routes())
         .nest_service("/static", tower_http::services::ServeDir::new("static"))
         .layer(tower_http::trace::TraceLayer::new_for_http())
         .with_state(AppState { db });

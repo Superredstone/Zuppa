@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Logs · Zuppa{% endblock %}
+{% block content %}
+<h1 class="title">Logs</h1>
+<p class="subtitle has-text-grey">Zuppa's info messages and every warning and error, kept for {{ days }} days.</p>
+<div class="is-flex is-flex-wrap-wrap is-justify-content-space-between is-gap-2 mb-4">
+    <form id="filters" class="field is-grouped is-grouped-multiline mb-0" hx-get="/logs/list" hx-target="#logs" hx-trigger="change, input delay:300ms from:input[name=q]">
+      <div class="control">
+        <div class="select">
+          <select name="level" aria-label="Level">
+            <option value="">Info and above</option>
+            <option value="warn">Warnings and errors</option>
+            <option value="error">Errors only</option>
+          </select>
+        </div>
+      </div>
+      <div class="control has-icons-left">
+        <input class="input" type="search" name="q" placeholder="Search messages" aria-label="Search messages">
+        <span class="icon is-left"><i class="fas fa-magnifying-glass"></i></span>
+      </div>
+    </form>
+  <div class="is-flex is-gap-2">
+    <form method="post" action="/logs/days">
+      <div class="select">
+        <select name="days" aria-label="Days to keep" onchange="this.form.submit()">
+          {% for d in [1, 3, 7, 14, 30, 90, 365] %}<option value="{{ d }}"{% if *d == days %} selected{% endif %}>Keep {{ d }} days</option>{% endfor %}
+          {% if ![1, 3, 7, 14, 30, 90, 365].contains(days) %}<option value="{{ days }}" selected>Keep {{ days }} days</option>{% endif %}
+        </select>
+      </div>
+    </form>
+    <form method="post" action="/logs/clear" onsubmit="return confirm('Delete all saved log entries?')">
+      <button class="button is-danger is-outlined"><span class="icon"><i class="fas fa-trash"></i></span><span>Clear</span></button>
+    </form>
+  </div>
+</div>
+<!-- refresh only while scrolled to the top, so rows added by "Load more" stay put -->
+<div id="logs" hx-get="/logs/list" hx-include="#filters" hx-trigger="load, every 5s [window.scrollY < 50]">
+  <progress class="progress is-small is-primary"></progress>
+</div>
+{% endblock %}

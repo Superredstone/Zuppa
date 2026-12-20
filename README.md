@@ -173,7 +173,8 @@ Config from env vars (`DATABASE_URL`, `DATA_DIR`, ...); everything else in the D
 - [x] **Upgrades:** per-profile "upgrade until" target; each upgrade is staged and waits for Replace/Discard.
 - [x] **Notifications:** any number of ntfy, Discord and webhook targets, each with its own events; new kinds plug in as one file.
 - [x] **Media-server hooks:** Jellyfin/Emby, Plex and Navidrome/Subsonic rescan after imports, upgrades and renames.
-- [ ] **Pages:** Wanted page, Logs page.
+- [x] **Logs page:** info, warnings and errors saved in Postgres, filter and search, kept for a set number of days.
+- [ ] **Pages:** Wanted page.
 - [ ] **Extras:** file watching (`notify`) for finished downloads and manual drops, ReplayGain.
 
 Milestones 2–4 already make Zuppa useful as a tagger/organizer without downloading.
