@@ -85,6 +85,7 @@ async fn main() -> anyhow::Result<()> {
     downloads::start(db.clone());
     version::start(db.clone());
     library::start_refresh(db.clone());
+    library::fill_tracklists(db.clone());
     watch::start(db.clone());
 
     let state = AppState { db };

@@ -1063,8 +1063,11 @@ async fn artist(
 }
 
 #[derive(sqlx::FromRow)]
-struct TrackFile {
+pub(crate) struct TrackFile {
     id: i64,
+    /// Only selected by the Wanted page, which loads many albums at once.
+    #[sqlx(default)]
+    pub(crate) release_group_id: Option<i64>,
     disc: Option<i32>,
     track: Option<i32>,
     title: Option<String>,
@@ -1075,14 +1078,14 @@ struct TrackFile {
 }
 
 /// A row of the album page: a MusicBrainz track, a file, or both.
-struct TrackRow {
-    disc: Option<i32>,
-    track: Option<i32>,
+pub(crate) struct TrackRow {
+    pub(crate) disc: Option<i32>,
+    pub(crate) track: Option<i32>,
     title: String,
     /// Seconds.
     duration: Option<i32>,
     /// (format, path, file id)
-    file: Option<(String, String, i64)>,
+    pub(crate) file: Option<(String, String, i64)>,
 }
 
 impl TrackRow {
@@ -1116,7 +1119,7 @@ struct AlbumPage {
 
 /// Pairs tracks with files by MusicBrainz recording ID, else by disc and track number.
 /// Files that match no track are appended.
-fn merge_tracks(tracks: Vec<mb::Track>, mut files: Vec<TrackFile>) -> Vec<TrackRow> {
+pub(crate) fn merge_tracks(tracks: Vec<mb::Track>, mut files: Vec<TrackFile>) -> Vec<TrackRow> {
     let mut rows: Vec<TrackRow> = tracks
         .into_iter()
         .map(|t| {
@@ -1444,7 +1447,7 @@ pub(crate) async fn send(db: &PgPool, album_id: i64, title: &str, link: &str) ->
 }
 
 /// Tracklist from `tracks`, fetched from MusicBrainz and stored on first use.
-async fn cached_tracklist(db: &PgPool, id: i64, mbid: &str) -> anyhow::Result<Vec<mb::Track>> {
+pub(crate) async fn cached_tracklist(db: &PgPool, id: i64, mbid: &str) -> anyhow::Result<Vec<mb::Track>> {
     let q = "SELECT disc, position, title, recording_id, length_ms, format FROM tracks WHERE release_group_id = $1 ORDER BY disc, position";
     let fetched: bool = sqlx::query_scalar("SELECT tracks_fetched FROM release_groups WHERE id = $1").bind(id).fetch_one(db).await?;
     if fetched {
@@ -1611,6 +1614,7 @@ pub(crate) async fn run_scan(db: &PgPool) -> anyhow::Result<()> {
     };
     tracing::info!("library scan: {msg}");
     set_setting(db, "library.last_scan", &msg).await?;
+    fill_tracklists(db.clone());
     result
 }
 
@@ -1634,6 +1638,90 @@ async fn add_tagged_artists(db: &PgPool) -> anyhow::Result<usize> {
         match_files(db).await?;
     }
     Ok(added)
+}
+
+/// What an album's tag totals say about its completeness, before any tracklist is fetched.
+#[derive(Debug, PartialEq)]
+pub(crate) enum TagCheck {
+    Complete,
+    /// (files, tracks the tags announce)
+    Short(usize, usize),
+    /// Some file has no TRACKTOTAL.
+    Unknown,
+}
+
+/// Compares each disc's file count with its TRACKTOTAL, and the discs present with DISCTOTAL.
+/// Input: (disc, track_total, disc_total) per file.
+pub(crate) fn tag_check(files: &[(Option<i32>, Option<i32>, Option<i32>)]) -> TagCheck {
+    let mut discs: std::collections::BTreeMap<i32, (usize, usize)> = Default::default();
+    let mut disc_total = 0;
+    for (disc, tt, dt) in files {
+        let Some(tt) = tt.filter(|&t| t > 0) else { return TagCheck::Unknown };
+        let d = discs.entry(disc.unwrap_or(1)).or_default();
+        d.0 += 1;
+        d.1 = d.1.max(tt as usize);
+        disc_total = disc_total.max(dt.unwrap_or(0));
+    }
+    let have: usize = discs.values().map(|d| d.0).sum();
+    let mut want: usize = discs.values().map(|d| d.0.max(d.1)).sum();
+    if (disc_total as usize) > discs.len() {
+        // Whole discs missing: their size is unknown, count at least one track each.
+        want += disc_total as usize - discs.len();
+    }
+    if want > have { TagCheck::Short(have, want) } else { TagCheck::Complete }
+}
+
+/// Monitored albums with files and no stored tracklist, as (id, mbid, tag check).
+pub(crate) async fn unchecked_albums(db: &PgPool) -> Result<Vec<(i64, String, TagCheck)>, sqlx::Error> {
+    type Ints = Vec<Option<i32>>;
+    let rows: Vec<(i64, String, Ints, Ints, Ints)> = sqlx::query_as(
+        "SELECT r.id, r.mbid::text, array_agg(f.disc), array_agg(f.track_total), array_agg(f.disc_total)
+         FROM release_groups r JOIN files f ON f.release_group_id = r.id
+         WHERE r.monitored AND NOT r.tracks_fetched GROUP BY r.id",
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, mbid, d, t, dt)| {
+            let files: Vec<_> = d.into_iter().zip(t).zip(dt).map(|((d, t), dt)| (d, t, dt)).collect();
+            (id, mbid, tag_check(&files))
+        })
+        .collect())
+}
+
+static FILLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// True while `fill_tracklists` runs.
+pub(crate) fn filling_tracklists() -> bool {
+    FILLING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// In the background, stores tracklists of monitored albums whose tag totals don't prove them complete:
+/// albums the tags say are short first, then those without totals. Does nothing if already running.
+pub(crate) fn fill_tracklists(db: PgPool) {
+    use std::sync::atomic::Ordering;
+    if FILLING.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    tokio::spawn(async move {
+        let result = async {
+            let mut todo: Vec<_> = unchecked_albums(&db).await?.into_iter().filter(|a| a.2 != TagCheck::Complete).collect();
+            todo.sort_by_key(|a| matches!(a.2, TagCheck::Unknown));
+            for (id, mbid, _) in todo {
+                // One failing album must not stop the rest; it is retried after the next scan.
+                if let Err(e) = cached_tracklist(&db, id, &mbid).await {
+                    tracing::warn!("tracklist for {mbid}: {e:#}");
+                }
+            }
+            anyhow::Ok(())
+        }
+        .await;
+        if let Err(e) = result {
+            tracing::warn!("filling tracklists: {e:#}");
+        }
+        FILLING.store(false, Ordering::Relaxed);
+    });
 }
 
 const DEFAULT_PATH: &str = "/data/music";
@@ -1753,6 +1841,9 @@ pub(crate) struct Tags {
     /// Audio bitrate in kbps and bits per sample (lossless only), for telling qualities apart.
     pub(crate) bitrate: Option<i32>,
     pub(crate) bit_depth: Option<i32>,
+    /// TRACKTOTAL / DISCTOTAL, for spotting incomplete albums without a tracklist.
+    pub(crate) track_total: Option<i32>,
+    pub(crate) disc_total: Option<i32>,
 }
 
 pub(crate) fn read_tags(path: &std::path::Path) -> Tags {
@@ -1776,6 +1867,8 @@ pub(crate) fn read_tags(path: &std::path::Path) -> Tags {
         title: s(ItemKey::TrackTitle),
         track: tag.track().map(|n| n as i32),
         disc: tag.disk().map(|n| n as i32),
+        track_total: tag.track_total().map(|n| n as i32),
+        disc_total: tag.disk_total().map(|n| n as i32),
         year: s(ItemKey::RecordingDate).or_else(|| s(ItemKey::Year)).map(|d| d.chars().take(4).collect()),
         mb_recording_id: s(ItemKey::MusicBrainzRecordingId),
         mb_release_group_id: s(ItemKey::MusicBrainzReleaseGroupId),
@@ -1806,7 +1899,7 @@ async fn scan(db: &PgPool, root: std::path::PathBuf) -> anyhow::Result<usize> {
     let (mut path, mut size, mut format) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
     let (mut artist, mut album_artist, mut album, mut title) = (vec![], vec![], vec![], vec![]);
     let (mut track, mut disc, mut year, mut rec, mut rg) = (vec![], vec![], vec![], vec![], vec![]);
-    let (mut aid, mut bitrate, mut bit_depth) = (vec![], vec![], vec![]);
+    let (mut aid, mut bitrate, mut bit_depth, mut ttotal, mut dtotal) = (vec![], vec![], vec![], vec![], vec![]);
     for (p, sz, fmt, t) in found {
         path.push(p);
         size.push(sz);
@@ -1823,17 +1916,20 @@ async fn scan(db: &PgPool, root: std::path::PathBuf) -> anyhow::Result<usize> {
         aid.push(t.mb_artist_id);
         bitrate.push(t.bitrate);
         bit_depth.push(t.bit_depth);
+        ttotal.push(t.track_total);
+        dtotal.push(t.disc_total);
     }
     let mut tx = db.begin().await?;
     sqlx::query(
-        "INSERT INTO files (path, size, format, artist, album_artist, album, title, track, disc, year, mb_recording_id, mb_release_group_id, mb_artist_id, bitrate, bit_depth)
+        "INSERT INTO files (path, size, format, artist, album_artist, album, title, track, disc, year, mb_recording_id, mb_release_group_id, mb_artist_id, bitrate, bit_depth, track_total, disc_total)
          SELECT * FROM UNNEST($1::text[], $2::bigint[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[],
-                              $8::int[], $9::int[], $10::text[], $11::text[], $12::text[], $13::uuid[], $14::int[], $15::int[])
+                              $8::int[], $9::int[], $10::text[], $11::text[], $12::text[], $13::uuid[], $14::int[], $15::int[], $16::int[], $17::int[])
          ON CONFLICT (path) DO UPDATE SET size = EXCLUDED.size, format = EXCLUDED.format, artist = EXCLUDED.artist,
              album_artist = EXCLUDED.album_artist, album = EXCLUDED.album, title = EXCLUDED.title, track = EXCLUDED.track,
              disc = EXCLUDED.disc, year = EXCLUDED.year, mb_recording_id = EXCLUDED.mb_recording_id,
              mb_release_group_id = EXCLUDED.mb_release_group_id, mb_artist_id = EXCLUDED.mb_artist_id,
-             bitrate = EXCLUDED.bitrate, bit_depth = EXCLUDED.bit_depth, seen_at = now()",
+             bitrate = EXCLUDED.bitrate, bit_depth = EXCLUDED.bit_depth,
+             track_total = EXCLUDED.track_total, disc_total = EXCLUDED.disc_total, seen_at = now()",
     )
     .bind(&path)
     .bind(&size)
@@ -1850,6 +1946,8 @@ async fn scan(db: &PgPool, root: std::path::PathBuf) -> anyhow::Result<usize> {
     .bind(&aid)
     .bind(&bitrate)
     .bind(&bit_depth)
+    .bind(&ttotal)
+    .bind(&dtotal)
     .execute(&mut *tx)
     .await?;
     // now() is fixed for the transaction, so every file seen above has seen_at = now().
@@ -2252,6 +2350,19 @@ async fn save_template(_: User, State(s): State<AppState>, Form(f): Form<Templat
 #[cfg(test)]
 mod tests {
     #[test]
+    fn tag_check_by_totals() {
+        use crate::library::{TagCheck, tag_check};
+        let full = [(Some(1), Some(2), None), (Some(1), Some(2), None)];
+        assert_eq!(tag_check(&full), TagCheck::Complete);
+        assert_eq!(tag_check(&full[..1]), TagCheck::Short(1, 2));
+        assert_eq!(tag_check(&[(Some(1), Some(2), None), (None, None, None)]), TagCheck::Unknown);
+        // Disc 2 of 2 missing entirely.
+        assert_eq!(tag_check(&[(Some(1), Some(1), Some(2))]), TagCheck::Short(1, 2));
+        // More files than announced (bonus tracks) is not short.
+        assert_eq!(tag_check(&[(None, Some(1), None), (None, Some(1), None)]), TagCheck::Complete);
+    }
+
+    #[test]
     fn pick_monitored_options() {
         use super::pick_monitored;
         let a = |id, t: &str, d: &str, f| (id, t.to_owned(), d.to_owned(), f);
@@ -2305,7 +2416,7 @@ mod tests {
         use super::{TrackFile, mb::Track};
         let t = |n: i32, rec: &str| Track { disc: 1, position: n, title: format!("t{n}"), recording_id: rec.into(), length_ms: (n == 2).then_some(61_400), format: None };
         let f = |n: Option<i32>, rec: Option<&str>, p: &str| TrackFile {
-            id: 0, disc: None, track: n, title: None, format: "flac".into(), path: p.into(), mb_recording_id: rec.map(Into::into), duration: Some(200),
+            id: 0, release_group_id: None, disc: None, track: n, title: None, format: "flac".into(), path: p.into(), mb_recording_id: rec.map(Into::into), duration: Some(200),
         };
         let rows = super::merge_tracks(
             vec![t(1, "a"), t(2, "b"), t(3, "c")],

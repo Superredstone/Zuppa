@@ -4,11 +4,11 @@
 <div class="level">
   <div class="level-left"><div class="level-item"><div>
     <h1 class="title">Wanted</h1>
-    <p class="subtitle is-6 has-text-grey">{% if upgrades %}Albums you have, but in a lower quality than your profile aims for.{% else %}Monitored albums you don't have yet, and why.{% endif %}</p>
+    <p class="subtitle is-6 has-text-grey">{% if tab == "upgrades" %}Albums you have, but in a lower quality than your profile aims for.{% else if tab == "incomplete" %}Monitored albums you have only some tracks of.{% else %}Monitored albums you don't have yet, and why.{% endif %}</p>
   </div></div></div>
-  {% if total > 0 %}
+  {% if total > 0 && tab != "incomplete" %}
   <div class="level-right"><div class="level-item"><button class="button is-primary" hx-post="/wanted/search" hx-target="#progress" hx-swap="outerHTML" hx-disabled-elt="this">
-    <span class="icon"><i class="fas fa-bolt"></i></span><span>{% if upgrades %}Search all upgrades{% else %}Search all{% endif %}</span></button></div></div>
+    <span class="icon"><i class="fas fa-bolt"></i></span><span>{% if tab == "upgrades" %}Search all upgrades{% else %}Search all{% endif %}</span></button></div></div>
   {% endif %}
 </div>
 
@@ -25,15 +25,25 @@
 
 <div class="tabs">
   <ul>
-    <li{% if !upgrades %} class="is-active"{% endif %}><a href="/wanted"><span class="icon is-small"><i class="fas fa-magnifying-glass"></i></span><span>Missing</span></a></li>
-    <li{% if upgrades %} class="is-active"{% endif %}><a href="/wanted?tab=upgrades"><span class="icon is-small"><i class="fas fa-arrow-up"></i></span><span>Upgrades</span></a></li>
+    <li{% if tab == "missing" %} class="is-active"{% endif %}><a href="/wanted"><span class="icon is-small"><i class="fas fa-magnifying-glass"></i></span><span>Missing</span></a></li>
+    <li{% if tab == "upgrades" %} class="is-active"{% endif %}><a href="/wanted?tab=upgrades"><span class="icon is-small"><i class="fas fa-arrow-up"></i></span><span>Upgrades</span></a></li>
+    <li{% if tab == "incomplete" %} class="is-active"{% endif %}><a href="/wanted?tab=incomplete"><span class="icon is-small"><i class="fas fa-puzzle-piece"></i></span><span>Incomplete</span></a></li>
   </ul>
 </div>
+
+{% if tab == "incomplete" && unchecked > 0 %}
+<article class="message is-light">
+  <div class="message-body">{{ unchecked }} album{% if unchecked != 1 %}s{% endif %} have no track totals in their tags, so their tracklists are {% if filling %}being fetched in the background; reload in a while{% else %}fetched after the next library scan{% endif %}. Opening an album checks it at once.</div>
+</article>
+{% endif %}
 
 {% if total == 0 %}
 <div class="has-text-centered py-6">
   <span class="icon is-large has-text-success"><i class="fas fa-circle-check fa-2x"></i></span>
-  {% if upgrades %}
+  {% if tab == "incomplete" %}
+  <p class="title is-5 mt-3">No gaps found</p>
+  <p class="has-text-grey">Albums show up here when some of their tracks have no file.</p>
+  {% else if tab == "upgrades" %}
     {% if has_target %}
     <p class="title is-5 mt-3">Everything meets your quality target</p>
     <p class="has-text-grey">Albums show up here when a file is below the profile's "Upgrade until" format.</p>

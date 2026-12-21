@@ -30,6 +30,7 @@ pub fn routes() -> Router<AppState> {
         .route("/wanted/{id}/find", post(find))
         .route("/wanted/{id}/unmonitor", post(unmonitor))
         .route("/wanted/{id}/monitor", post(monitor))
+        .route("/wanted/{id}/check", post(check))
 }
 
 /// One album row, ready to show.
@@ -41,13 +42,17 @@ pub struct Item {
     artist_id: i64,
     artist: String,
     artist_mbid: String,
-    /// Filter chip it belongs to: ready, nothing, downloading, upcoming (missing tab) or upgrade.
+    /// Tab it is shown on: missing, upgrades or incomplete.
+    tab: &'static str,
+    /// Filter chip it belongs to: ready, nothing, downloading, upcoming (missing tab), upgrade or incomplete.
     cat: &'static str,
     label: &'static str,
     color: &'static str,
     detail: String,
-    /// "MP3 320 → FLAC · 3 of 12 files below target" on the upgrades tab.
-    upgrade: Option<String>,
+    /// "MP3 320 → FLAC · 3 of 12 files below target" on the upgrades tab, "9 of 12 tracks · missing 3, 7, 11" on incomplete.
+    note: Option<String>,
+    /// Incomplete tab: only the tag totals were compared, the tracklist is not stored yet.
+    unchecked: bool,
     /// Outcome of the click that re-rendered this row.
     flash: Option<String>,
 }
@@ -203,14 +208,74 @@ async fn below_target(db: &PgPool, ids: &[i64]) -> anyhow::Result<HashMap<i64, S
     Ok(out)
 }
 
-/// Rows for the missing tab (no files) or the upgrades tab, optionally just album `id`.
-async fn items(db: &PgPool, id: Option<i64>, upgrades: bool) -> anyhow::Result<Vec<Item>> {
+/// "missing 3, 7, 11" (disc-track when there are several discs), at most 8 numbers.
+fn missing_text(missing: &[(i32, i32)]) -> String {
+    let multi = missing.iter().any(|m| m.0 != missing[0].0);
+    let mut nums: Vec<String> = missing.iter().take(8).map(|(d, t)| if multi { format!("{d}-{t}") } else { t.to_string() }).collect();
+    if missing.len() > 8 {
+        nums.push("…".into());
+    }
+    format!("missing {}", nums.join(", "))
+}
+
+/// Incomplete albums among `ids`: (note, unchecked). Stored tracklists are compared like the album page;
+/// albums without one by their tag totals.
+async fn incomplete(db: &PgPool, ids: &[i64]) -> anyhow::Result<HashMap<i64, (String, bool)>> {
+    use crate::library::{TagCheck, TrackFile, merge_tracks};
+    use crate::metadata::musicbrainz::Track;
+    let mut out = HashMap::new();
+    for (id, _, c) in crate::library::unchecked_albums(db).await? {
+        if let TagCheck::Short(have, want) = c
+            && ids.contains(&id)
+        {
+            out.insert(id, (format!("Tags say {have} of {want} tracks"), true));
+        }
+    }
+    // (album, disc, position, title, recording, length ms, medium format)
+    type TrackRow = (i64, i32, i32, String, String, Option<i32>, Option<String>);
+    let tracks: Vec<TrackRow> = sqlx::query_as(
+        "SELECT t.release_group_id, t.disc, t.position, t.title, t.recording_id, t.length_ms, t.format FROM tracks t
+         JOIN release_groups r ON r.id = t.release_group_id WHERE r.tracks_fetched AND t.release_group_id = ANY($1)
+         ORDER BY t.disc, t.position",
+    )
+    .bind(ids)
+    .fetch_all(db)
+    .await?;
+    let mut by_album: HashMap<i64, (Vec<Track>, Vec<TrackFile>)> = HashMap::new();
+    for (rg, disc, position, title, recording_id, length_ms, format) in tracks {
+        by_album.entry(rg).or_default().0.push(Track { disc, position, title, recording_id, length_ms, format });
+    }
+    let files: Vec<TrackFile> = sqlx::query_as(
+        "SELECT id, release_group_id, disc, track, title, format, path, mb_recording_id, duration FROM files WHERE release_group_id = ANY($1)",
+    )
+    .bind(by_album.keys().copied().collect::<Vec<_>>())
+    .fetch_all(db)
+    .await?;
+    for f in files {
+        if let Some(a) = f.release_group_id.and_then(|rg| by_album.get_mut(&rg)) {
+            a.1.push(f);
+        }
+    }
+    for (id, (tracks, files)) in by_album {
+        let rows = merge_tracks(tracks, files);
+        let missing: Vec<(i32, i32)> =
+            rows.iter().filter(|r| r.file.is_none()).map(|r| (r.disc.unwrap_or(1), r.track.unwrap_or(0))).collect();
+        if !missing.is_empty() {
+            let total = rows.iter().filter(|r| r.track.is_some() && r.disc.is_some()).count();
+            out.insert(id, (format!("{} of {total} tracks · {}", total - missing.len(), missing_text(&missing)), false));
+        }
+    }
+    Ok(out)
+}
+
+/// Rows for the missing tab (no files), the upgrades tab or the incomplete tab, optionally just album `id`.
+async fn items(db: &PgPool, id: Option<i64>, tab: &'static str) -> anyhow::Result<Vec<Item>> {
     let rows = rows(db, id).await?;
-    let below = if upgrades {
-        let ids: Vec<i64> = rows.iter().filter(|r| r.has_files).map(|r| r.id).collect();
-        below_target(db, &ids).await?
-    } else {
-        HashMap::new()
+    let ids: Vec<i64> = rows.iter().filter(|r| r.has_files).map(|r| r.id).collect();
+    let notes: HashMap<i64, (String, bool)> = match tab {
+        "upgrades" => below_target(db, &ids).await?.into_iter().map(|(k, v)| (k, (v, false))).collect(),
+        "incomplete" => incomplete(db, &ids).await?,
+        _ => HashMap::new(),
     };
     let downloading = rows.iter().any(|r| r.dl_state.as_deref() == Some("downloading"));
     let progress: HashMap<i64, f64> = if downloading {
@@ -221,12 +286,29 @@ async fn items(db: &PgPool, id: Option<i64>, upgrades: bool) -> anyhow::Result<V
     let (today, now) = (chrono::Local::now().date_naive(), Utc::now());
     Ok(rows
         .into_iter()
-        .filter(|r| if upgrades { below.contains_key(&r.id) } else { !r.has_files })
+        .filter(|r| if tab == "missing" { !r.has_files } else { notes.contains_key(&r.id) })
         .map(|r| {
-            let (cat, label, color, detail) = status(&r, today, now, r.dl_id.and_then(|d| progress.get(&d).copied()));
+            let (mut cat, mut label, mut color, mut detail) = status(&r, today, now, r.dl_id.and_then(|d| progress.get(&d).copied()));
+            let (note, unchecked) = notes.get(&r.id).cloned().unzip();
+            let unchecked = unchecked.unwrap_or(false);
+            match tab {
+                "upgrades" => cat = "upgrade",
+                // Search status is about whole-album searches, which skip albums that have files.
+                "incomplete" if cat != "downloading" => {
+                    (cat, label, color) = ("incomplete", "Incomplete", "is-warning is-light");
+                    detail = if unchecked {
+                        "Tracklist not checked yet; Check now compares it file by file".into()
+                    } else {
+                        "Choose a release to fill the gaps; Zuppa asks before replacing anything".into()
+                    };
+                }
+                _ => {}
+            }
             Item {
-                cat: if upgrades { "upgrade" } else { cat },
-                upgrade: below.get(&r.id).cloned(),
+                tab,
+                cat,
+                note,
+                unchecked,
                 id: r.id,
                 year: r.first_release_date.chars().take(4).collect(),
                 title: r.title,
@@ -247,13 +329,16 @@ async fn items(db: &PgPool, id: Option<i64>, upgrades: bool) -> anyhow::Result<V
 #[template(path = "wanted.html")]
 struct WantedPage {
     user: Option<User>,
-    upgrades: bool,
+    tab: &'static str,
     groups: Vec<Group>,
     /// (chip, label, count)
     chips: Vec<(&'static str, &'static str, usize)>,
     total: usize,
     auto: bool,
     has_target: bool,
+    /// Incomplete tab: albums whose tracklist is still being fetched in the background, and whether that runs.
+    unchecked: usize,
+    filling: bool,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -262,10 +347,20 @@ struct Tab {
     tab: String,
 }
 
+impl Tab {
+    fn name(&self) -> &'static str {
+        match self.tab.as_str() {
+            "upgrades" => "upgrades",
+            "incomplete" => "incomplete",
+            _ => "missing",
+        }
+    }
+}
+
 async fn page(user: User, State(s): State<AppState>, Query(t): Query<Tab>) -> Result<Response, AppError> {
-    let upgrades = t.tab == "upgrades";
-    let items = items(&s.db, None, upgrades).await?;
-    let chips = if upgrades {
+    let tab = t.name();
+    let items = items(&s.db, None, tab).await?;
+    let chips = if tab != "missing" {
         vec![]
     } else {
         [("ready", "Ready to search"), ("nothing", "Nothing usable"), ("downloading", "Downloading"), ("upcoming", "Upcoming")]
@@ -287,9 +382,16 @@ async fn page(user: User, State(s): State<AppState>, Query(t): Query<Tab>) -> Re
         }
     }
     let q = crate::settings::active_quality(&s.db).await?;
+    let unchecked = if tab == "incomplete" {
+        crate::library::unchecked_albums(&s.db).await?.into_iter().filter(|a| a.2 == crate::library::TagCheck::Unknown).count()
+    } else {
+        0
+    };
     render(WantedPage {
         user: Some(user),
-        upgrades,
+        tab,
+        unchecked,
+        filling: crate::library::filling_tracklists(),
         groups,
         chips,
         total,
@@ -314,8 +416,8 @@ struct Gone {
 }
 
 /// Re-renders album `id`'s row with a message; a row that no longer belongs on the page just shows the message.
-async fn row(db: &PgPool, id: i64, flash: Option<String>, upgrades: bool) -> Result<Response, AppError> {
-    match items(db, Some(id), upgrades).await?.into_iter().next() {
+async fn row(db: &PgPool, id: i64, flash: Option<String>, tab: &'static str) -> Result<Response, AppError> {
+    match items(db, Some(id), tab).await?.into_iter().next() {
         Some(mut i) => {
             i.flash = flash;
             render(RowFragment { i })
@@ -324,40 +426,50 @@ async fn row(db: &PgPool, id: i64, flash: Option<String>, upgrades: bool) -> Res
     }
 }
 
-#[derive(serde::Deserialize)]
-struct Upg {
-    #[serde(default)]
-    upgrades: bool,
+async fn find(_: User, State(s): State<AppState>, Path(id): Path<i64>, Query(t): Query<Tab>) -> Result<Response, AppError> {
+    let note = search_album_now(&s.db, id).await.unwrap_or_else(|e| format!("Search failed: {e:#}"));
+    row(&s.db, id, Some(note), t.name()).await
 }
 
-async fn find(_: User, State(s): State<AppState>, Path(id): Path<i64>, Query(u): Query<Upg>) -> Result<Response, AppError> {
-    let note = search_album_now(&s.db, id).await.unwrap_or_else(|e| format!("Search failed: {e:#}"));
-    row(&s.db, id, Some(note), u.upgrades).await
+/// Incomplete tab: fetches and stores the album's tracklist now, then shows what it says.
+async fn check(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+    let mbid: String = sqlx::query_scalar("SELECT mbid::text FROM release_groups WHERE id = $1").bind(id).fetch_one(&s.db).await?;
+    let flash = Some(match crate::library::cached_tracklist(&s.db, id, &mbid).await {
+        Ok(_) => "Tracklist checked".into(),
+        Err(e) => format!("Couldn't get the tracklist: {e:#}"),
+    });
+    match items(&s.db, Some(id), "incomplete").await?.into_iter().next() {
+        Some(mut i) => {
+            i.flash = flash;
+            render(RowFragment { i })
+        }
+        None => render(Gone { msg: "Every track is there".into() }),
+    }
 }
 
 #[derive(Template)]
 #[template(
     source = r#"<div class="box p-3 mb-2 wanted-row" data-cat="gone" data-text="">
   <span class="has-text-grey">“{{ title }}” won't be searched any more.</span>
-  <button class="button is-small is-ghost" hx-post="/wanted/{{ id }}/monitor{% if upgrades %}?upgrades=true{% endif %}" hx-target="closest .wanted-row" hx-swap="outerHTML">Undo</button>
+  <button class="button is-small is-ghost" hx-post="/wanted/{{ id }}/monitor?tab={{ tab }}" hx-target="closest .wanted-row" hx-swap="outerHTML">Undo</button>
 </div>"#,
     ext = "html"
 )]
 struct Unmonitored {
     id: i64,
     title: String,
-    upgrades: bool,
+    tab: &'static str,
 }
 
-async fn unmonitor(_: User, State(s): State<AppState>, Path(id): Path<i64>, Query(u): Query<Upg>) -> Result<Response, AppError> {
+async fn unmonitor(_: User, State(s): State<AppState>, Path(id): Path<i64>, Query(t): Query<Tab>) -> Result<Response, AppError> {
     let title: String =
         sqlx::query_scalar("UPDATE release_groups SET monitored = false WHERE id = $1 RETURNING title").bind(id).fetch_one(&s.db).await?;
-    render(Unmonitored { id, title, upgrades: u.upgrades })
+    render(Unmonitored { id, title, tab: t.name() })
 }
 
-async fn monitor(_: User, State(s): State<AppState>, Path(id): Path<i64>, Query(u): Query<Upg>) -> Result<Response, AppError> {
+async fn monitor(_: User, State(s): State<AppState>, Path(id): Path<i64>, Query(t): Query<Tab>) -> Result<Response, AppError> {
     sqlx::query("UPDATE release_groups SET monitored = true WHERE id = $1").bind(id).execute(&s.db).await?;
-    row(&s.db, id, None, u.upgrades).await
+    row(&s.db, id, None, t.name()).await
 }
 
 /// Nav badge: albums that could be searched for now.
@@ -420,6 +532,13 @@ async fn auto_on(_: User, State(s): State<AppState>) -> Result<Response, AppErro
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn missing_list() {
+        assert_eq!(missing_text(&[(1, 3), (1, 7)]), "missing 3, 7");
+        assert_eq!(missing_text(&[(1, 3), (2, 1)]), "missing 1-3, 2-1");
+        assert_eq!(missing_text(&(1..=9).map(|t| (1, t)).collect::<Vec<_>>()), "missing 1, 2, 3, 4, 5, 6, 7, 8, …");
+    }
+
     use super::*;
 
     fn row(date: &str) -> Row {
