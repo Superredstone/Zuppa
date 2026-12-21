@@ -2042,6 +2042,21 @@ pub(crate) fn render_path(template: &str, f: &PathFields, ext: &str) -> String {
     format!("{}.{ext}", parts.join("/"))
 }
 
+const TITLE_MARK: &str = "ZUPPATITLEMARK";
+
+/// For files without a title tag the title is the file name; strip what the template already
+/// added around `{title}` (repeatedly, for names nested by earlier renames) so renaming is idempotent.
+fn strip_rendered(marked: &str, ext: &str, stem: &str) -> String {
+    let name = marked.rsplit('/').next().unwrap_or(marked);
+    let name = name.strip_suffix(&format!(".{ext}")).unwrap_or(name);
+    let Some((pre, post)) = name.split_once(TITLE_MARK) else { return stem.to_owned() };
+    let mut s = stem;
+    while let Some(t) = s.strip_prefix(pre).and_then(|t| t.strip_suffix(post)).filter(|t| !t.is_empty() && (!pre.is_empty() || !post.is_empty())) {
+        s = t;
+    }
+    s.to_owned()
+}
+
 #[derive(sqlx::FromRow)]
 struct PreviewFile {
     path: String,
@@ -2108,21 +2123,21 @@ pub(crate) async fn plan(db: &PgPool) -> Result<(String, usize, Vec<PreviewRow>)
         .into_iter()
         .filter_map(|f| {
             let stem = std::path::Path::new(&f.path).file_stem().and_then(|s| s.to_str()).unwrap_or("").to_owned();
-            let title = f.title.clone().unwrap_or(stem);
             let medium = medium(f.discs, f.disc_format.as_deref(), f.disc.unwrap_or(1));
-            let rel = render_path(
-                &template,
-                &PathFields {
-                    artist: &f.artist,
-                    album: &f.album,
-                    year: f.first_release_date.get(..4).unwrap_or(""),
-                    disc: f.disc.unwrap_or(1),
-                    track: f.track.unwrap_or(0),
-                    title: &title,
-                    medium: &medium,
-                },
-                &f.format,
-            );
+            let fields = |title| PathFields {
+                artist: &f.artist,
+                album: &f.album,
+                year: f.first_release_date.get(..4).unwrap_or(""),
+                disc: f.disc.unwrap_or(1),
+                track: f.track.unwrap_or(0),
+                title,
+                medium: &medium,
+            };
+            let title = match &f.title {
+                Some(t) => t.clone(),
+                None => strip_rendered(&render_path(&template, &fields(TITLE_MARK), &f.format), &f.format, &stem),
+            };
+            let rel = render_path(&template, &fields(&title), &f.format);
             let to = std::path::Path::new(&root).join(rel).to_string_lossy().into_owned();
             let mut tags = Vec::new();
             for (name, cur, new) in [("Album artist", &f.file_artist, &f.artist), ("Album", &f.file_album, &f.album)] {
@@ -2449,6 +2464,14 @@ mod tests {
         // MusicBrainz length wins; else the file's; none for a missing track without one.
         let lengths: Vec<_> = rows.iter().map(|r| r.length()).collect();
         assert_eq!(lengths, ["", "1:01", "3:20", "3:20"]);
+    }
+
+    #[test]
+    fn strip_rendered_is_idempotent() {
+        use super::strip_rendered;
+        let m = "A/B (2003)/A - B - 00 - ZUPPATITLEMARK.mp3";
+        assert_eq!(strip_rendered(m, "mp3", "A - B - 00 - A - B - 00 - Song"), "Song");
+        assert_eq!(strip_rendered(m, "mp3", "Song"), "Song");
     }
 
     #[test]
