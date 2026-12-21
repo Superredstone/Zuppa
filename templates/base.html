@@ -147,7 +147,13 @@
       if (a.pathname === location.pathname) { a.classList.add("is-active"); a.setAttribute("aria-current", "page"); }
     });
     document.querySelectorAll("[data-modal]").forEach(b => b.addEventListener("click", () => document.getElementById(b.dataset.modal).classList.add("is-active")));
-    document.querySelectorAll(".modal-background, .modal .delete, .modal [data-close]").forEach(b => b.addEventListener("click", () => b.closest(".modal").classList.remove("is-active")));
+    // A modal the server opened from the URL (?edit=3) drops that query when closed, so a reload doesn't reopen it (like its Cancel link).
+    const openedByUrl = location.search ? [...document.querySelectorAll(".modal.is-active")] : [];
+    function closeModal(m) {
+      m.classList.remove("is-active");
+      if (openedByUrl.includes(m)) history.replaceState(null, "", location.pathname);
+    }
+    document.querySelectorAll(".modal-background, .modal .delete, .modal [data-close]").forEach(b => b.addEventListener("click", () => closeModal(b.closest(".modal"))));
     // One dialog for every confirmation: forms with data-confirm and htmx hx-confirm.
     let confirmed = null;
     function askConfirm(text, ok) {
@@ -198,7 +204,7 @@
     });
     document.addEventListener("htmx:responseError", e => toast("danger", e.detail.xhr.responseText || "Request failed (" + e.detail.xhr.status + ")."));
     document.addEventListener("htmx:sendError", () => toast("danger", "Can't reach Zuppa. Check that it's running."));
-    document.addEventListener("keydown", e => { if (e.key === "Escape") document.querySelectorAll(".modal.is-active").forEach(m => m.classList.remove("is-active")); });
+    document.addEventListener("keydown", e => { if (e.key === "Escape") document.querySelectorAll(".modal.is-active").forEach(closeModal); });
   </script>
 </body>
 </html>
