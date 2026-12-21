@@ -2006,6 +2006,7 @@ async fn review(user: User, State(s): State<AppState>) -> Result<Response, AppEr
         .await?;
     let albums = sqlx::query_as(
         "SELECT artist_id, id, title || coalesce(' (' || nullif(left(first_release_date, 4), '') || ')', '')
+                || coalesce(' · ' || primary_type, '')
          FROM release_groups WHERE artist_id = ANY($1) ORDER BY first_release_date, title",
     )
     .bind(&artist_ids)
@@ -2022,7 +2023,7 @@ struct DecideForm {
 }
 
 /// Records a review decision; it survives rescans (see `match_files`). Touches no files.
-async fn decide(_: User, State(s): State<AppState>, Path(id): Path<i64>, Form(f): Form<DecideForm>) -> Result<Response, AppError> {
+async fn decide(_: User, headers: axum::http::HeaderMap, State(s): State<AppState>, Path(id): Path<i64>, Form(f): Form<DecideForm>) -> Result<Response, AppError> {
     match (f.action.as_str(), f.album) {
         ("accept", Some(rg)) => {
             sqlx::query(
@@ -2044,6 +2045,9 @@ async fn decide(_: User, State(s): State<AppState>, Path(id): Path<i64>, Form(f)
             .await?;
         }
         _ => return Ok((axum::http::StatusCode::BAD_REQUEST, "unknown action").into_response()),
+    }
+    if headers.contains_key("hx-request") {
+        return Ok(().into_response()); // htmx swaps the row out
     }
     Ok(Redirect::to("/library/review").into_response())
 }

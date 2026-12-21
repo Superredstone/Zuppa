@@ -10,7 +10,7 @@
 {% if rows.is_empty() %}
 <div class="notification is-success" role="status"><span class="icon"><i class="fas fa-check"></i></span> Nothing to review.</div>
 {% else %}
-<div class="table-container box p-0">
+<div class="box p-0">
   <table class="table is-hoverable is-fullwidth table-fixed">
     <colgroup><col style="width: 22%"><col style="width: 22%"><col style="width: 5rem"><col></colgroup>
     <thead><tr><th>File</th><th>Tags</th><th>Match</th><th>Album</th></tr></thead>
@@ -25,21 +25,26 @@
         </td>
         <td>{% if let Some(c) = r.match_confidence %}<span class="tag is-warning">{{ "{:.0}"|format(c * 100.0) }}%</span>{% else %}<span class="tag is-danger">None</span>{% endif %}</td>
         <td>
-          <form method="post" action="/library/review/{{ r.id }}">
+          <form method="post" action="/library/review/{{ r.id }}" hx-post="/library/review/{{ r.id }}" hx-target="closest tr" hx-swap="outerHTML">
             <div class="field has-addons">
               {% if !r.artist_ids.is_empty() %}
-              <div class="control is-expanded"><div class="select is-small is-fullwidth">
-                <select name="album" aria-label="Album for {{ r.path }}" required>
-                  {% if r.release_group_id.is_none() %}<option value="" disabled selected>Pick an album</option>{% endif %}
+              <div class="control is-expanded has-icons-left dropdown combo">
+                <input type="hidden" name="album" value="{% if let Some(rg) = r.release_group_id %}{{ rg }}{% endif %}">
+                <input class="input is-small" type="text" autocomplete="off" placeholder="Search albums" role="combobox" aria-expanded="false" aria-label="Album for {{ r.path }}"
+                  value="{% for (artist_id, id, name) in albums %}{% if r.release_group_id.unwrap_or(0) == *id && r.artist_ids.contains(artist_id) %}{{ name }}{% endif %}{% endfor %}">
+                <span class="icon is-small is-left"><i class="fas fa-magnifying-glass"></i></span>
+                <div class="dropdown-menu combo-menu" role="listbox"><div class="dropdown-content">
                   {% for (aid, artist) in artists %}{% if r.artist_ids.contains(aid) %}
-                  <optgroup label="{{ artist }}">
+                  <div class="combo-group">
+                    <p class="dropdown-item heading has-text-grey mb-0">{{ artist }}</p>
                     {% for (artist_id, id, name) in albums %}{% if artist_id == aid %}
-                    <option value="{{ id }}"{% if r.release_group_id.unwrap_or(0) == *id %} selected{% endif %}>{{ name }}</option>
+                    <a class="dropdown-item" role="option" data-id="{{ id }}">{{ name }}</a>
                     {% endif %}{% endfor %}
-                  </optgroup>
+                  </div>
                   {% endif %}{% endfor %}
-                </select>
-              </div></div>
+                  <p class="dropdown-item has-text-grey combo-empty is-hidden">No album matches.</p>
+                </div></div>
+              </div>
               <div class="control"><button class="button is-small is-primary" name="action" value="accept"><span class="icon"><i class="fas fa-check"></i></span><span>Confirm</span></button></div>
               {% else %}
               <div class="control is-expanded"><p class="is-size-7 has-text-grey pt-1 pr-2">None of this file's credited artists is added. <a href="/artists">Add the artist</a> to pick an album.</p></div>
@@ -54,4 +59,35 @@
   </table>
 </div>
 {% endif %}
+<script>
+// Searchable album picker: the text box filters the list, picking an item fills the hidden album field.
+for (const combo of document.querySelectorAll('.combo')) {
+  const [hidden, input] = combo.querySelectorAll('input');
+  const items = [...combo.querySelectorAll('[data-id]')];
+  const valid = () => input.setCustomValidity(hidden.value ? '' : 'Pick an album from the list.');
+  const open = on => { combo.classList.toggle('is-active', on); input.setAttribute('aria-expanded', on); };
+  const shown = () => items.filter(a => !a.classList.contains('is-hidden'));
+  const mark = a => { items.forEach(i => i.classList.toggle('is-active', i === a)); a?.scrollIntoView({ block: 'nearest' }); };
+  const pick = a => { hidden.value = a.dataset.id; input.value = a.textContent; valid(); open(false); };
+  const filter = q => {
+    for (const a of items) a.classList.toggle('is-hidden', !a.textContent.toLowerCase().includes(q));
+    for (const g of combo.querySelectorAll('.combo-group')) g.classList.toggle('is-hidden', !g.querySelector('[data-id]:not(.is-hidden)'));
+    combo.querySelector('.combo-empty').classList.toggle('is-hidden', shown().length > 0);
+    mark(shown()[0]);
+  };
+  valid();
+  const show = () => { filter(''); mark(items.find(a => a.dataset.id === hidden.value)); open(true); };
+  input.addEventListener('focus', () => { input.select(); show(); });
+  input.addEventListener('click', () => combo.classList.contains('is-active') || show());
+  input.addEventListener('input', () => { hidden.value = ''; valid(); filter(input.value.toLowerCase()); open(true); });
+  input.addEventListener('keydown', e => {
+    const list = shown(), i = list.findIndex(a => a.classList.contains('is-active'));
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); open(true); mark(list[Math.max(0, Math.min(list.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))]); }
+    else if (e.key === 'Enter' && combo.classList.contains('is-active')) { e.preventDefault(); if (list[i]) pick(list[i]); }
+    else if (e.key === 'Escape') open(false);
+  });
+  input.addEventListener('blur', () => setTimeout(() => open(false), 150));
+  for (const a of items) a.addEventListener('mousedown', e => { e.preventDefault(); pick(a); });
+}
+</script>
 {% endblock %}
