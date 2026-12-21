@@ -36,6 +36,8 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/artists", get(artists).post(add_artist))
         .route("/artists/suggest", get(suggest_artists))
+        .route("/artists/refresh", post(refresh_all))
+        .route("/artists/refresh/progress", get(refresh_progress))
         .route("/artists/{id}", get(artist))
         .route("/artists/{id}/refresh", post(refresh_artist))
         .route("/artists/image/{mbid}", get(artist_image))
@@ -242,7 +244,21 @@ pub fn start_refresh(db: PgPool) {
     });
 }
 
+/// (artists refreshed, artists to refresh) while a `refresh_due` run is going.
+static REFRESH_PROGRESS: std::sync::Mutex<Option<(usize, usize)>> = std::sync::Mutex::new(None);
+
+struct ClearRefresh;
+
+impl Drop for ClearRefresh {
+    fn drop(&mut self) {
+        *REFRESH_PROGRESS.lock().unwrap() = None;
+    }
+}
+
 async fn refresh_due(db: &PgPool) -> anyhow::Result<()> {
+    // One run at a time: the hourly loop and Refresh all would double MusicBrainz's request rate.
+    static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let Ok(_running) = RUNNING.try_lock() else { return Ok(()) };
     let due: Vec<(Uuid, String)> = sqlx::query_as(
         "SELECT mbid, name FROM artists WHERE refreshed_at IS NULL OR refreshed_at < now() - interval '1 day' ORDER BY refreshed_at NULLS FIRST",
     )
@@ -251,8 +267,11 @@ async fn refresh_due(db: &PgPool) -> anyhow::Result<()> {
     if due.is_empty() {
         return Ok(());
     }
+    *REFRESH_PROGRESS.lock().unwrap() = Some((0, due.len()));
+    let _clear = ClearRefresh;
     let (mut added, mut removed) = (0, 0);
-    for (mbid, name) in &due {
+    for (i, (mbid, name)) in due.iter().enumerate() {
+        *REFRESH_PROGRESS.lock().unwrap() = Some((i, due.len()));
         match refresh(db, *mbid).await {
             Ok((id, a, r)) => {
                 (added, removed) = (added + a, removed + r);
@@ -525,6 +544,40 @@ struct ArtistPage {
 struct Refreshed {
     added: Option<u64>,
     removed: Option<u64>,
+}
+
+#[derive(Template)]
+#[template(path = "artists_progress.html")]
+struct RefreshProgress {
+    /// (refreshed, to refresh); None when no refresh is running.
+    p: Option<(usize, usize)>,
+}
+
+#[derive(Deserialize)]
+struct Watching {
+    #[serde(default)]
+    watching: bool,
+}
+
+/// Refresh-all progress; once a refresh the page was watching ends, the page reloads to show the new album counts.
+async fn refresh_progress(_: User, Query(w): Query<Watching>) -> Result<Response, AppError> {
+    let p = *REFRESH_PROGRESS.lock().unwrap();
+    if p.is_none() && w.watching {
+        return Ok(([("HX-Refresh", "true")], "").into_response());
+    }
+    render(RefreshProgress { p })
+}
+
+/// Marks every artist due, then refreshes them in the background like the hourly pass.
+async fn refresh_all(_: User, State(s): State<AppState>) -> Result<Response, AppError> {
+    sqlx::query("UPDATE artists SET refreshed_at = NULL").execute(&s.db).await?;
+    let db = s.db.clone();
+    tokio::spawn(async move {
+        if let Err(e) = refresh_due(&db).await {
+            tracing::warn!("Artist refresh failed: {e:#}");
+        }
+    });
+    render(RefreshProgress { p: Some((0, 0)) })
 }
 
 async fn refresh_artist(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {

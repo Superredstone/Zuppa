@@ -19,6 +19,7 @@
     </form>
   </div></div>
 </div>
+<div hx-get="/artists/refresh/progress" hx-trigger="load" hx-swap="outerHTML"><div id="refresh-progress"></div></div>
 
 {% if let Some(e) = error %}<div class="notification is-danger" role="alert">{{ e }}</div>{% endif %}
 {% if !results.is_empty() %}
@@ -78,7 +79,8 @@
 </section>
 {% else %}
 <div class="level mb-4">
-  <div class="level-left"><form method="post" action="/search"><button class="button is-small mb-0"><span class="icon"><i class="fas fa-bolt"></i></span><span>Search all wanted</span></button></form></div>
+  <div class="level-left"><form method="post" action="/search"><button class="button is-small mb-0"><span class="icon"><i class="fas fa-bolt"></i></span><span>Search all wanted</span></button></form>
+    <button class="button is-small mb-0 ml-2" hx-post="/artists/refresh" hx-target="#refresh-progress" hx-swap="outerHTML" hx-disabled-elt="this" title="Fetch new albums and updated details for every artist"><span class="icon"><i class="fas fa-rotate"></i></span><span>Refresh all</span></button></div>
   <div class="level-right"><div class="buttons has-addons mb-0">
   <button class="button is-small mb-0 view-btn" data-view="cards" aria-label="Card view"><span class="icon"><i class="fas fa-grip"></i></span></button>
   <button class="button is-small mb-0 view-btn" data-view="list" aria-label="List view"><span class="icon"><i class="fas fa-list"></i></span></button>
