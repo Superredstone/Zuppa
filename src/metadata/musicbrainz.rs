@@ -81,7 +81,7 @@ pub struct AlbumHit {
     pub artist: String,
 }
 
-/// Official albums and EPs whose title matches.
+/// Official albums, EPs and singles whose title matches.
 pub async fn search_albums(q: &str) -> anyhow::Result<Vec<AlbumHit>> {
     #[derive(Deserialize)]
     struct Res {
@@ -104,7 +104,7 @@ pub async fn search_albums(q: &str) -> anyhow::Result<Vec<AlbumHit>> {
         id: String,
         name: String,
     }
-    let query = format!("releasegroup:({q}) AND (primarytype:album OR primarytype:ep) AND status:official");
+    let query = format!("releasegroup:({q}) AND (primarytype:album OR primarytype:ep OR primarytype:single) AND status:official");
     let res: Res = get("release-group", &[("query", &query), ("limit", "15")]).await?;
     Ok(res
         .groups
@@ -132,7 +132,7 @@ pub async fn artist(mbid: &uuid::Uuid) -> anyhow::Result<Artist> {
     get(&format!("artist/{mbid}"), &[]).await
 }
 
-/// Official albums and EPs of an artist (no bootleg-only groups), all pages.
+/// Official albums, EPs and singles of an artist (no bootleg-only groups), all pages.
 pub async fn release_groups(mbid: &uuid::Uuid) -> anyhow::Result<Vec<ReleaseGroup>> {
     #[derive(Deserialize)]
     struct Page {
@@ -146,7 +146,7 @@ pub async fn release_groups(mbid: &uuid::Uuid) -> anyhow::Result<Vec<ReleaseGrou
         let offset = all.len().to_string();
         let page: Page = get(
             "release-group",
-            &[("artist", &artist), ("type", "album|ep"), ("release-group-status", "website-default"), ("limit", "100"), ("offset", &offset)],
+            &[("artist", &artist), ("type", "album|ep|single"), ("release-group-status", "website-default"), ("limit", "100"), ("offset", &offset)],
         )
         .await?;
         let done = page.items.is_empty();

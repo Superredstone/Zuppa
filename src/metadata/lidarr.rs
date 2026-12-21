@@ -101,7 +101,7 @@ pub async fn search_albums(q: &str) -> anyhow::Result<Vec<AlbumHit>> {
     let hits: Vec<Hit> = get("search", &[("type", "album"), ("query", q)]).await?;
     Ok(hits
         .into_iter()
-        .filter(|h| (h.kind == "Album" || h.kind == "EP") && h.releasestatuses.iter().any(|s| s == "Official"))
+        .filter(|h| matches!(h.kind.as_str(), "Album" | "EP" | "Single") && h.releasestatuses.iter().any(|s| s == "Official"))
         .map(|h| AlbumHit {
             artist: h.artists.iter().find(|a| a.id == h.artistid).map(|a| a.artistname.clone()).unwrap_or_default(),
             id: h.id,
@@ -113,13 +113,13 @@ pub async fn search_albums(q: &str) -> anyhow::Result<Vec<AlbumHit>> {
         .collect())
 }
 
-/// The artist and its official albums and EPs.
+/// The artist and its official albums, EPs and singles.
 pub async fn artist(mbid: &uuid::Uuid) -> anyhow::Result<(Artist, Vec<ReleaseGroup>)> {
     let mut a: LArtist = get(&format!("artist/{mbid}"), &[]).await?;
     let groups = std::mem::take(&mut a.albums)
         .into_iter()
         // Bootleg-only groups (live tapes and the like) are typed Album too; keep groups with an official release.
-        .filter(|g| (g.kind == "Album" || g.kind == "EP") && g.statuses.iter().any(|s| s == "Official"))
+        .filter(|g| matches!(g.kind.as_str(), "Album" | "EP" | "Single") && g.statuses.iter().any(|s| s == "Official"))
         .map(|g| ReleaseGroup {
             id: g.id,
             title: g.title,
