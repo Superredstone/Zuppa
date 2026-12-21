@@ -1,14 +1,24 @@
 {% for e in errors %}
 <div class="notification is-danger" role="alert">{{ e }}</div>
 {% endfor %}
+{% if total > 0 %}
+<div class="buttons mb-3">
+  <button type="button" class="button is-small is-rounded{% if q.is_empty() %} is-link{% endif %}" aria-pressed="{{ q.is_empty() }}" onclick="setFilter('')">All <span class="tag is-rounded ml-2">{{ total }}</span></button>
+  {% for (cq, label, n) in chips %}
+  <button type="button" class="button is-small is-rounded{% if q.trim() == *cq %} is-link{% endif %}" aria-pressed="{{ q.trim() == *cq }}" onclick="setFilter(this.dataset.q)" data-q="{{ cq }}">{{ label }} <span class="tag is-rounded ml-2">{{ n }}</span></button>
+  {% endfor %}
+</div>
+{% endif %}
 {% if torrents.is_empty() %}
-{% if errors.is_empty() %}
+{% if total > 0 %}
+<div class="notification">No downloads match <code>{{ q }}</code>. <button type="button" class="button is-small is-light ml-2" onclick="setFilter('')"><span class="icon"><i class="fas fa-xmark"></i></span><span>Clear filter</span></button></div>
+{% else if errors.is_empty() %}
 <div class="notification">Nothing downloading. Use <strong>Search</strong> on an album page to grab a release.</div>
 {% endif %}
 {% else %}
 <div class="table-container">
   <table class="table is-fullwidth is-hoverable">
-    <thead><tr><th>Name</th><th>Client</th><th>Status</th><th>Progress</th><th>Size</th><th>Speed</th><th>ETA</th><th>Import</th><th></th></tr></thead>
+    <thead><tr><th><a href="#" onclick="setSort('name'); return false" class="has-text-current" title="Sort by name">Name{% if sort == "name" %}<span class="icon is-small"><i class="fas fa-caret-up"></i></span>{% else if sort == "-name" %}<span class="icon is-small"><i class="fas fa-caret-down"></i></span>{% endif %}</a></th><th><a href="#" onclick="setSort('client'); return false" class="has-text-current" title="Sort by client">Client{% if sort == "client" %}<span class="icon is-small"><i class="fas fa-caret-up"></i></span>{% else if sort == "-client" %}<span class="icon is-small"><i class="fas fa-caret-down"></i></span>{% endif %}</a></th><th><a href="#" onclick="setSort('status'); return false" class="has-text-current" title="Sort by status">Status{% if sort == "status" %}<span class="icon is-small"><i class="fas fa-caret-up"></i></span>{% else if sort == "-status" %}<span class="icon is-small"><i class="fas fa-caret-down"></i></span>{% endif %}</a></th><th><a href="#" onclick="setSort('progress'); return false" class="has-text-current" title="Sort by progress">Progress{% if sort == "progress" %}<span class="icon is-small"><i class="fas fa-caret-up"></i></span>{% else if sort == "-progress" %}<span class="icon is-small"><i class="fas fa-caret-down"></i></span>{% endif %}</a></th><th><a href="#" onclick="setSort('size'); return false" class="has-text-current" title="Sort by size">Size{% if sort == "size" %}<span class="icon is-small"><i class="fas fa-caret-up"></i></span>{% else if sort == "-size" %}<span class="icon is-small"><i class="fas fa-caret-down"></i></span>{% endif %}</a></th><th><a href="#" onclick="setSort('speed'); return false" class="has-text-current" title="Sort by speed">Speed{% if sort == "speed" %}<span class="icon is-small"><i class="fas fa-caret-up"></i></span>{% else if sort == "-speed" %}<span class="icon is-small"><i class="fas fa-caret-down"></i></span>{% endif %}</a></th><th><a href="#" onclick="setSort('eta'); return false" class="has-text-current" title="Sort by eta">ETA{% if sort == "eta" %}<span class="icon is-small"><i class="fas fa-caret-up"></i></span>{% else if sort == "-eta" %}<span class="icon is-small"><i class="fas fa-caret-down"></i></span>{% endif %}</a></th><th>Import</th><th></th></tr></thead>
     <tbody>
       {% for (t, d) in torrents %}
       <tr>

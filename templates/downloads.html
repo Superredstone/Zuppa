@@ -26,7 +26,28 @@
   </details>
 </div>
 {% endfor %}
-<div hx-get="/downloads/list" hx-trigger="load, every 3s">
+<form id="dl-filter" class="mb-3" onsubmit="event.preventDefault()">
+  <div class="field mb-1">
+    <div class="control has-icons-left">
+      <input class="input" type="search" name="q" id="dl-q" value="{{ q }}" placeholder="Filter, e.g. floyd status:error -import:imported size:>1gb" aria-label="Filter downloads" autocomplete="off">
+      <span class="icon is-left"><i class="fas fa-filter"></i></span>
+    </div>
+  </div>
+  <input type="hidden" name="sort" id="dl-sort" value="{{ sort }}">
+  <details class="is-size-7 has-text-grey">
+    <summary class="is-clickable has-text-link">Filter syntax</summary>
+    <div class="content mt-1">
+      <p>Plain words match the torrent, album or artist name. All terms must match; repeat a key to accept any of its values (<code>status:error status:stalled</code>). Put <code>-</code> in front to exclude (<code>-import:imported</code>); quote spaces (<code>artist:"pink floyd"</code>).</p>
+      <ul>
+        <li><code>name:</code> <code>artist:</code> <code>album:</code> <code>client:</code> contain the text</li>
+        <li><code>status:</code> downloading, seeding, completed, paused, stalled, queued, checking, fetching, error, plus <code>active</code>, <code>done</code>, <code>attention</code> (error, check or failed import)</li>
+        <li><code>import:</code> waiting, imported, upgrade, review, failed, none (not sent by Zuppa)</li>
+        <li><code>size:</code> <code>speed:</code> <code>progress:</code> with <code>&gt;</code> <code>&lt;</code> <code>&gt;=</code> <code>&lt;=</code> or exact, e.g. <code>size:&gt;500mb</code>, <code>speed:&gt;1mb</code>, <code>progress:&lt;100</code></li>
+      </ul>
+    </div>
+  </details>
+</form>
+<div id="dl-list" hx-get="/downloads/list" hx-trigger="load, every 3s, filter-changed from:body" hx-include="#dl-filter" aria-live="polite">
   <progress class="progress is-small is-primary"></progress>
 </div>
 <div class="modal" id="remove-modal">
@@ -45,6 +66,21 @@
   </form>
 </div>
 <script>
+// Filters run on the server, so the 3s poll keeps them; the page URL mirrors them for bookmarks and reloads.
+function applyFilter() {
+  const params = new URLSearchParams(new FormData(document.getElementById("dl-filter")));
+  for (const [k, v] of [...params]) if (!v) params.delete(k);
+  history.replaceState(null, "", "/downloads" + (params.size ? "?" + params : ""));
+  htmx.trigger(document.body, "filter-changed");
+}
+let filterTimer;
+document.getElementById("dl-q").addEventListener("input", () => { clearTimeout(filterTimer); filterTimer = setTimeout(applyFilter, 300); });
+function setFilter(q) { document.getElementById("dl-q").value = q; applyFilter(); }
+function setSort(key) {
+  const s = document.getElementById("dl-sort");
+  s.value = s.value === key ? "-" + key : s.value === "-" + key ? "" : key;
+  applyFilter();
+}
 const removeTexts = {
   remove: ["Remove download?", "Zuppa forgets it.", "Remove"],
   retry: ["Retry with a new search?", "Zuppa searches the album again and skips this release.", "Retry"],

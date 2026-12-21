@@ -51,6 +51,18 @@ async fn search_now(_: User, State(s): State<AppState>, axum::extract::Query(q):
 struct DownloadsPage {
     user: Option<User>,
     upgrades: Vec<Upgrade>,
+    q: String,
+    sort: String,
+}
+
+/// Downloads filter, from the page URL and the polled list's query.
+#[derive(serde::Deserialize, Default)]
+struct ListQuery {
+    #[serde(default)]
+    q: String,
+    /// Column to sort by, `-` first for descending; empty keeps the clients' order.
+    #[serde(default)]
+    sort: String,
 }
 
 /// A finished upgrade waiting for Replace or Discard.
@@ -65,7 +77,7 @@ struct Upgrade {
     old: Vec<String>,
 }
 
-async fn page(user: User, State(s): State<AppState>) -> Result<Response, AppError> {
+async fn page(user: User, State(s): State<AppState>, axum::extract::Query(lq): axum::extract::Query<ListQuery>) -> Result<Response, AppError> {
     let upgrades = sqlx::query_as(
         "SELECT d.id, r.title AS album, d.title, d.targets,
                 ARRAY(SELECT f.path FROM files f WHERE f.release_group_id = r.id ORDER BY f.path) AS old
@@ -73,7 +85,7 @@ async fn page(user: User, State(s): State<AppState>) -> Result<Response, AppErro
     )
     .fetch_all(&s.db)
     .await?;
-    render(DownloadsPage { user: Some(user), upgrades })
+    render(DownloadsPage { user: Some(user), upgrades, q: lq.q, sort: lq.sort })
 }
 
 /// Confirmed upgrade: deletes the album's current files and moves the staged ones into place.
@@ -171,12 +183,18 @@ struct DownloadRow {
 #[template(path = "downloads_list.html")]
 struct DownloadsList {
     torrents: Vec<(Torrent, Option<DownloadRow>)>,
+    /// Quick filters as (query, label, count over all items).
+    chips: Vec<(&'static str, &'static str, usize)>,
+    /// How many items there are before filtering.
+    total: usize,
+    q: String,
+    sort: String,
     /// Clients that could not be reached, or a hint when none is set up.
     errors: Vec<String>,
 }
 
 /// htmx fragment, polled every 3s by the page.
-async fn list(_: User, State(s): State<AppState>) -> Result<Response, AppError> {
+async fn list(_: User, State(s): State<AppState>, axum::extract::Query(lq): axum::extract::Query<ListQuery>) -> Result<Response, AppError> {
     let (torrents, mut errors) = all_items(&s.db).await?;
     if errors.is_empty() && ClientRow::enabled(&s.db).await?.is_empty() {
         errors.push("No download client is set up; add one under Download clients.".into());
@@ -188,11 +206,43 @@ async fn list(_: User, State(s): State<AppState>) -> Result<Response, AppError> 
     .fetch_all(&s.db)
     .await?;
     let mut rows: HashMap<i64, DownloadRow> = rows.into_iter().map(|r| (r.id, r)).collect();
-    let torrents = torrents.into_iter().map(|(_, t)| {
-        let row = t.download_id().and_then(|id| rows.remove(&id));
-        (t, row)
-    });
-    render(DownloadsList { torrents: torrents.collect(), errors })
+    let all: Vec<_> = torrents
+        .into_iter()
+        .map(|(_, t)| {
+            let row = t.download_id().and_then(|id| rows.remove(&id));
+            (t, row)
+        })
+        .collect();
+    let count = |q: &str| {
+        let f = Filter::parse(q);
+        all.iter().filter(|(t, d)| f.matches(t, d.as_ref())).count()
+    };
+    let chips = [
+        ("status:active", "Active"),
+        ("status:done", "Done"),
+        ("status:attention", "Needs attention"),
+        ("import:waiting import:review import:failed", "Not imported"),
+    ]
+    .map(|(q, label)| (q, label, count(q)))
+    .into();
+    let total = all.len();
+    let filter = Filter::parse(&lq.q);
+    let mut torrents: Vec<_> = all.into_iter().filter(|(t, d)| filter.matches(t, d.as_ref())).collect();
+    let (desc, key) = lq.sort.strip_prefix('-').map_or((false, lq.sort.as_str()), |k| (true, k));
+    match key {
+        "name" => torrents.sort_by_key(|(t, _)| t.name.to_lowercase()),
+        "client" => torrents.sort_by(|a, b| a.0.client.cmp(&b.0.client)),
+        "status" => torrents.sort_by_key(|(t, _)| t.status()),
+        "progress" => torrents.sort_by(|a, b| a.0.progress.total_cmp(&b.0.progress)),
+        "size" => torrents.sort_by_key(|(t, _)| t.size),
+        "speed" => torrents.sort_by_key(|(t, _)| t.dlspeed),
+        "eta" => torrents.sort_by_key(|(t, _)| t.eta),
+        _ => {}
+    }
+    if desc {
+        torrents.reverse();
+    }
+    render(DownloadsList { torrents, chips, total, q: lq.q, sort: lq.sort, errors })
 }
 
 /// Items of every enabled client as (client id, item), plus "name: error" for clients that failed.
@@ -719,6 +769,129 @@ pub fn human_eta(secs: i64) -> String {
     }
 }
 
+/// A Downloads page query, e.g. `floyd status:error status:stalled -import:imported size:>1gb`.
+/// Plain words match name, album or artist; `key:value` terms check one field; a leading `-` excludes.
+/// Terms are ANDed, except that repeating a key ORs its values.
+struct Filter(Vec<Term>);
+
+struct Term {
+    neg: bool,
+    key: Option<String>,
+    val: String,
+}
+
+const KEYS: &[&str] = &["name", "artist", "album", "client", "status", "import", "size", "progress", "speed"];
+
+impl Filter {
+    fn parse(q: &str) -> Self {
+        // Split on whitespace outside double quotes.
+        let (mut words, mut cur, mut quoted) = (Vec::new(), String::new(), false);
+        for c in q.chars() {
+            match c {
+                '"' => quoted = !quoted,
+                c if c.is_whitespace() && !quoted => words.extend((!cur.is_empty()).then(|| std::mem::take(&mut cur))),
+                c => cur.push(c),
+            }
+        }
+        words.extend((!cur.is_empty()).then_some(cur));
+        Self(
+            words
+                .into_iter()
+                .filter_map(|w| {
+                    let w = w.to_lowercase();
+                    let (neg, w) = match w.strip_prefix('-') {
+                        Some(rest) if !rest.is_empty() => (true, rest.to_owned()),
+                        _ => (false, w),
+                    };
+                    let term = match w.split_once(':') {
+                        Some((k, v)) if KEYS.contains(&k) && !v.is_empty() => Term { neg, key: Some(k.into()), val: v.into() },
+                        _ => Term { neg, key: None, val: w },
+                    };
+                    (!term.val.is_empty()).then_some(term)
+                })
+                .collect(),
+        )
+    }
+
+    fn matches(&self, t: &Torrent, d: Option<&DownloadRow>) -> bool {
+        let mut groups: HashMap<&str, bool> = HashMap::new();
+        for term in &self.0 {
+            let hit = term.hit(t, d);
+            match (&term.key, term.neg) {
+                (_, true) if hit => return false,
+                (_, true) => {}
+                (None, false) if !hit => return false,
+                (None, false) => {}
+                (Some(k), false) => *groups.entry(k).or_default() |= hit,
+            }
+        }
+        groups.values().all(|v| *v)
+    }
+}
+
+impl Term {
+    fn hit(&self, t: &Torrent, d: Option<&DownloadRow>) -> bool {
+        let has = |s: &str| s.to_lowercase().contains(&self.val);
+        let v = self.val.as_str();
+        match self.key.as_deref() {
+            None => has(&t.name) || d.is_some_and(|d| has(&d.album) || has(&d.artist)),
+            Some("name") => has(&t.name),
+            Some("artist") => d.is_some_and(|d| has(&d.artist)),
+            Some("album") => d.is_some_and(|d| has(&d.album)),
+            Some("client") => has(&t.client),
+            Some("status") => match v {
+                "done" => t.done(),
+                "active" => !t.done(),
+                "attention" => t.status() == "Error" || d.is_some_and(|d| matches!(d.state.as_str(), "review" | "failed")),
+                _ => t.status().to_lowercase().starts_with(v),
+            },
+            Some("import") => match d {
+                None => v == "none",
+                Some(d) => match d.state.as_str() {
+                    s @ ("imported" | "upgrade" | "failed" | "review") => s == v,
+                    _ => v == "waiting",
+                },
+            },
+            Some("size") => compare(v, t.size as f64, true),
+            Some("speed") => compare(v, t.dlspeed as f64, true),
+            Some("progress") => compare(v, t.percent() as f64, false),
+            _ => false,
+        }
+    }
+}
+
+/// `>1.5gb`, `<=50`, `0`: compares `x` to the number; `bytes` allows kb/mb/gb/tb (1024-based) suffixes.
+/// A value that does not parse matches nothing.
+fn compare(v: &str, x: f64, bytes: bool) -> bool {
+    let (op, n) = [">=", "<=", ">", "<", "="].iter().find_map(|op| Some((*op, v.strip_prefix(op)?))).unwrap_or(("=", v));
+    let n = n.trim_end_matches(['%', '/', 's']);
+    let (num, mult) = match n.find(|c: char| c.is_ascii_alphabetic()) {
+        Some(i) if bytes => {
+            let mult = match n[i..].trim_end_matches('b') {
+                "" => 1.0,
+                "k" => 1024.0,
+                "m" => 1024f64.powi(2),
+                "g" => 1024f64.powi(3),
+                "t" => 1024f64.powi(4),
+                _ => return false,
+            };
+            (&n[..i], mult)
+        }
+        Some(_) => return false,
+        None => (n, 1.0),
+    };
+    let Ok(num) = num.parse::<f64>() else { return false };
+    let n = num * mult;
+    match op {
+        ">=" => x >= n,
+        "<=" => x <= n,
+        ">" => x > n,
+        "<" => x < n,
+        // Equality on sizes within 1%, since they are shown rounded.
+        _ => if bytes { (x - n).abs() <= n * 0.01 } else { x == n },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::library::Tags;
@@ -769,5 +942,30 @@ mod tests {
         assert!(plan[1].off);
         let up = super::plan_files(files(), root, Path::new("/stage"), "{artist}/{album}/{track} {title}", "A", "Album", "x", "2001", true).unwrap();
         assert_eq!(up[1].to, Path::new("/stage/001-02 T2.flac"));
+    }
+
+    #[test]
+    fn filters_downloads() {
+        use super::{DownloadRow, Filter, Torrent};
+        let t = |name: &str, state: &str, size: i64, progress: f64| Torrent {
+            name: name.into(), progress, size, state: state.into(), dlspeed: 0, eta: 0,
+            tags: String::new(), content_path: String::new(), hash: String::new(), client: "qBittorrent".into(),
+        };
+        let d = |state: &str| DownloadRow { id: 1, album_id: 1, album: "The Wall".into(), artist_id: 1, artist: "Pink Floyd".into(), state: state.into(), message: String::new() };
+        let a = t("PF - The Wall [FLAC]", "downloading", 600 << 20, 0.5);
+        let b = t("Other", "error", 2 << 30, 0.1);
+        let m = |q: &str, t: &Torrent, d: Option<&DownloadRow>| Filter::parse(q).matches(t, d);
+        assert!(m("", &a, None));
+        assert!(m("floyd", &a, Some(&d("pending"))) && !m("floyd", &a, None));
+        assert!(m("artist:\"pink floyd\" album:wall", &a, Some(&d("pending"))));
+        assert!(m("status:downloading status:error", &b, None) && !m("status:seeding", &b, None));
+        assert!(m("status:active -status:error", &a, None) && !m("-status:error", &b, None));
+        assert!(m("status:attention", &a, Some(&d("review"))) && m("status:attention", &b, None) && !m("status:attention", &a, None));
+        assert!(m("import:waiting", &a, Some(&d("pending"))) && m("import:none", &a, None) && !m("-import:imported", &a, Some(&d("imported"))));
+        assert!(m("size:>500mb size:<1gb", &a, None) && !m("size:>1gb", &a, None) && m("size:2gb", &b, None));
+        assert!(m("progress:<50", &b, None) && m("progress:50", &a, None) && !m("progress:>=60", &a, None));
+        assert!(!m("size:>lots", &a, None), "bad numbers match nothing");
+        assert!(m("bogus:wall", &t("bogus:wall", "", 0, 0.0), None), "unknown keys are plain words");
+        assert!(m("client:qbit", &a, None));
     }
 }
