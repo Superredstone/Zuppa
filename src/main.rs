@@ -4,6 +4,7 @@ mod downloads;
 mod jobs;
 mod library;
 mod logs;
+mod mcp;
 mod metadata;
 mod notify;
 mod settings;
@@ -93,6 +94,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(notify::routes())
         .merge(logs::routes())
         .merge(wanted::routes())
+        .merge(mcp::routes())
         .merge(api::routes(state.clone()))
         .nest_service("/static", tower_http::services::ServeDir::new("static"))
         .layer(tower_http::trace::TraceLayer::new_for_http())

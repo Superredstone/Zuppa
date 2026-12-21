@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}MCP access · Zuppa{% endblock %}
+{% block content %}
+<nav class="breadcrumb"><ul><li><a href="/settings">Settings</a></li><li class="is-active"><a aria-current="page">MCP access</a></li></ul></nav>
+<h1 class="title">MCP access</h1>
+<p class="subtitle is-6 has-text-grey">Let AI assistants use Zuppa through the MCP server at <code>{{ url }}</code>. Send a token as <code>Authorization: Bearer &lt;token&gt;</code>. Removing a token cuts off access at once.</p>
+{% if let Some(t) = created %}
+<div class="notification is-success" role="status">Token created. Copy it now, it is not shown again:<br><code class="text-break">{{ t }}</code></div>
+{% endif %}
+{% if let Some(e) = error %}<div class="notification is-danger" role="alert">{{ e }}</div>{% endif %}
+{% if !tokens.is_empty() %}
+<div class="table-container">
+  <table class="table is-fullwidth is-hoverable">
+    <thead><tr><th>Name</th><th>Created</th><th>Expires</th><th>Last used</th><th></th></tr></thead>
+    <tbody>
+      {% for t in tokens %}
+      <tr>
+        <td>{{ t.name }}</td>
+        <td class="is-size-7 has-text-grey">{{ t.created }}</td>
+        <td>{% if t.expired %}<span class="tag is-danger">Expired {{ t.expires }}</span>{% else %}{{ t.expires }}{% endif %}</td>
+        <td class="is-size-7 has-text-grey">{{ t.last_used }}</td>
+        <td><form method="post" action="/settings/mcp/{{ t.id }}/delete" data-confirm="Remove {{ t.name }}? Clients using it lose access."><div class="buttons is-right"><button class="button is-small is-danger is-light"><span class="icon"><i class="fas fa-trash"></i></span><span>Remove</span></button></div></form></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+<div class="columns"><div class="column is-two-thirds-tablet is-half-desktop">
+<form method="post" action="/settings/mcp" class="box">
+  <p class="heading mb-3">New token</p>
+  <div class="field">
+    <label class="label" for="name">Name</label>
+    <div class="control"><input class="input" id="name" name="name" placeholder="e.g. Claude Desktop" required></div>
+  </div>
+  <div class="field">
+    <label class="label" for="expires">Expires on</label>
+    <div class="control"><input class="input" id="expires" name="expires" type="date" min="{{ today }}"></div>
+    <p class="help">Leave blank for a token that never expires. It stops working at the start of that day (UTC).</p>
+  </div>
+  <div class="buttons is-right"><button class="button is-primary"><span class="icon"><i class="fas fa-plus"></i></span><span>Create token</span></button></div>
+</form>
+</div></div>
+{% endblock %}
