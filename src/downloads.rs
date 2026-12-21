@@ -335,18 +335,24 @@ struct ImportPage {
     upgrade: bool,
     files: Vec<Planned>,
     off: usize,
+    renamed: usize,
     error: String,
 }
 
 /// Read-only: what "Import anyway" would do with a download's files; nothing is written.
 async fn import_preview(user: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+    preview_page(&s.db, user, id, &[]).await
+}
+
+/// The preview with the user's per-file choices applied (none on first view).
+async fn preview_page(db: &PgPool, user: User, id: i64, choices: &[(String, String)]) -> Result<Response, AppError> {
     let album: String = sqlx::query_scalar("SELECT r.title FROM downloads d JOIN release_groups r ON r.id = d.release_group_id WHERE d.id = $1")
         .bind(id)
-        .fetch_one(&s.db)
+        .fetch_one(db)
         .await?;
-    let path = content_path(&s.db, id).await;
+    let path = content_path(db, id).await;
     let plan = match &path {
-        Ok(p) => plan_import(&s.db, id, p).await,
+        Ok(p) => plan_with(db, id, p, choices).await,
         Err(e) => Err(anyhow::anyhow!("{e:#}")),
     };
     let name = path.as_deref().ok().and_then(|p| std::path::Path::new(p).file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -355,13 +361,18 @@ async fn import_preview(user: User, State(s): State<AppState>, Path(id): Path<i6
         Err(e) => (false, Vec::new(), format!("{e:#}")),
     };
     let off = files.iter().filter(|f| f.off).count();
-    render(ImportPage { user: Some(user), id, name, album, upgrade, files, off, error })
+    let renamed = files.iter().filter(|f| f.renamed.is_some()).count();
+    render(ImportPage { user: Some(user), id, name, album, upgrade, files, off, renamed, error })
 }
 
-/// The user confirms a download whose files didn't look like the album: import it as that album.
-async fn import_anyway(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+/// The user confirms a download whose files didn't look like the album: import it as that album,
+/// leaving out the form's `skip:<file>` files. Shows the preview again if nothing would be imported.
+async fn import_anyway(user: User, State(s): State<AppState>, Path(id): Path<i64>, axum::Form(choices): axum::Form<Vec<(String, String)>>) -> Result<Response, AppError> {
     let path = content_path(&s.db, id).await?;
-    finish(&s.db, id, &path, true).await?;
+    if !plan_with(&s.db, id, &path, &choices).await.is_ok_and(|p| !p.files.is_empty()) {
+        return preview_page(&s.db, user, id, &choices).await;
+    }
+    finish(&s.db, id, &path, true, &choices).await?;
     Ok(Redirect::to("/downloads").into_response())
 }
 
@@ -646,7 +657,7 @@ async fn check(db: &PgPool) -> anyhow::Result<()> {
     for (client, t) in items {
         match t.download_id() {
             // Match the client too: another instance may hold a torrent with the same tag.
-            Some(id) if t.done() && waiting.contains(&(id, Some(client))) => finish(db, id, &t.content_path, false).await?,
+            Some(id) if t.done() && waiting.contains(&(id, Some(client))) => finish(db, id, &t.content_path, false, &[]).await?,
             _ => {}
         }
     }
@@ -654,8 +665,8 @@ async fn check(db: &PgPool) -> anyhow::Result<()> {
 }
 
 /// Imports one download and saves the outcome in its row.
-async fn finish(db: &PgPool, id: i64, content_path: &str, force: bool) -> anyhow::Result<()> {
-    let (state, message) = match import(db, id, content_path, force).await {
+async fn finish(db: &PgPool, id: i64, content_path: &str, force: bool, choices: &[(String, String)]) -> anyhow::Result<()> {
+    let (state, message) = match import(db, id, content_path, force, choices).await {
         Ok(Ok((msg, true))) => ("upgrade", msg),
         Ok(Ok((msg, false))) => ("imported", msg),
         Ok(Err(why)) => ("review", why),
@@ -694,6 +705,8 @@ pub(crate) struct Planned {
     tags: Vec<(&'static str, String, String)>,
     /// Not tagged as this album.
     off: bool,
+    /// Why `target` isn't the plain template name: it would have clashed with another file.
+    renamed: Option<String>,
 }
 
 /// What importing a download would do, before anything is written.
@@ -701,7 +714,28 @@ struct Plan {
     rg: i64,
     album: String,
     upgrade: bool,
+    stage: PathBuf,
     files: Vec<Planned>,
+}
+
+/// `plan_import` with the user's choices from the import preview applied.
+async fn plan_with(db: &PgPool, id: i64, content_path: &str, choices: &[(String, String)]) -> anyhow::Result<Plan> {
+    let mut plan = plan_import(db, id, content_path).await?;
+    if !choices.is_empty() {
+        apply_choices(&mut plan, choices)?;
+    }
+    Ok(plan)
+}
+
+/// Drops files the user skipped on the import preview.
+fn apply_choices(plan: &mut Plan, choices: &[(String, String)]) -> anyhow::Result<()> {
+    plan.files.retain(|f| !choices.iter().any(|(n, _)| n.strip_prefix("skip:") == Some(f.from.as_str())));
+    // Staging names carry the file's position.
+    for (i, f) in plan.files.iter_mut().enumerate() {
+        let name = f.target.file_name().context("no file name")?.to_string_lossy();
+        f.to = if plan.upgrade { plan.stage.join(format!("{i:03}-{name}")) } else { f.target.clone() };
+    }
+    Ok(())
 }
 
 /// Reads the download's audio files and works out each one's library path and tag fixes; writes nothing.
@@ -728,6 +762,7 @@ async fn plan_import(db: &PgPool, id: i64, content_path: &str) -> anyhow::Result
     let root = PathBuf::from(library::library_path(db).await?);
     let upgrade: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM files WHERE release_group_id = $1)").bind(rg).fetch_one(db).await?;
     let stage = staging_dir(db, id).await?;
+    let stage2 = stage.clone();
     let template = library::setting(db, "library.rename_template").await?.unwrap_or_else(|| library::DEFAULT_TEMPLATE.into());
     let media: Vec<(i32, Option<String>)> =
         sqlx::query_as("SELECT DISTINCT disc, format FROM tracks WHERE release_group_id = $1").bind(rg).fetch_all(db).await?;
@@ -751,7 +786,7 @@ async fn plan_import(db: &PgPool, id: i64, content_path: &str) -> anyhow::Result
         plan_files(tagged, &root, &stage, &template, &artist, &album2, &mbid, &date, upgrade, &media)
     })
     .await??;
-    Ok(Plan { rg, album, upgrade, files })
+    Ok(Plan { rg, album, upgrade, stage: stage2, files })
 }
 
 /// The pure part of `plan_import`: (path, extension, tags) of each file → where it goes and what tags change.
@@ -768,28 +803,49 @@ fn plan_files(
     upgrade: bool,
     media: &[(i32, Option<String>)],
 ) -> anyhow::Result<Vec<Planned>> {
-    let mut plan = Vec::new();
     // Disc count from MusicBrainz, or from the files' tags when the tracklist isn't cached.
     let discs = media.len().max(tagged.iter().filter_map(|(_, _, t)| t.disc).max().unwrap_or(1) as usize) as i32;
-    let mut taken = std::collections::HashSet::new();
-    for (p, ext, t) in tagged {
-        let stem = std::path::Path::new(&p).file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let render = |t: &library::Tags, ext: &str, track: i32, title: &str| {
         let disc = t.disc.unwrap_or(1);
         let format = media.iter().find(|(d, _)| *d == disc).and_then(|(_, f)| f.as_deref());
         let medium = library::medium(discs, format, disc);
-        let fields = PathFields {
-            artist,
-            album,
-            year: date.get(..4).unwrap_or(""),
-            disc,
-            track: t.track.unwrap_or(0),
-            title: t.title.as_deref().unwrap_or(stem),
-            medium: &medium,
-        };
-        let target = root.join(library::render_path(template, &fields, &ext));
-        // An upgrade may land on the album's old paths; Replace checks those when it runs.
-        anyhow::ensure!(upgrade || !target.exists(), "{} already exists", target.display());
-        anyhow::ensure!(taken.insert(target.clone()), "two files would go to {}", target.display());
+        let fields = PathFields { artist, album, year: date.get(..4).unwrap_or(""), disc, track, title, medium: &medium };
+        root.join(library::render_path(template, &fields, ext))
+    };
+    let stem = |p: &str| std::path::Path::new(p).file_stem().and_then(|s| s.to_str()).unwrap_or("").to_owned();
+    // 1. Missing track numbers come from the file name ("03 - Numb.mp3").
+    let targets: Vec<PathBuf> = tagged
+        .iter()
+        .map(|(p, ext, t)| {
+            let s = stem(p);
+            render(t, ext, t.track.or_else(|| leading_number(&s)).unwrap_or(0), t.title.as_deref().unwrap_or(&s))
+        })
+        .collect();
+    // An upgrade may land on the album's old paths; Replace checks those when it runs.
+    let clashes = |i: usize, t: &PathBuf| targets.iter().enumerate().any(|(j, u)| j != i && u == t) || (!upgrade && t.exists());
+    let mut taken = std::collections::HashSet::new();
+    let mut plan = Vec::new();
+    for (i, (p, ext, t)) in tagged.into_iter().enumerate() {
+        let mut target = targets[i].clone();
+        let mut renamed = None;
+        // 2. Clashing files use their downloaded file name as the title, which is unique within a folder.
+        if clashes(i, &target) {
+            let s = stem(&p);
+            // Without the leading number, which the template already writes.
+            let title = s.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start_matches([' ', '-', '.', '_']);
+            target = render(&t, &ext, t.track.or_else(|| leading_number(&s)).unwrap_or(0), if title.is_empty() { &s } else { title });
+            renamed = Some("named after the downloaded file".to_owned());
+        }
+        // 3. Still taken: number it.
+        let base = target.clone();
+        let mut n = 1;
+        while taken.contains(&target) || (!upgrade && target.exists()) {
+            n += 1;
+            let name = format!("{} ({n}).{ext}", base.file_stem().and_then(|s| s.to_str()).unwrap_or(""));
+            target = base.with_file_name(name);
+            renamed = Some(format!("numbered ({n}), another file has the same name"));
+        }
+        taken.insert(target.clone());
         let name = target.file_name().context("no file name")?.to_string_lossy();
         let to = if upgrade { stage.join(format!("{:03}-{name}", plan.len())) } else { target.clone() };
         let tags = [("Album artist", &t.album_artist, artist), ("Album", &t.album, album)]
@@ -797,20 +853,32 @@ fn plan_files(
             .filter(|(_, cur, new)| cur.as_deref() != Some(*new))
             .map(|(k, cur, new)| (k, cur.clone().unwrap_or_default(), new.to_owned()))
             .collect();
-        plan.push(Planned { off: !belongs(&t, album, mbid), from: p, to, target, tags });
+        plan.push(Planned { off: !belongs(&t, album, mbid), from: p, to, target, tags, renamed });
     }
     Ok(plan)
+}
+
+/// "03 - Numb" → 3; the track number a file name starts with, if any.
+fn leading_number(stem: &str) -> Option<i32> {
+    let digits: String = stem.trim_start().chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok().filter(|&n| n > 0 && digits.len() <= 3)
 }
 
 /// Hardlinks the download's audio files into the library under the rename template, so the torrent keeps
 /// seeding. Ok(Err(why)) = not imported because the files don't look like the album (unless `force`).
 /// When the album already has files it's an upgrade: the files go to a staging folder instead and wait
 /// for Replace (Ok(Ok((msg, true)))), so the library is never touched without confirmation.
-async fn import(db: &PgPool, id: i64, content_path: &str, force: bool) -> anyhow::Result<Result<(String, bool), String>> {
-    let Plan { rg, album, upgrade, files } = plan_import(db, id, content_path).await?;
+async fn import(db: &PgPool, id: i64, content_path: &str, force: bool, choices: &[(String, String)]) -> anyhow::Result<Result<(String, bool), String>> {
+    let Plan { rg, album, upgrade, files, .. } = plan_with(db, id, content_path, choices).await?;
+    anyhow::ensure!(!files.is_empty(), "every file was skipped");
     let off = files.iter().filter(|f| f.off).count();
     if !force && off > 0 {
         return Ok(Err(format!("{off} of {} files are not tagged as {album}", files.len())));
+    }
+    // Auto-renamed paths wait for the user to check them on the import preview.
+    let renamed = files.iter().filter(|f| f.renamed.is_some()).count();
+    if !force && renamed > 0 {
+        return Ok(Err(format!("{renamed} files would have had the same name and were renamed; check the new names before importing")));
     }
     let (msg, staged, targets) = tokio::task::spawn_blocking(move || {
         for f in &files {
@@ -1049,6 +1117,18 @@ mod tests {
         assert!(plan[1].off);
         let up = super::plan_files(files(), root, Path::new("/stage"), "{artist}/{album}/{track} {title}", "A", "Album", "x", "2001", true, &[]).unwrap();
         assert_eq!(up[1].to, Path::new("/stage/001-02 T2.flac"));
+        // Same title, no track number: the track comes from the file name, then clashes are named after the file, then numbered.
+        let notrack = |p: &str| (p.to_owned(), "mp3".to_owned(), Tags { album: Some("Album".into()), title: Some("Same".into()), ..Default::default() });
+        let same = vec![notrack("/dl/03 - a.mp3"), notrack("/dl/03 - b.mp3"), notrack("/x/03 - b.mp3"), notrack("/dl/04 c.mp3")];
+        let plan = super::plan_files(same, root, Path::new("/stage"), "{artist}/{album}/{track} {title}", "A", "Album", "x", "2001", false, &[]).unwrap();
+        let names: Vec<_> = plan.iter().map(|f| f.target.strip_prefix(root).unwrap().to_str().unwrap().to_owned()).collect();
+        assert_eq!(names, ["A/Album/03 a.mp3", "A/Album/03 b.mp3", "A/Album/03 b (2).mp3", "A/Album/04 Same.mp3"]);
+        assert!(plan[3].renamed.is_none() && plan.iter().take(3).all(|f| f.renamed.is_some()));
+        assert_eq!(super::leading_number("12. x"), Some(12));
+        assert_eq!(super::leading_number("2003 live"), None);
+        let mut plan = super::Plan { rg: 1, album: "Album".into(), upgrade: false, stage: "/stage".into(), files: plan };
+        super::apply_choices(&mut plan, &[("skip:/dl/03 - a.mp3".to_owned(), "on".to_owned())]).unwrap();
+        assert_eq!(plan.files.len(), 3);
     }
 
     #[test]
