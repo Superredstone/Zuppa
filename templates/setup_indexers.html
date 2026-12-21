@@ -76,7 +76,7 @@
     <footer class="modal-card-foot is-justify-content-flex-end">
       <div class="buttons">
           {% if form.id != 0 %}<a class="button is-text" href="/setup/indexers">Cancel</a>{% else %}<button type="button" class="button is-text" data-close>Cancel</button>{% endif %}
-          <button type="button" class="button" hx-post="/setup/indexers" hx-vals='{"action": "test"}' hx-target="#test-result" hx-select="#test-result" hx-swap="outerHTML" hx-select-oob="#sources"><span class="icon"><i class="fas fa-plug"></i></span><span>Test</span></button>
+          <button type="button" class="button" hx-disabled-elt="this" hx-on::before-request="this.classList.add('is-loading')" hx-on::after-request="this.classList.remove('is-loading')" hx-post="/setup/indexers" hx-vals='{"action": "test"}' hx-target="#test-result" hx-select="#test-result" hx-swap="outerHTML" hx-select-oob="#sources"><span class="icon"><i class="fas fa-plug"></i></span><span>Test</span></button>
           <button class="button is-primary" name="action" value="save"><span class="icon"><i class="fas fa-floppy-disk"></i></span><span>Save</span></button>
       </div>
     </footer>
