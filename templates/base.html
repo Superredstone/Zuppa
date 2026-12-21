@@ -19,6 +19,13 @@
     .image img { object-fit: cover; height: 100%; } /* covers fill their square without stretching */
     .text-break { word-break: break-all; }
     .table-fixed { table-layout: fixed; }
+    /* flat modals: one surface, thin border, no shadow, soft blurred backdrop */
+    .modal-background { background-color: hsla(var(--bulma-scheme-h), var(--bulma-scheme-s), 10%, 0.5); backdrop-filter: blur(3px); }
+    .modal-card { box-shadow: none; border: 1px solid var(--bulma-border-weak); border-radius: var(--bulma-radius-large); }
+    .modal-card-head, .modal-card-foot { background-color: var(--bulma-scheme-main); border: 0; box-shadow: none; }
+    .modal-card-head { padding-bottom: 0.5rem; }
+    .modal-card-foot { padding-top: 0.75rem; }
+    .modal-card-title { font-size: 1.25rem; font-weight: 600; }
     .modal-card.is-wide { width: 90vw; max-width: 1200px; }
     .app-sidebar { min-height: calc(100vh - 3.25rem); border-right: 1px solid var(--bulma-border-weak); }
     .app-sidebar .menu { width: 13rem; }
