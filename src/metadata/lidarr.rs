@@ -114,6 +114,12 @@ pub async fn search_albums(q: &str) -> anyhow::Result<Vec<AlbumHit>> {
 }
 
 /// The artist and its official albums, EPs and singles.
+/// Every image SkyHook has for the artist, as (kind, URL): Poster, Fanart, Banner, Logo...
+pub async fn artist_images(mbid: &uuid::Uuid) -> anyhow::Result<Vec<(String, String)>> {
+    let a: LArtist = get(&format!("artist/{mbid}"), &[]).await?;
+    Ok(a.images.into_iter().map(|i| (i.kind, i.url)).collect())
+}
+
 pub async fn artist(mbid: &uuid::Uuid) -> anyhow::Result<(Artist, Vec<ReleaseGroup>)> {
     let mut a: LArtist = get(&format!("artist/{mbid}"), &[]).await?;
     let groups = std::mem::take(&mut a.albums)

@@ -44,7 +44,10 @@ pub fn routes() -> Router<AppState> {
         .route("/artists/{id}/monitor", post(monitor_artist))
         .route("/albums/{id}/delete", post(delete_album))
         .route("/files/{id}/delete", post(delete_song))
-        .route("/artists/image/{mbid}", get(artist_image))
+        .route("/artists/photo/{mbid}", get(artist_image))
+        .route("/artists/{id}/photos", get(photo_modal))
+        .route("/artists/{id}/photos/list", get(photo_list))
+        .route("/artists/{id}/photo", post(set_photo).layer(axum::extract::DefaultBodyLimit::max(MAX_COVER + 64 * 1024)))
         .route("/covers/{mbid}", get(album_cover))
         .route("/albums/{id}", get(album))
         .route("/albums/{id}/monitor", post(toggle_monitor))
@@ -166,7 +169,7 @@ struct AddForm {
 async fn artist_image(_: User, headers: axum::http::HeaderMap, State(s): State<AppState>, Path(mbid): Path<Uuid>) -> Result<Response, AppError> {
     let lidarr = metadata::use_lidarr(&s.db).await?;
     cached_image(&headers, &s.db, format!("artist:{mbid}"), async {
-        let url = if lidarr { lidarr::artist(&mbid).await?.0.image } else { mb::artist_image(&mbid).await? };
+        let url = if lidarr { lidarr::artist(&mbid).await?.0.image } else { mb::artist_image(&mbid, 128).await? };
         Ok(match url {
             Some(url) => mb::download(&url).await?,
             None => None,
@@ -272,59 +275,171 @@ async fn cover_list(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> 
     }
 }
 
-/// Sets the album cover from a picked release (`release`) or an uploaded `file`; with `write`, also replaces
-/// `cover.jpg`/`.png` in the album folders (removed first, so a hardlinked torrent copy is left alone).
-async fn set_cover(_: User, State(s): State<AppState>, Path(id): Path<i64>, mut form: axum::extract::Multipart) -> Result<Response, AppError> {
-    let (mut release, mut file, mut write) = (None, None, false);
+/// The cover/photo form: a picked `choice` (release id or candidate index), an uploaded `file`, and `write`.
+struct ImageForm {
+    choice: Option<String>,
+    file: Option<Vec<u8>>,
+    write: bool,
+}
+
+async fn read_image_form(mut form: axum::extract::Multipart) -> Result<ImageForm, AppError> {
+    let mut f = ImageForm { choice: None, file: None, write: false };
     while let Some(field) = form.next_field().await? {
         match field.name() {
-            Some("release") => release = Some(field.text().await?),
-            Some("file") => file = Some(field.bytes().await?),
-            Some("write") => write = true,
+            Some("choice") => f.choice = Some(field.text().await?).filter(|c| !c.is_empty()),
+            Some("file") => f.file = Some(field.bytes().await?.to_vec()).filter(|b| !b.is_empty()),
+            Some("write") => f.write = true,
             _ => {}
         }
     }
-    // 200 so htmx swaps the message into the modal (it ignores 4xx bodies); the text is fixed, never user input.
-    let bad = |m: &str| Ok(axum::response::Html(format!(r#"<div class="notification is-danger mt-4">{m}</div>"#)).into_response());
-    let data = match (file.filter(|f| !f.is_empty()), release.filter(|r| !r.is_empty())) {
-        (Some(f), _) => f.to_vec(),
-        (None, Some(r)) => {
-            let Ok(r) = r.parse::<Uuid>() else { return bad("Unknown release.") };
-            match mb::download(&format!("https://coverartarchive.org/release/{r}/front-500")).await? {
-                Some((d, _)) => d,
-                None => return bad("That release has no front cover."),
-            }
-        }
-        (None, None) => return bad("Pick a cover or choose a file."),
-    };
+    Ok(f)
+}
+
+/// An error shown inside the modal: 200 so htmx swaps it in (it ignores 4xx bodies); the text is fixed, never user input.
+fn image_error(m: &str) -> Response {
+    axum::response::Html(format!(r#"<div class="notification is-danger mt-4">{m}</div>"#)).into_response()
+}
+
+/// Checks the image and keeps it as the manual image under `key`; `Err` is the message to show.
+async fn save_manual(db: &PgPool, key: String, data: &[u8]) -> Result<Result<&'static str, &'static str>, AppError> {
     if data.len() > MAX_COVER {
-        return bad("The image is larger than 10 MB.");
+        return Ok(Err("The image is larger than 10 MB."));
     }
-    let Some(ct) = image_type(&data) else { return bad("Only JPEG and PNG images can be used.") };
-    let mbid: Uuid = sqlx::query_scalar("SELECT mbid FROM release_groups WHERE id = $1").bind(id).fetch_one(&s.db).await?;
+    let Some(ct) = image_type(data) else { return Ok(Err("Only JPEG and PNG images can be used.")) };
     sqlx::query(
         "INSERT INTO images (key, data, content_type, manual) VALUES ($1, $2, $3, true)
          ON CONFLICT (key) DO UPDATE SET data = $2, content_type = $3, manual = true",
     )
-    .bind(format!("cover:{mbid}"))
-    .bind(&data)
+    .bind(key)
+    .bind(data)
     .bind(ct)
-    .execute(&s.db)
+    .execute(db)
     .await?;
-    if write {
-        let name = if ct == "image/png" { "cover.png" } else { "cover.jpg" };
-        for d in album_dirs(&s.db, id).await? {
-            for old in ["cover.jpg", "cover.jpeg", "cover.png"] {
-                match std::fs::remove_file(d.join(old)) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).with_context(|| format!("removing {}", d.join(old).display()))?,
-                    _ => {}
-                }
+    Ok(Ok(ct))
+}
+
+/// Writes `<stem>.jpg`/`.png` into each folder, removing any `<stem>.*` image first so a hardlinked torrent copy is left alone.
+fn replace_image(dirs: &[std::path::PathBuf], stem: &str, ct: &str, data: &[u8]) -> anyhow::Result<()> {
+    let name = format!("{stem}.{}", if ct == "image/png" { "png" } else { "jpg" });
+    for d in dirs {
+        for ext in ["jpg", "jpeg", "png"] {
+            let old = d.join(format!("{stem}.{ext}"));
+            match std::fs::remove_file(&old) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).with_context(|| format!("removing {}", old.display()))?,
+                _ => {}
             }
-            std::fs::write(d.join(name), &data).with_context(|| format!("writing {}", d.join(name).display()))?;
         }
+        std::fs::write(d.join(&name), data).with_context(|| format!("writing {}", d.join(&name).display()))?;
+    }
+    Ok(())
+}
+
+/// Sets the album cover from a picked release (`choice`) or an uploaded `file`; with `write`, also replaces
+/// `cover.jpg`/`.png` in the album folders.
+async fn set_cover(_: User, State(s): State<AppState>, Path(id): Path<i64>, form: axum::extract::Multipart) -> Result<Response, AppError> {
+    let f = read_image_form(form).await?;
+    let data = match (f.file, f.choice) {
+        (Some(d), _) => d,
+        (None, Some(r)) => {
+            let Ok(r) = r.parse::<Uuid>() else { return Ok(image_error("Unknown release.")) };
+            match mb::download(&format!("https://coverartarchive.org/release/{r}/front-500")).await? {
+                Some((d, _)) => d,
+                None => return Ok(image_error("That release has no front cover.")),
+            }
+        }
+        (None, None) => return Ok(image_error("Pick a cover or choose a file.")),
+    };
+    let mbid: Uuid = sqlx::query_scalar("SELECT mbid FROM release_groups WHERE id = $1").bind(id).fetch_one(&s.db).await?;
+    let ct = match save_manual(&s.db, format!("cover:{mbid}"), &data).await? {
+        Ok(ct) => ct,
+        Err(m) => return Ok(image_error(m)),
+    };
+    if f.write {
+        replace_image(&album_dirs(&s.db, id).await?, "cover", ct, &data)?;
         crate::notify::library_changed(&s.db);
     }
     Ok(([("HX-Redirect", format!("/albums/{id}"))], "").into_response())
+}
+
+/// Photos offered for an artist: every SkyHook image plus the Wikidata/Commons photo, each best effort.
+async fn photo_candidates(mbid: &Uuid) -> Vec<(String, String)> {
+    let mut out = lidarr::artist_images(mbid).await.unwrap_or_else(|e| {
+        tracing::warn!("listing artist images: {e:#}");
+        Vec::new()
+    });
+    match mb::artist_image(mbid, 500).await {
+        Ok(Some(url)) => out.push(("Wikimedia Commons".into(), url)),
+        Ok(None) => {}
+        Err(e) => tracing::warn!("listing artist images: {e:#}"),
+    }
+    out
+}
+
+/// Artist folders: the folders holding its album folders, never the library root itself.
+async fn artist_dirs(db: &PgPool, id: i64) -> Result<Vec<std::path::PathBuf>, sqlx::Error> {
+    let root = std::path::PathBuf::from(library_path(db).await?);
+    let albums: Vec<i64> = sqlx::query_scalar("SELECT id FROM release_groups WHERE artist_id = $1").bind(id).fetch_all(db).await?;
+    let mut dirs = Vec::new();
+    for a in albums {
+        dirs.extend(album_dirs(db, a).await?.into_iter().filter_map(|d| d.parent().map(std::path::Path::to_path_buf)));
+    }
+    dirs.retain(|d| d.starts_with(&root) && *d != root);
+    dirs.sort();
+    dirs.dedup();
+    Ok(dirs)
+}
+
+#[derive(Template)]
+#[template(path = "artist_photos.html")]
+struct PhotoModal {
+    id: i64,
+    folders: usize,
+}
+
+#[derive(Template)]
+#[template(path = "artist_photos_list.html")]
+struct PhotoList {
+    photos: Vec<(String, String)>,
+}
+
+async fn photo_modal(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+    render(PhotoModal { id, folders: artist_dirs(&s.db, id).await?.len() })
+}
+
+async fn photo_list(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+    let mbid: Uuid = sqlx::query_scalar("SELECT mbid FROM artists WHERE id = $1").bind(id).fetch_one(&s.db).await?;
+    render(PhotoList { photos: photo_candidates(&mbid).await })
+}
+
+/// Sets the artist photo from a candidate (`choice` = its index, so only URLs we listed get fetched) or an
+/// uploaded `file`; with `write`, also replaces `artist.jpg`/`.png` in the artist folders.
+async fn set_photo(_: User, State(s): State<AppState>, Path(id): Path<i64>, form: axum::extract::Multipart) -> Result<Response, AppError> {
+    let f = read_image_form(form).await?;
+    let mbid: Uuid = sqlx::query_scalar("SELECT mbid FROM artists WHERE id = $1").bind(id).fetch_one(&s.db).await?;
+    let data = match (f.file, f.choice) {
+        (Some(d), _) => d,
+        (None, Some(c)) => {
+            let url = match c.parse::<usize>() {
+                Ok(i) => photo_candidates(&mbid).await.into_iter().nth(i).map(|(_, u)| u),
+                Err(_) => None,
+            };
+            let Some(url) = url else { return Ok(image_error("That photo is no longer available.")) };
+            match mb::download(&url).await? {
+                Some((d, _)) => d,
+                None => return Ok(image_error("That photo is no longer available.")),
+            }
+        }
+        (None, None) => return Ok(image_error("Pick a photo or choose a file.")),
+    };
+    let ct = match save_manual(&s.db, format!("artist:{mbid}"), &data).await? {
+        Ok(ct) => ct,
+        Err(m) => return Ok(image_error(m)),
+    };
+    if f.write {
+        replace_image(&artist_dirs(&s.db, id).await?, "artist", ct, &data)?;
+        crate::notify::library_changed(&s.db);
+    }
+    Ok(([("HX-Redirect", format!("/artists/{id}"))], "").into_response())
 }
 
 async fn add_artist(_: User, State(s): State<AppState>, Form(f): Form<AddForm>) -> Result<Response, AppError> {

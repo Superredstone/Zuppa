@@ -28,7 +28,7 @@ pub struct Artist {
     #[serde(default)]
     pub disambiguation: String,
     pub country: Option<String>,
-    /// Thumbnail URL when the source has one (Lidarr); MusicBrainz falls back to `/artists/image/{id}`.
+    /// Thumbnail URL when the source has one (Lidarr); MusicBrainz falls back to `/artists/photo/{id}`.
     #[serde(skip)]
     pub image: Option<String>,
 }
@@ -159,7 +159,7 @@ pub async fn release_groups(mbid: &uuid::Uuid) -> anyhow::Result<Vec<ReleaseGrou
 
 /// Artist photo URL: the Wikidata item with this MusicBrainz ID (P434), its image (P18) on Commons.
 /// Skips MusicBrainz so images don't queue behind its 1 req/s limit.
-pub async fn artist_image(mbid: &uuid::Uuid) -> anyhow::Result<Option<String>> {
+pub async fn artist_image(mbid: &uuid::Uuid, width: u32) -> anyhow::Result<Option<String>> {
     let search: serde_json::Value = HTTP
         .get("https://www.wikidata.org/w/api.php")
         .query(&[
@@ -186,7 +186,7 @@ pub async fn artist_image(mbid: &uuid::Uuid) -> anyhow::Result<Option<String>> {
     Ok(entity["entities"][&qid]["claims"]["P18"][0]["mainsnak"]["datavalue"]["value"]
         .as_str()
         .map(|file| {
-            let mut u = reqwest::Url::parse("https://commons.wikimedia.org/wiki/Special:FilePath/?width=128").unwrap();
+            let mut u = reqwest::Url::parse(&format!("https://commons.wikimedia.org/wiki/Special:FilePath/?width={width}")).unwrap();
             u.path_segments_mut().unwrap().pop().push(&file.replace(' ', "_"));
             u.to_string()
         }))

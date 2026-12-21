@@ -1,0 +1,14 @@
+{% if photos.is_empty() %}
+<p class="has-text-grey">No photos found for this artist. You can still upload one.</p>
+{% else %}
+<div class="columns is-multiline is-mobile">
+  {% for (kind, url) in photos %}
+  <div class="column is-half-mobile is-one-quarter-tablet is-2-desktop">
+    <label class="box p-2 is-clickable">
+      <figure class="image is-square"><img src="{{ url }}" alt="{{ kind }}" loading="lazy"></figure>
+      <span class="radio is-size-7 mt-2"><input type="radio" name="choice" value="{{ loop.index0 }}"> {{ kind }}</span>
+    </label>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
