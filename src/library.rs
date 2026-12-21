@@ -2307,6 +2307,9 @@ pub(crate) fn apply_one(r: &PreviewRow) -> anyhow::Result<()> {
             tf.insert_tag(Tag::new(tf.primary_tag_type()));
         }
         break_hardlink(from)?;
+        if tf.file_type() == lofty::file::FileType::Mpeg {
+            strip_leading_padding(from)?;
+        }
         let tag = tf.primary_tag_mut().context("no tag")?;
         for (k, _, new) in &r.tags {
             let key = if *k == "Album" { ItemKey::AlbumTitle } else { ItemKey::AlbumArtist };
@@ -2320,7 +2323,7 @@ pub(crate) fn apply_one(r: &PreviewRow) -> anyhow::Result<()> {
             i.set_lang(lofty::tag::items::UNKNOWN_LANGUAGE);
             tag.push(i);
         }
-        tag.save_to_path(from, WriteOptions::default()).context("writing tags")?;
+        tf.save_to_path(from, WriteOptions::default()).context("writing tags")?;
     }
     if let Some(to) = &r.to {
         let to = std::path::Path::new(to);
@@ -2340,6 +2343,17 @@ fn break_hardlink(path: &std::path::Path) -> anyhow::Result<()> {
         let tmp = path.with_extension("zuppa-tmp");
         std::fs::copy(path, &tmp).context("copying hardlinked file")?;
         std::fs::rename(&tmp, path).context("replacing hardlinked file")?;
+    }
+    Ok(())
+}
+
+/// Drops NUL bytes before an MP3's first frame: lofty sniffs the content when writing and can't tell the format otherwise.
+/// Call only after break_hardlink, so the torrent's copy is untouched.
+fn strip_leading_padding(path: &std::path::Path) -> anyhow::Result<()> {
+    let data = std::fs::read(path).context("reading file")?;
+    let n = data.iter().take_while(|b| **b == 0).count();
+    if n > 0 && n < data.len() {
+        std::fs::write(path, &data[n..]).context("removing padding")?;
     }
     Ok(())
 }
@@ -2491,6 +2505,28 @@ mod tests {
         assert_eq!(t.year.as_deref(), Some("1999"));
         assert_eq!(t.track, Some(3));
         assert_eq!(t.album_artist, None);
+    }
+
+    /// MP3s with NUL padding before the first frame read fine but failed to save ("no format could be determined").
+    #[test]
+    fn apply_one_tags_padded_mp3() {
+        let p = std::env::temp_dir().join(format!("zuppa-pad-{}.mp3", std::process::id()));
+        let mut data = vec![0u8; 1024];
+        for _ in 0..10 {
+            // MPEG-1 Layer III, 128 kbps, 44.1 kHz: 417-byte frames.
+            data.extend([0xFF, 0xFB, 0x90, 0x64]);
+            data.extend([0u8; 413]);
+        }
+        std::fs::write(&p, &data).unwrap();
+        let r = super::PreviewRow { from: p.to_string_lossy().into(), to: None, tags: vec![("Album", String::new(), "New".into())], confidence: 1.0 };
+        let res = super::apply_one(&r);
+        let album = lofty::read_from_path(&p).ok().and_then(|f| {
+            use lofty::prelude::*;
+            f.primary_tag().and_then(|t| t.album().map(|a| a.to_string()))
+        });
+        std::fs::remove_file(&p).unwrap();
+        res.unwrap();
+        assert_eq!(album.as_deref(), Some("New"));
     }
 
     #[test]
