@@ -40,7 +40,7 @@
 {% else %}
 <div class="columns is-multiline is-mobile album-view" data-view="cards">
   {% for a in albums %}
-  <div class="album-item column is-half-mobile is-one-third-tablet is-one-quarter-desktop is-2-widescreen" data-text="{{ a.title|lower }} {{ a.first_release_date|truncate(4) }} {{ a.primary_type|lower }}">
+  <div class="album-item column is-half-mobile is-one-third-tablet is-one-quarter-desktop is-2-widescreen" data-text="{{ a.title|lower }} {{ a.first_release_date.get(..4).unwrap_or(a.first_release_date.as_str()) }} {{ a.primary_type|lower }}">
     <div class="card">
       <div class="card-image">
         <a href="/albums/{{ a.id }}-{{ crate::library::slug(a.title) }}"><figure class="image is-square">
@@ -49,7 +49,7 @@
       </div>
       <div class="card-content p-3">
         <p class="has-text-weight-semibold is-size-6" title="{{ a.title }}"><a href="/albums/{{ a.id }}-{{ crate::library::slug(a.title) }}">{{ a.title }}</a></p>
-        <p class="is-size-7 has-text-grey mb-2">{{ a.first_release_date|truncate(4) }} · {{ a.primary_type }}</p>
+        <p class="is-size-7 has-text-grey mb-2">{{ a.first_release_date.get(..4).unwrap_or(a.first_release_date.as_str()) }} · {{ a.primary_type }}</p>
         <div class="tags">
           {% if a.files > 0 %}<span class="tag is-success">{{ a.files }} files</span>{% else %}<span class="tag">No files</span>{% endif %}
         </div>
@@ -72,10 +72,10 @@
     <thead><tr><th></th><th>Title</th><th>Year</th><th>Type</th><th>Files</th><th>Monitored</th></tr></thead>
     <tbody>
       {% for a in albums %}
-      <tr class="album-item" data-text="{{ a.title|lower }} {{ a.first_release_date|truncate(4) }} {{ a.primary_type|lower }}">
+      <tr class="album-item" data-text="{{ a.title|lower }} {{ a.first_release_date.get(..4).unwrap_or(a.first_release_date.as_str()) }} {{ a.primary_type|lower }}">
         <td style="width: 48px"><figure class="image is-32x32"><img src="/albums/cover/{{ a.mbid }}" alt="" loading="lazy" onerror="this.remove()"></figure></td>
         <td><a href="/albums/{{ a.id }}-{{ crate::library::slug(a.title) }}">{{ a.title }}</a></td>
-        <td>{{ a.first_release_date|truncate(4) }}</td>
+        <td>{{ a.first_release_date.get(..4).unwrap_or(a.first_release_date.as_str()) }}</td>
         <td>{{ a.primary_type }}</td>
         <td>{% if a.files > 0 %}<span class="tag is-success">{{ a.files }} files</span>{% else %}<span class="tag">No files</span>{% endif %}</td>
         <td>

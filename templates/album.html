@@ -14,7 +14,7 @@
   </figure>
   <div class="media-content">
     <h1 class="title">{{ album.title }}</h1>
-    <p class="subtitle is-6 has-text-grey">{{ artist }} · {{ album.first_release_date|truncate(4) }} · {{ album.primary_type }}</p>
+    <p class="subtitle is-6 has-text-grey">{{ artist }} · {{ album.first_release_date.get(..4).unwrap_or(album.first_release_date.as_str()) }} · {{ album.primary_type }}</p>
     <div class="buttons">
       <form method="post" action="/albums/{{ album.id }}/monitor">
         {% if album.monitored %}
@@ -47,13 +47,14 @@
 {% else %}
 <div class="table-container">
   <table class="table is-fullwidth is-hoverable">
-    <thead><tr><th>Disc</th><th>#</th><th>Title</th><th>Status</th><th>Path</th><th></th></tr></thead>
+    <thead><tr><th>Disc</th><th>#</th><th>Title</th><th>Length</th><th>Status</th><th>Path</th><th></th></tr></thead>
     <tbody>
       {% for t in rows %}
       <tr>
         <td>{% if let Some(d) = t.disc %}{{ d }}{% endif %}</td>
         <td>{% if let Some(n) = t.track %}{{ n }}{% endif %}</td>
         <td>{{ t.title }}</td>
+        <td>{{ t.length() }}</td>
         {% if let Some((format, path, file_id)) = t.file %}
         <td><span class="tag is-success">{{ format }}</span></td>
         <td class="is-size-7 has-text-grey">{{ path }}</td>
