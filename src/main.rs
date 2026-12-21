@@ -111,7 +111,11 @@ async fn main() -> anyhow::Result<()> {
 
     let bind = std::env::var("BIND").unwrap_or_else(|_| "0.0.0.0:8080".into());
     tracing::info!("listening on {bind}");
-    axum::serve(tokio::net::TcpListener::bind(bind).await?, app).await?;
+    axum::serve(
+        tokio::net::TcpListener::bind(bind).await?,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
 

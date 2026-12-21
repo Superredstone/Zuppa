@@ -12,6 +12,7 @@ use axum::{
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use serde::Deserialize;
+use std::{net::IpAddr, time::{Duration, Instant}};
 use uuid::Uuid;
 
 use crate::{AppError, AppState, render};
@@ -79,9 +80,12 @@ async fn login_page(State(s): State<AppState>) -> Result<Response, AppError> {
 
 async fn login(
     State(s): State<AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: axum::http::HeaderMap,
     jar: CookieJar,
     Form(c): Form<Credentials>,
 ) -> Result<Response, AppError> {
+    let ip = client_ip(peer.ip(), &headers, *TRUST_PROXY);
     let row: Option<(i64, String)> =
         sqlx::query_as("SELECT id, password_hash FROM users WHERE username = $1")
             .bind(c.username.trim())
@@ -90,30 +94,63 @@ async fn login(
     let Some((user_id, hash)) = row else {
         return render(LoginPage { user: None, setup: false, error: Some("Wrong username or password.") });
     };
-    let now = std::time::Instant::now();
-    if locked(&FAILS.lock().unwrap(), user_id, now) {
+    let now = Instant::now();
+    if locked(&FAILS.lock().unwrap(), user_id, ip, now) {
         return render(LoginPage { user: None, setup: false, error: Some("Too many failed attempts. Try again in a minute.") });
     }
     if !tokio::task::spawn_blocking(move || verify(&c.password, &hash)).await? {
         let mut fails = FAILS.lock().unwrap();
-        let e = fails.entry(user_id).or_insert((0, now));
+        fails.retain(|_, &mut (_, last)| now.duration_since(last) < ACCOUNT_WINDOW);
+        let e = fails.entry((user_id, ip)).or_insert((0, now));
         *e = (e.0 + 1, now);
         return render(LoginPage { user: None, setup: false, error: Some("Wrong username or password.") });
     }
-    FAILS.lock().unwrap().remove(&user_id);
+    FAILS.lock().unwrap().remove(&(user_id, ip));
 
     start_session(&s, jar, user_id, "/").await
 }
 
-/// Failed logins per existing user id: (count, last failure). Only real users are keyed, so the map stays small.
-static FAILS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<i64, (u32, std::time::Instant)>>> =
-    std::sync::LazyLock::new(Default::default);
-const MAX_FAILS: u32 = 5;
-const LOCKOUT: std::time::Duration = std::time::Duration::from_secs(60);
+type Fails = std::collections::HashMap<(i64, IpAddr), (u32, Instant)>;
 
-/// After MAX_FAILS wrong passwords, refuse that user for LOCKOUT after each further failure (~5 guesses a minute).
-fn locked(fails: &std::collections::HashMap<i64, (u32, std::time::Instant)>, user_id: i64, now: std::time::Instant) -> bool {
-    fails.get(&user_id).is_some_and(|&(n, last)| n >= MAX_FAILS && now.duration_since(last) < LOCKOUT)
+/// Failed logins per (existing user id, client IP): (count, last failure). Entries older than
+/// ACCOUNT_WINDOW are pruned on each failure, so the map stays small.
+static FAILS: std::sync::LazyLock<std::sync::Mutex<Fails>> = std::sync::LazyLock::new(Default::default);
+const MAX_FAILS: u32 = 5;
+const LOCKOUT: Duration = Duration::from_secs(60);
+/// Backstop against many IPs: this many failures on one account within ACCOUNT_WINDOW lock it from everywhere.
+const ACCOUNT_MAX: u32 = 100;
+const ACCOUNT_WINDOW: Duration = Duration::from_secs(15 * 60);
+
+/// `TRUST_PROXY=true`: take the client IP from the reverse proxy's `X-Forwarded-For`.
+static TRUST_PROXY: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var("TRUST_PROXY").is_ok_and(|v| v == "true" || v == "1"));
+
+/// After MAX_FAILS wrong passwords from one IP, refuse that IP for LOCKOUT after each further failure;
+/// after ACCOUNT_MAX recent failures from any IPs, refuse the account everywhere.
+fn locked(fails: &Fails, user_id: i64, ip: IpAddr, now: Instant) -> bool {
+    let pair = fails.get(&(user_id, ip)).is_some_and(|&(n, last)| n >= MAX_FAILS && now.duration_since(last) < LOCKOUT);
+    let account: u32 = fails
+        .iter()
+        .filter(|((u, _), (_, last))| *u == user_id && now.duration_since(*last) < ACCOUNT_WINDOW)
+        .map(|(_, (n, _))| n)
+        .sum();
+    pair || account >= ACCOUNT_MAX
+}
+
+/// The socket peer, or with `trust_proxy` the last `X-Forwarded-For` entry (the address our proxy saw).
+/// Earlier entries are client-supplied and never trusted.
+fn client_ip(peer: IpAddr, headers: &axum::http::HeaderMap, trust_proxy: bool) -> IpAddr {
+    if !trust_proxy {
+        return peer;
+    }
+    headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .next_back()
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.rsplit(',').next())
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(peer)
 }
 
 /// Creates a session for `user_id`, sets the cookie and redirects to `to`.
@@ -198,14 +235,32 @@ mod tests {
     }
 
     #[test]
-    fn lockout_after_max_fails() {
-        let now = std::time::Instant::now();
-        let mut m = std::collections::HashMap::new();
-        m.insert(1, (super::MAX_FAILS - 1, now));
-        assert!(!super::locked(&m, 1, now));
-        m.insert(1, (super::MAX_FAILS, now));
-        assert!(super::locked(&m, 1, now));
-        assert!(!super::locked(&m, 1, now + super::LOCKOUT));
-        assert!(!super::locked(&m, 2, now));
+    fn lockout_per_ip_and_account() {
+        use super::*;
+        let now = Instant::now();
+        let (a, b): (IpAddr, IpAddr) = ("10.0.0.1".parse().unwrap(), "10.0.0.2".parse().unwrap());
+        let mut m = Fails::new();
+        m.insert((1, a), (MAX_FAILS - 1, now));
+        assert!(!locked(&m, 1, a, now));
+        m.insert((1, a), (MAX_FAILS, now));
+        assert!(locked(&m, 1, a, now));
+        assert!(!locked(&m, 1, a, now + LOCKOUT));
+        assert!(!locked(&m, 1, b, now), "another IP still gets in");
+        assert!(!locked(&m, 2, a, now), "another account still gets in");
+        for i in 0..ACCOUNT_MAX {
+            m.insert((1, IpAddr::from([192, 168, (i / 256) as u8, i as u8])), (1, now));
+        }
+        assert!(locked(&m, 1, b, now), "account ceiling locks every IP");
+        assert!(!locked(&m, 1, b, now + ACCOUNT_WINDOW));
+    }
+
+    #[test]
+    fn client_ip_trusts_only_last_forwarded() {
+        let peer: std::net::IpAddr = "172.17.0.1".parse().unwrap();
+        let mut h = axum::http::HeaderMap::new();
+        h.insert("x-forwarded-for", "6.6.6.6, 1.2.3.4".parse().unwrap());
+        assert_eq!(super::client_ip(peer, &h, false), peer);
+        assert_eq!(super::client_ip(peer, &h, true), "1.2.3.4".parse::<std::net::IpAddr>().unwrap());
+        assert_eq!(super::client_ip(peer, &axum::http::HeaderMap::new(), true), peer);
     }
 }
