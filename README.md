@@ -20,11 +20,11 @@ Find music, download it through torrents (qBittorrent) or Soulseek (slskd), then
 - 🎤 **Artists** from MusicBrainz, with per-album monitoring
 - 🔎 **Search** any number of Torznab indexers (Prowlarr/Jackett, each Prowlarr with its own picked sources) and Soulseek via slskd
 - ⬇️ **Download** through any number of clients (qBittorrent, slskd), with a live Downloads page
-- 🧬 **Auto-import**: AcoustID fingerprint → MusicBrainz match → tag → rename → hardlink (keeps seeding)
+- 🧬 **Auto-import**: AcoustID fingerprint → MusicBrainz match → tag → rename → hardlink (keeps seeding), with cover art saved in the album folder
 - 🧐 **Review queue** for low-confidence matches
 - ✏️ **Rename templates** with live preview; dry-run before any file change
 - ⏱️ **Automatic search** for wanted albums (optional, off by default)
-- 📚 **Scan and fix** an existing library
+- 📚 **Scan and fix** an existing library; files dropped into it are picked up automatically
 
 ## 🚀 Quick start
 
@@ -85,7 +85,7 @@ Also starts Prowlarr (`:9696`), qBittorrent (`:8090`) and slskd (`:5030`); login
 | qBittorrent | `reqwest` against Web API v2 | ~6 endpoints, no client crate needed |
 | slskd | `reqwest` against API v0 | Soulseek search, enqueue, transfer polling |
 | Indexers | **Torznab** via Prowlarr/Jackett | One protocol, many trackers |
-| File watching (planned) | `notify` | Finished downloads and manual drops; polling for now |
+| File watching | `notify` | Rescans the library when files are added, removed or renamed |
 | Auth | `argon2` + `tower-sessions` (Postgres store) | Login even when self-hosted |
 | Frontend | htmx + Bulma, no build step | Static files served by Axum |
 | Database | PostgreSQL | |
@@ -101,7 +101,7 @@ Browser ──htmx──▶ Axum (HTML handlers)
                           ├── Indexer search (Torznab)
                           ├── qBittorrent / slskd: add/poll
                           ├── Importer: fingerprint → match → tag → rename → hardlink/move
-                          └── Library scanner (periodic; notify planned)
+                          └── Library scanner (on demand, after imports, and on file changes via notify)
 ```
 
 One binary and one container, plus Postgres. Workers run as tokio tasks; no microservices.
@@ -140,7 +140,6 @@ Dashboard · Artists · Artist detail (album monitor toggles) · Wanted · Downl
 - **Respect MusicBrainz rate limits** (1 req/s, proper User-Agent). Cache responses in Postgres; optional self-hosted MB mirror later.
 - **Healthcheck endpoint** + docker compose healthchecks.
 - **Prometheus `/metrics`** (optional, later).
-- Later: ReplayGain.
 
 ## 📁 Repo layout
 
@@ -178,7 +177,7 @@ Config from env vars (`DATABASE_URL`, `LIBRARY_PATH`, ...); everything else in t
 - [x] **Media-server hooks:** Jellyfin/Emby, Plex and Navidrome/Subsonic rescan after imports, upgrades and renames.
 - [x] **Logs page:** info, warnings and errors saved in Postgres, filter and search, kept for a set number of days.
 - [x] **Wanted page:** missing albums and upgrades grouped by artist, each with why it is still missing and one-click Find it, Choose and Don't want.
-- [ ] **Extras:** file watching (`notify`) for finished downloads and manual drops, ReplayGain.
+- [x] **Extras:** file watching (`notify`) for manual drops into the library (finished downloads are found by polling the clients every 30s), cover art saved into album folders on import.
 
 Milestones 2–4 already make Zuppa useful as a tagger/organizer without downloading.
 
