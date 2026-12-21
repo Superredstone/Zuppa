@@ -83,6 +83,7 @@ struct ArtistsPage {
     albums: Vec<mb::AlbumHit>,
     album_search: bool,
     error: Option<String>,
+    source: &'static str,
 }
 
 impl ArtistsPage {
@@ -95,6 +96,7 @@ impl ArtistsPage {
 #[template(path = "artists_suggest.html")]
 struct ArtistsSuggest {
     q: String,
+    source: &'static str,
     artists: Vec<(i64, String)>,
 }
 
@@ -109,7 +111,7 @@ async fn suggest_artists(_: User, State(s): State<AppState>, Query(sq): Query<Se
             .fetch_all(&s.db)
             .await?
     };
-    render(ArtistsSuggest { q, artists })
+    render(ArtistsSuggest { q, artists , source: metadata::source_name(&s.db).await? })
 }
 
 #[derive(Deserialize)]
@@ -144,7 +146,7 @@ async fn artists(user: User, State(s): State<AppState>, Query(sq): Query<SearchQ
             error = Some(format!("{e:#}"));
         }
     }
-    render(ArtistsPage { user: Some(user), q, artists, results, albums, album_search, error })
+    render(ArtistsPage { user: Some(user), q, artists, results, albums, album_search, error , source: metadata::source_name(&s.db).await? })
 }
 
 #[derive(Deserialize)]
@@ -436,8 +438,8 @@ pub(crate) async fn refresh(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, u64
 /// Artists with a `fill_dates` retry waiting, so refreshes don't stack up more.
 static DATE_RETRIES: std::sync::Mutex<Vec<i64>> = std::sync::Mutex::new(Vec::new());
 
-/// Lidarr leaves some release dates out that MusicBrainz has; fill them in the background (MusicBrainz allows 1 request/s).
-/// On a MusicBrainz error it logs and tries the artist again later, backing off from 5 minutes to 6 hours, until done.
+/// Lidarr's artist listing leaves some release dates out; fill them in the background from its album pages.
+/// On an error it logs and tries the artist again later, backing off from 5 minutes to 6 hours, until done.
 async fn fill_dates(db: PgPool, artist_id: i64) {
     if !metadata::use_lidarr(&db).await.unwrap_or(false) {
         return;
@@ -475,7 +477,7 @@ async fn fill_dates_pass(db: &PgPool, artist_id: i64) -> anyhow::Result<()> {
         .fetch_all(db)
         .await?;
     for (id, mbid) in rows {
-        let d = mb::release_group_date(&mbid).await.with_context(|| format!("Could not fetch the release date of {mbid} from MusicBrainz"))?;
+        let d = metadata::release_group_date(db, &mbid).await.with_context(|| format!("Could not fetch the release date of {mbid}"))?;
         if !d.is_empty() {
             sqlx::query("UPDATE release_groups SET first_release_date = $1 WHERE id = $2").bind(d).bind(id).execute(db).await?;
         }
@@ -648,6 +650,7 @@ struct ArtistPage {
     albums: Vec<AlbumRow>,
     refreshed: Refreshed,
     monitor_new: bool,
+    source: &'static str,
 }
 
 #[derive(Deserialize)]
@@ -661,6 +664,7 @@ struct Refreshed {
 struct RefreshProgress {
     /// (refreshed, to refresh); None when no refresh is running.
     p: Option<(usize, usize)>,
+    lidarr: bool,
 }
 
 #[derive(Deserialize)]
@@ -670,12 +674,12 @@ struct Watching {
 }
 
 /// Refresh-all progress; once a refresh the page was watching ends, the page reloads to show the new album counts.
-async fn refresh_progress(_: User, Query(w): Query<Watching>) -> Result<Response, AppError> {
+async fn refresh_progress(_: User, State(s): State<AppState>, Query(w): Query<Watching>) -> Result<Response, AppError> {
     let p = *REFRESH_PROGRESS.lock().unwrap();
     if p.is_none() && w.watching {
         return Ok(([("HX-Refresh", "true")], "").into_response());
     }
-    render(RefreshProgress { p })
+    render(RefreshProgress { p, lidarr: metadata::use_lidarr(&s.db).await? })
 }
 
 /// Marks every artist due, then refreshes them in the background like the hourly pass.
@@ -687,7 +691,7 @@ async fn refresh_all(_: User, State(s): State<AppState>) -> Result<Response, App
             tracing::warn!("Artist refresh failed: {e:#}");
         }
     });
-    render(RefreshProgress { p: Some((0, 0)) })
+    render(RefreshProgress { p: Some((0, 0)), lidarr: metadata::use_lidarr(&s.db).await? })
 }
 
 async fn refresh_artist(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
@@ -721,7 +725,7 @@ async fn artist(
     .bind(id)
     .fetch_all(&s.db)
     .await?;
-    render(ArtistPage { user: Some(user), id, mbid, name, disambiguation, albums, refreshed, monitor_new })
+    render(ArtistPage { user: Some(user), id, mbid, name, disambiguation, albums, refreshed, monitor_new , source: metadata::source_name(&s.db).await? })
 }
 
 #[derive(sqlx::FromRow)]
@@ -773,6 +777,7 @@ struct AlbumPage {
     missing: usize,
     imported: usize,
     tracklist_error: bool,
+    source: &'static str,
 }
 
 /// Pairs tracks with files by MusicBrainz recording ID, else by disc and track number.
@@ -850,7 +855,7 @@ async fn album(
         "imported" => rows.retain(|r| r.file.is_some()),
         _ => {}
     }
-    render(AlbumPage { user: Some(user), artist_id, artist, album, rows, show: q.show, missing, imported, tracklist_error })
+    render(AlbumPage { user: Some(user), artist_id, artist, album, rows, show: q.show, missing, imported, tracklist_error , source: metadata::source_name(&s.db).await? })
 }
 
 #[derive(Template)]
@@ -1111,7 +1116,7 @@ async fn cached_tracklist(db: &PgPool, id: i64, mbid: &str) -> anyhow::Result<Ve
     if fetched {
         return Ok(sqlx::query_as(q).bind(id).fetch_all(db).await?);
     }
-    let tracks = mb::tracklist(mbid).await?;
+    let tracks = metadata::tracklist(db, mbid).await?;
     let mut tx = db.begin().await?;
     for t in &tracks {
         sqlx::query("INSERT INTO tracks VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING")

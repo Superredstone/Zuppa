@@ -36,7 +36,7 @@
   </div></div>{% endif %}
 </div>
 {% if albums.is_empty() %}
-<div class="notification">MusicBrainz lists no albums or EPs for this artist.</div>
+<div class="notification">{{ source }} lists no albums or EPs for this artist.</div>
 {% else %}
 <div class="columns is-multiline is-mobile album-view" data-view="cards">
   {% for a in albums %}

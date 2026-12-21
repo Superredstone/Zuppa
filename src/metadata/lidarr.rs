@@ -129,3 +129,73 @@ pub async fn artist(mbid: &uuid::Uuid) -> anyhow::Result<(Artist, Vec<ReleaseGro
         .collect();
     Ok((a.into(), groups))
 }
+
+#[derive(Deserialize)]
+struct LAlbum {
+    #[serde(default)]
+    releasedate: Option<String>,
+    #[serde(rename = "Releases", default)]
+    releases: Vec<LRelease>,
+}
+
+#[derive(Deserialize)]
+struct LRelease {
+    #[serde(rename = "Status", default)]
+    status: String,
+    #[serde(rename = "ReleaseDate", default)]
+    date: Option<String>,
+    #[serde(rename = "Media", default)]
+    media: Vec<LMedium>,
+    #[serde(rename = "Tracks", default)]
+    tracks: Vec<LTrack>,
+}
+
+#[derive(Deserialize)]
+struct LMedium {
+    #[serde(rename = "Position")]
+    position: i32,
+    #[serde(rename = "Format", default)]
+    format: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct LTrack {
+    #[serde(rename = "RecordingId")]
+    recording_id: String,
+    #[serde(rename = "TrackName")]
+    title: String,
+    #[serde(rename = "TrackPosition")]
+    position: i32,
+    #[serde(rename = "DurationMs", default)]
+    length_ms: Option<i32>,
+    #[serde(rename = "MediumNumber")]
+    disc: i32,
+}
+
+/// First release date of a release group ("" when unknown); the artist listing leaves some out.
+pub async fn release_group_date(mbid: &uuid::Uuid) -> anyhow::Result<String> {
+    Ok(get::<LAlbum>(&format!("album/{mbid}"), &[]).await?.releasedate.unwrap_or_default())
+}
+
+/// Tracklist of a release group, taken from its earliest official release (like the MusicBrainz one).
+pub async fn tracklist(release_group: &str) -> anyhow::Result<Vec<super::musicbrainz::Track>> {
+    let a: LAlbum = get(&format!("album/{release_group}"), &[]).await?;
+    let Some(r) = a.releases.into_iter().filter(|r| r.status == "Official").min_by_key(|r| {
+        let d = r.date.clone().unwrap_or_default();
+        (d.is_empty(), d)
+    }) else {
+        return Ok(Vec::new());
+    };
+    let media = r.media;
+    Ok(r.tracks
+        .into_iter()
+        .map(|t| super::musicbrainz::Track {
+            format: media.iter().find(|m| m.position == t.disc).and_then(|m| m.format.clone()).filter(|f| !f.is_empty()),
+            disc: t.disc,
+            position: t.position,
+            title: t.title,
+            recording_id: t.recording_id,
+            length_ms: t.length_ms,
+        })
+        .collect())
+}

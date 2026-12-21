@@ -32,7 +32,7 @@
 </div>
 <div id="search-status" aria-live="polite"></div>
 {% if tracklist_error %}
-<div class="notification is-warning">Could not load the tracklist from MusicBrainz; showing imported files only.</div>
+<div class="notification is-warning">Could not load the tracklist from {{ source }}; showing imported files only.</div>
 {% endif %}
 <div class="tabs is-toggle is-small mb-4">
   <ul>

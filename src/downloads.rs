@@ -705,15 +705,15 @@ async fn plan_import(db: &PgPool, id: i64, content_path: &str) -> anyhow::Result
     .bind(id)
     .fetch_one(db)
     .await?;
-    // Lidarr leaves some dates out and the background fill may not have reached this album yet.
+    // The artist listing leaves some dates out and the background fill may not have reached this album yet.
     if date.is_empty() {
-        match crate::metadata::musicbrainz::release_group_date(&mbid.parse()?).await {
+        match crate::metadata::release_group_date(db, &mbid.parse()?).await {
             Ok(d) if !d.is_empty() => {
                 sqlx::query("UPDATE release_groups SET first_release_date = $1 WHERE id = $2").bind(&d).bind(rg).execute(db).await?;
                 date = d;
             }
             Ok(_) => {}
-            Err(e) => tracing::warn!("Could not fetch the release date of {album} from MusicBrainz, importing without a year: {e:#}"),
+            Err(e) => tracing::warn!("Could not fetch the release date of {album}, importing without a year: {e:#}"),
         }
     }
     let root = PathBuf::from(library::library_path(db).await?);
