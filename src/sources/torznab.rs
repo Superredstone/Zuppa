@@ -276,6 +276,8 @@ pub struct IndexerRow {
     pub enabled: bool,
     /// Comma-separated Prowlarr indexer ids; None = all.
     pub ids: Option<String>,
+    /// The resource Prowlarr pushed through `/api/v1/indexer`; None for indexers added by hand.
+    pub prowlarr: Option<String>,
 }
 
 impl IndexerRow {
@@ -285,7 +287,8 @@ impl IndexerRow {
 
     /// For a Prowlarr feed: its base URL and enabled Prowlarr indexers as (id, name, picked).
     pub async fn sources(&self) -> anyhow::Result<Option<(String, Vec<(i64, String, bool)>)>> {
-        let Some(base) = prowlarr_base(&self.url) else { return Ok(None) };
+        // A pushed indexer is one Prowlarr indexer already, not a gateway to all of them.
+        let Some(base) = prowlarr_base(&self.url).filter(|_| self.prowlarr.is_none()) else { return Ok(None) };
         let list = prowlarr_indexers(base, &self.api_key).await.context("Could not list Prowlarr indexers")?;
         let picked: Option<Vec<i64>> = self.ids.as_ref().map(|v| v.split(',').filter_map(|i| i.parse().ok()).collect());
         let list = list.into_iter().map(|(i, n)| {

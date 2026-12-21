@@ -1,3 +1,4 @@
+mod api;
 mod auth;
 mod downloads;
 mod jobs;
@@ -74,6 +75,7 @@ async fn main() -> anyhow::Result<()> {
     downloads::start(db.clone());
     library::start_refresh(db.clone());
 
+    let state = AppState { db };
     let app = Router::new()
         .route("/", get(dashboard))
         .route("/health", get(health))
@@ -85,9 +87,10 @@ async fn main() -> anyhow::Result<()> {
         .merge(notify::routes())
         .merge(logs::routes())
         .merge(wanted::routes())
+        .merge(api::routes(state.clone()))
         .nest_service("/static", tower_http::services::ServeDir::new("static"))
         .layer(tower_http::trace::TraceLayer::new_for_http())
-        .with_state(AppState { db });
+        .with_state(state);
 
     let bind = std::env::var("BIND").unwrap_or_else(|_| "0.0.0.0:8080".into());
     tracing::info!("listening on {bind}");

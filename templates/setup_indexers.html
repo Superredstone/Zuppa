@@ -11,7 +11,7 @@
     <tbody>
       {% for i in indexers %}
       <tr>
-        <td>{{ i.name }}</td>
+        <td>{{ i.name }}{% if i.prowlarr.is_some() %} <span class="tag is-info is-light">From Prowlarr</span>{% endif %}</td>
         <td>{{ i.url }}</td>
         <td>{% if i.enabled %}<span class="tag is-success">Enabled</span>{% else %}<span class="tag">Disabled</span>{% endif %}</td>
         <td>
@@ -27,6 +27,14 @@
 </div>
 {% endif %}
 <div class="buttons"><button type="button" class="button is-primary" data-modal="edit-modal"><span class="icon"><i class="fas fa-plus"></i></span><span>Add indexer</span></button></div>
+<div class="box">
+  <h2 class="title is-5">Let Prowlarr push its indexers</h2>
+  <p class="mb-3">In Prowlarr, go to Settings → Apps and add a <strong>Lidarr</strong> app with Zuppa's URL (e.g. <code>http://zuppa:8080</code>) and this API key. Each Prowlarr indexer then shows up here, kept in sync by Prowlarr.</p>
+  <div class="field has-addons">
+    <div class="control is-expanded"><input class="input is-family-monospace" value="{{ api_key }}" readonly aria-label="Zuppa API key" onfocus="this.select()"></div>
+    <div class="control"><form method="post" action="/setup/indexers/api-key" data-confirm="Make a new API key? Prowlarr stops syncing until you give it the new one."><button class="button"><span class="icon"><i class="fas fa-rotate"></i></span><span>New key</span></button></form></div>
+  </div>
+</div>
 <div class="modal{% if form.id != 0 || error.is_some() || ok.is_some() || indexers.is_empty() %} is-active{% endif %}" id="edit-modal" role="dialog" aria-modal="true" aria-labelledby="edit-title">
   <div class="modal-background"></div>
   <form class="modal-card" method="post" action="/setup/indexers">

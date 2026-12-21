@@ -16,6 +16,7 @@ pub fn routes() -> Router<AppState> {
         .route("/setup/clients/{id}/delete", post(clients_delete))
         .route("/setup/indexers", get(indexers_page).post(indexers_save))
         .route("/setup/indexers/{id}/delete", post(indexers_delete))
+        .route("/setup/indexers/api-key", post(api_key_regenerate))
 }
 
 #[derive(Template)]
@@ -147,18 +148,20 @@ struct IndexersPage {
     form: IndexerRow,
     /// Prowlarr indexers behind the form's feed as (id, name, ticked); empty for other feeds.
     sources: Vec<(i64, String, bool)>,
+    /// Zuppa's own API key, for Prowlarr to push indexers with.
+    api_key: String,
     ok: Option<String>,
     error: Option<String>,
 }
 
 fn blank_indexer() -> IndexerRow {
-    IndexerRow { id: 0, name: String::new(), url: String::new(), api_key: String::new(), enabled: true, ids: None }
+    IndexerRow { id: 0, name: String::new(), url: String::new(), api_key: String::new(), enabled: true, ids: None, prowlarr: None }
 }
 
 async fn indexers_page(user: User, State(s): State<AppState>, Query(q): Query<EditQuery>) -> Result<Response, AppError> {
     let indexers = IndexerRow::all(&s.db).await?;
     let form = q.edit.and_then(|id| indexers.iter().find(|i| i.id == id).cloned()).unwrap_or_else(blank_indexer);
-    let mut page = IndexersPage { user: Some(user), indexers, form, sources: vec![], ok: None, error: None };
+    let mut page = IndexersPage { user: Some(user), indexers, form, sources: vec![], api_key: crate::api::key(&s.db).await?, ok: None, error: None };
     list_sources(&mut page).await;
     render(page)
 }
@@ -193,7 +196,8 @@ async fn indexers_save(user: User, State(s): State<AppState>, Form(form): Form<V
             (k, _) => k.to_owned(),
         },
         enabled: !field("enabled").is_empty(),
-        ids: if listed { Some(ids.join(",")) } else { stored.and_then(|i| i.ids) },
+        ids: if listed { Some(ids.join(",")) } else { stored.as_ref().and_then(|i| i.ids.clone()) },
+        prowlarr: stored.and_then(|i| i.prowlarr),
     };
     let (mut ok, mut error) = (None, None);
     if form_row.name.is_empty() {
@@ -224,12 +228,17 @@ async fn indexers_save(user: User, State(s): State<AppState>, Form(form): Form<V
         }
     }
     let indexers = IndexerRow::all(&s.db).await?;
-    let mut page = IndexersPage { user: Some(user), indexers, form: form_row, sources: vec![], ok, error };
+    let mut page = IndexersPage { user: Some(user), indexers, form: form_row, sources: vec![], api_key: crate::api::key(&s.db).await?, ok, error };
     list_sources(&mut page).await;
     render(page)
 }
 
 async fn indexers_delete(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
     sqlx::query("DELETE FROM indexers WHERE id = $1").bind(id).execute(&s.db).await?;
+    Ok(Redirect::to("/setup/indexers").into_response())
+}
+
+async fn api_key_regenerate(_: User, State(s): State<AppState>) -> Result<Response, AppError> {
+    crate::api::regenerate(&s.db).await?;
     Ok(Redirect::to("/setup/indexers").into_response())
 }
