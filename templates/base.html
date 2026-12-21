@@ -166,8 +166,11 @@
       close.setAttribute("aria-label", "Close");
       close.addEventListener("click", () => n.remove());
       n.append(close, text);
-      document.getElementById("toasts").append(n);
-      if (level !== "danger") setTimeout(() => n.remove(), 5000);
+      const box = document.getElementById("toasts");
+      box.append(n);
+      while (box.children.length > 3) box.firstElementChild.remove();
+      // After 4s fade out, then remove.
+      setTimeout(() => { n.style.transition = "opacity .5s"; n.style.opacity = 0; setTimeout(() => n.remove(), 500); }, 4000);
     }
     // htmx:load fires for the page and for every swapped-in fragment (e.g. Test results).
     document.addEventListener("htmx:load", e => e.detail.elt.querySelectorAll("template[data-toast]").forEach(t => {
