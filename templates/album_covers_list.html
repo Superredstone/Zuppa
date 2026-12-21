@@ -1,0 +1,16 @@
+{% if error %}
+<div class="notification is-danger" role="alert">Could not load releases from MusicBrainz. You can still upload an image.</div>
+{% else if releases.is_empty() %}
+<p class="has-text-grey">No release of this album has a cover on the Cover Art Archive.</p>
+{% else %}
+<div class="columns is-multiline is-mobile">
+  {% for r in releases %}
+  <div class="column is-half-mobile is-one-quarter-tablet is-2-desktop">
+    <label class="box p-2 is-clickable">
+      <figure class="image is-square"><img src="https://coverartarchive.org/release/{{ r.id }}/front-250" alt="{{ r.title }}" loading="lazy"></figure>
+      <span class="radio is-size-7 mt-2"><input type="radio" name="release" value="{{ r.id }}"> {{ r.date }}{% if !r.country.is_empty() %} · {{ r.country }}{% endif %}</span>
+    </label>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}

@@ -259,6 +259,46 @@ pub async fn tracklist(release_group: &str) -> anyhow::Result<Vec<Track>> {
         .collect())
 }
 
+/// A release of a release group that has a front cover on the Cover Art Archive.
+pub struct CoverRelease {
+    pub id: String,
+    pub title: String,
+    pub date: String,
+    pub country: String,
+}
+
+/// Releases of the group with front art, oldest first (up to 100).
+pub async fn cover_releases(release_group: &str) -> anyhow::Result<Vec<CoverRelease>> {
+    #[derive(Deserialize)]
+    struct Res {
+        releases: Vec<R>,
+    }
+    #[derive(Deserialize)]
+    struct R {
+        id: String,
+        title: String,
+        #[serde(default)]
+        date: String,
+        #[serde(default)]
+        country: Option<String>,
+        #[serde(rename = "cover-art-archive")]
+        caa: Caa,
+    }
+    #[derive(Deserialize)]
+    struct Caa {
+        front: bool,
+    }
+    let res: Res = get("release", &[("release-group", release_group), ("limit", "100")]).await?;
+    let mut out: Vec<CoverRelease> = res
+        .releases
+        .into_iter()
+        .filter(|r| r.caa.front)
+        .map(|r| CoverRelease { id: r.id, title: r.title, date: r.date, country: r.country.unwrap_or_default() })
+        .collect();
+    out.sort_by_key(|r| (r.date.is_empty(), r.date.clone()));
+    Ok(out)
+}
+
 /// Downloads an image; `None` when the source answers 404.
 pub async fn download(url: &str) -> anyhow::Result<Option<(Vec<u8>, String)>> {
     let res = HTTP.get(url).send().await?;

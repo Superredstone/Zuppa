@@ -170,8 +170,17 @@ fn save_cover(db: &PgPool, rg: i64, paths: &[String]) {
     tokio::spawn(async move {
         let res = async {
             let mbid: uuid::Uuid = sqlx::query_scalar("SELECT mbid FROM release_groups WHERE id = $1").bind(rg).fetch_one(&db).await?;
-            let url = format!("https://coverartarchive.org/release-group/{mbid}/front-500");
-            let Some((data, ct)) = crate::metadata::musicbrainz::download(&url).await? else { return anyhow::Ok(()) };
+            // A cover the user picked wins over the Cover Art Archive default.
+            let manual: Option<(Vec<u8>, String)> =
+                sqlx::query_as("SELECT data, content_type FROM images WHERE key = $1 AND manual AND data IS NOT NULL")
+                    .bind(format!("cover:{mbid}"))
+                    .fetch_optional(&db)
+                    .await?;
+            let found = match manual {
+                Some(m) => Some(m),
+                None => crate::metadata::musicbrainz::download(&format!("https://coverartarchive.org/release-group/{mbid}/front-500")).await?,
+            };
+            let Some((data, ct)) = found else { return anyhow::Ok(()) };
             let name = if ct.contains("png") { "cover.png" } else { "cover.jpg" };
             for d in &dirs {
                 std::fs::write(d.join(name), &data).with_context(|| format!("writing {}", d.join(name).display()))?;

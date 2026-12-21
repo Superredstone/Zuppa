@@ -48,7 +48,7 @@
   <p class="heading mb-3">Album results for “{{ q }}”</p>
   {% for r in albums %}
   <article class="media">
-    <figure class="media-left"><p class="image is-64x64"><img src="/albums/cover/{{ r.id }}" alt="" loading="lazy" onerror="this.remove()"></p></figure>
+    <figure class="media-left"><p class="image is-64x64"><img src="/covers/{{ r.id }}" alt="" loading="lazy" onerror="this.remove()"></p></figure>
     <div class="media-content">
       <p><strong>{{ r.title }}</strong> <span class="tag">{{ r.primary_type }}</span></p>
       <p class="is-size-7 has-text-grey">{{ r.artist }}{% if !r.date.is_empty() %} · {{ r.date }}{% endif %}</p>

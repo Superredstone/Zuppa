@@ -1,0 +1,35 @@
+<div class="modal is-active" id="cover-modal">
+  <div class="modal-background" onclick="this.parentNode.remove()"></div>
+  <form class="modal-card is-wide" hx-post="/albums/{{ id }}/cover" hx-encoding="multipart/form-data" hx-target="#cover-error" hx-disabled-elt="find button[type=submit]">
+    <header class="modal-card-head">
+      <p class="modal-card-title">Change cover</p>
+      <button type="button" class="delete" aria-label="close" onclick="document.getElementById('cover-modal').remove()"></button>
+    </header>
+    <section class="modal-card-body">
+      <p class="heading mb-3">Pick a release's cover</p>
+      <div hx-get="/albums/{{ id }}/covers/list" hx-trigger="load" hx-target="this" hx-indicator="#cover-loading" aria-live="polite"></div>
+      <progress id="cover-loading" class="progress is-small is-primary htmx-indicator" aria-label="Loading covers"></progress>
+      <p class="heading mt-5 mb-3">Or upload your own</p>
+      <div class="field">
+        <div class="file has-name">
+          <label class="file-label">
+            <input class="file-input" type="file" name="file" accept="image/jpeg,image/png" onchange="this.closest('.file').querySelector('.file-name').textContent = this.files[0]?.name || 'No file chosen'">
+            <span class="file-cta"><span class="file-icon"><i class="fas fa-upload"></i></span><span class="file-label">Choose an image…</span></span>
+            <span class="file-name">No file chosen</span>
+          </label>
+        </div>
+        <p class="help">JPEG or PNG, up to 10 MB. An uploaded file wins over a picked cover.</p>
+      </div>
+      {% if folders > 0 %}
+      <div class="field">
+        <label class="checkbox"><input type="checkbox" name="write" checked> Also write it as cover.jpg (or .png) to the album's {{ folders }} folder{% if folders != 1 %}s{% endif %}, replacing any cover file there</label>
+      </div>
+      {% endif %}
+      <div id="cover-error" role="alert"></div>
+    </section>
+    <footer class="modal-card-foot buttons is-justify-content-flex-end">
+      <button type="button" class="button" onclick="document.getElementById('cover-modal').remove()">Cancel</button>
+      <button type="submit" class="button is-primary"><span class="icon"><i class="fas fa-check"></i></span><span>Use this cover</span></button>
+    </footer>
+  </form>
+</div>

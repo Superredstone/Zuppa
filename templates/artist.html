@@ -44,7 +44,7 @@
     <div class="card">
       <div class="card-image">
         <a href="/albums/{{ a.id }}-{{ crate::library::slug(a.title) }}"><figure class="image is-square">
-          <img src="/albums/cover/{{ a.mbid }}" alt="" loading="lazy" onerror="this.remove()">
+          <img src="/covers/{{ a.mbid }}" alt="" loading="lazy" onerror="this.remove()">
         </figure></a>
       </div>
       <div class="card-content p-3">
@@ -73,7 +73,7 @@
     <tbody>
       {% for a in albums %}
       <tr class="album-item" data-text="{{ a.title|lower }} {{ a.first_release_date.get(..4).unwrap_or(a.first_release_date.as_str()) }} {{ a.primary_type|lower }}">
-        <td style="width: 48px"><figure class="image is-32x32"><img src="/albums/cover/{{ a.mbid }}" alt="" loading="lazy" onerror="this.remove()"></figure></td>
+        <td style="width: 48px"><figure class="image is-32x32"><img src="/covers/{{ a.mbid }}" alt="" loading="lazy" onerror="this.remove()"></figure></td>
         <td><a href="/albums/{{ a.id }}-{{ crate::library::slug(a.title) }}">{{ a.title }}</a></td>
         <td>{{ a.first_release_date.get(..4).unwrap_or(a.first_release_date.as_str()) }}</td>
         <td>{{ a.primary_type }}</td>

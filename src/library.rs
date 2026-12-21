@@ -45,9 +45,12 @@ pub fn routes() -> Router<AppState> {
         .route("/albums/{id}/delete", post(delete_album))
         .route("/files/{id}/delete", post(delete_song))
         .route("/artists/image/{mbid}", get(artist_image))
-        .route("/albums/cover/{mbid}", get(album_cover))
+        .route("/covers/{mbid}", get(album_cover))
         .route("/albums/{id}", get(album))
         .route("/albums/{id}/monitor", post(toggle_monitor))
+        .route("/albums/{id}/covers", get(cover_modal))
+        .route("/albums/{id}/covers/list", get(cover_list))
+        .route("/albums/{id}/cover", post(set_cover).layer(axum::extract::DefaultBodyLimit::max(MAX_COVER + 64 * 1024)))
         .route("/albums/{id}/search", get(search_modal))
         .route("/albums/{id}/find", post(find_album))
         .route("/albums/{id}/search/results", get(interactive_search))
@@ -160,9 +163,9 @@ struct AddForm {
 
 /// Name and albums come from MusicBrainz, not the form.
 /// Artist photo, fetched once and kept in `images`; 404 so the `<img>` hides itself.
-async fn artist_image(_: User, State(s): State<AppState>, Path(mbid): Path<Uuid>) -> Result<Response, AppError> {
+async fn artist_image(_: User, headers: axum::http::HeaderMap, State(s): State<AppState>, Path(mbid): Path<Uuid>) -> Result<Response, AppError> {
     let lidarr = metadata::use_lidarr(&s.db).await?;
-    cached_image(&s.db, format!("artist:{mbid}"), async {
+    cached_image(&headers, &s.db, format!("artist:{mbid}"), async {
         let url = if lidarr { lidarr::artist(&mbid).await?.0.image } else { mb::artist_image(&mbid).await? };
         Ok(match url {
             Some(url) => mb::download(&url).await?,
@@ -172,12 +175,13 @@ async fn artist_image(_: User, State(s): State<AppState>, Path(mbid): Path<Uuid>
     .await
 }
 
-async fn album_cover(_: User, State(s): State<AppState>, Path(mbid): Path<Uuid>) -> Result<Response, AppError> {
+async fn album_cover(_: User, headers: axum::http::HeaderMap, State(s): State<AppState>, Path(mbid): Path<Uuid>) -> Result<Response, AppError> {
     let url = format!("https://coverartarchive.org/release-group/{mbid}/front-250");
-    cached_image(&s.db, format!("cover:{mbid}"), mb::download(&url)).await
+    cached_image(&headers, &s.db, format!("cover:{mbid}"), mb::download(&url)).await
 }
 
 async fn cached_image(
+    headers: &axum::http::HeaderMap,
     db: &PgPool,
     key: String,
     fetch: impl Future<Output = anyhow::Result<Option<(Vec<u8>, String)>>>,
@@ -199,10 +203,128 @@ async fn cached_image(
             (data, ct)
         }
     };
-    Ok(match data {
-        Some(d) => ([(header::CONTENT_TYPE, ct), (header::CACHE_CONTROL, "max-age=604800".into())], d).into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
-    })
+    let Some(d) = data else { return Ok(StatusCode::NOT_FOUND.into_response()) };
+    // Revalidated on every view (a picked cover must show at once); unchanged images answer 304 without a body.
+    let etag = format!("\"{:x}\"", {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        d.hash(&mut h);
+        h.finish()
+    });
+    if headers.get(header::IF_NONE_MATCH).is_some_and(|v| v.as_bytes() == etag.as_bytes()) {
+        return Ok(StatusCode::NOT_MODIFIED.into_response());
+    }
+    Ok(([(header::CONTENT_TYPE, ct), (header::CACHE_CONTROL, "no-cache".into()), (header::ETAG, etag)], d).into_response())
+}
+
+/// Largest uploaded cover accepted.
+const MAX_COVER: usize = 10 * 1024 * 1024;
+
+/// The image's real type from its first bytes, so a renamed file can't pass as a cover.
+fn image_type(data: &[u8]) -> Option<&'static str> {
+    if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else {
+        None
+    }
+}
+
+#[derive(Template)]
+#[template(path = "album_covers.html")]
+struct CoverModal {
+    id: i64,
+    folders: usize,
+}
+
+#[derive(Template)]
+#[template(path = "album_covers_list.html")]
+struct CoverList {
+    releases: Vec<mb::CoverRelease>,
+    error: bool,
+}
+
+/// Folders holding the album's files.
+async fn album_dirs(db: &PgPool, id: i64) -> Result<Vec<std::path::PathBuf>, sqlx::Error> {
+    let paths: Vec<String> = sqlx::query_scalar("SELECT path FROM files WHERE coalesce(manual_release_group_id, release_group_id) = $1")
+        .bind(id)
+        .fetch_all(db)
+        .await?;
+    let mut dirs: Vec<std::path::PathBuf> = paths.iter().filter_map(|p| std::path::Path::new(p).parent().map(Into::into)).collect();
+    dirs.sort();
+    dirs.dedup();
+    Ok(dirs)
+}
+
+async fn cover_modal(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+    render(CoverModal { id, folders: album_dirs(&s.db, id).await?.len() })
+}
+
+async fn cover_list(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+    let mbid: String = sqlx::query_scalar("SELECT mbid::text FROM release_groups WHERE id = $1").bind(id).fetch_one(&s.db).await?;
+    match mb::cover_releases(&mbid).await {
+        Ok(releases) => render(CoverList { releases, error: false }),
+        Err(e) => {
+            tracing::warn!("listing covers: {e:#}");
+            render(CoverList { releases: Vec::new(), error: true })
+        }
+    }
+}
+
+/// Sets the album cover from a picked release (`release`) or an uploaded `file`; with `write`, also replaces
+/// `cover.jpg`/`.png` in the album folders (removed first, so a hardlinked torrent copy is left alone).
+async fn set_cover(_: User, State(s): State<AppState>, Path(id): Path<i64>, mut form: axum::extract::Multipart) -> Result<Response, AppError> {
+    let (mut release, mut file, mut write) = (None, None, false);
+    while let Some(field) = form.next_field().await? {
+        match field.name() {
+            Some("release") => release = Some(field.text().await?),
+            Some("file") => file = Some(field.bytes().await?),
+            Some("write") => write = true,
+            _ => {}
+        }
+    }
+    // 200 so htmx swaps the message into the modal (it ignores 4xx bodies); the text is fixed, never user input.
+    let bad = |m: &str| Ok(axum::response::Html(format!(r#"<div class="notification is-danger mt-4">{m}</div>"#)).into_response());
+    let data = match (file.filter(|f| !f.is_empty()), release.filter(|r| !r.is_empty())) {
+        (Some(f), _) => f.to_vec(),
+        (None, Some(r)) => {
+            let Ok(r) = r.parse::<Uuid>() else { return bad("Unknown release.") };
+            match mb::download(&format!("https://coverartarchive.org/release/{r}/front-500")).await? {
+                Some((d, _)) => d,
+                None => return bad("That release has no front cover."),
+            }
+        }
+        (None, None) => return bad("Pick a cover or choose a file."),
+    };
+    if data.len() > MAX_COVER {
+        return bad("The image is larger than 10 MB.");
+    }
+    let Some(ct) = image_type(&data) else { return bad("Only JPEG and PNG images can be used.") };
+    let mbid: Uuid = sqlx::query_scalar("SELECT mbid FROM release_groups WHERE id = $1").bind(id).fetch_one(&s.db).await?;
+    sqlx::query(
+        "INSERT INTO images (key, data, content_type, manual) VALUES ($1, $2, $3, true)
+         ON CONFLICT (key) DO UPDATE SET data = $2, content_type = $3, manual = true",
+    )
+    .bind(format!("cover:{mbid}"))
+    .bind(&data)
+    .bind(ct)
+    .execute(&s.db)
+    .await?;
+    if write {
+        let name = if ct == "image/png" { "cover.png" } else { "cover.jpg" };
+        for d in album_dirs(&s.db, id).await? {
+            for old in ["cover.jpg", "cover.jpeg", "cover.png"] {
+                match std::fs::remove_file(d.join(old)) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).with_context(|| format!("removing {}", d.join(old).display()))?,
+                    _ => {}
+                }
+            }
+            std::fs::write(d.join(name), &data).with_context(|| format!("writing {}", d.join(name).display()))?;
+        }
+        crate::notify::library_changed(&s.db);
+    }
+    Ok(([("HX-Redirect", format!("/albums/{id}"))], "").into_response())
 }
 
 async fn add_artist(_: User, State(s): State<AppState>, Form(f): Form<AddForm>) -> Result<Response, AppError> {
@@ -2121,6 +2243,14 @@ fn slug_id(seg: &str) -> Option<i64> {
 #[cfg(test)]
 mod slug_tests {
     use super::*;
+
+    #[test]
+    fn image_type_checks_magic_bytes() {
+        assert_eq!(image_type(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("image/jpeg"));
+        assert_eq!(image_type(b"\x89PNG\r\n\x1a\nrest"), Some("image/png"));
+        assert_eq!(image_type(b"GIF89a"), None);
+        assert_eq!(image_type(b""), None);
+    }
 
     #[test]
     fn slugs() {

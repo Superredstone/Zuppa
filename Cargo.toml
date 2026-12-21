@@ -7,7 +7,7 @@ edition = "2024"
 anyhow = "1"
 argon2 = { version = "0.5", features = ["std"] }
 askama = "0.16"
-axum = "0.8"
+axum = { version = "0.8", features = ["multipart"] }
 axum-extra = { version = "0.12", features = ["cookie"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
