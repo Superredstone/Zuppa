@@ -56,7 +56,7 @@
           {% if behind > 0 %}
           <a class="tag is-warning" href="https://github.com/Superredstone/Zuppa/{{ crate::version::updates_page() }}" target="_blank" rel="noopener" title="A newer build is on GitHub"><span class="icon"><i class="fas fa-circle-up"></i></span><span>Update available</span></a>
           {% endif %}
-          <span class="tag is-light ml-2" title="Running build">{{ crate::version::label() }}</span>
+          <span class="tag is-link ml-2" title="Running build">{{ crate::version::label() }}</span>
         </div>
         <div class="navbar-item">
           <div class="buttons">
