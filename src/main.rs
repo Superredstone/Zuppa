@@ -12,6 +12,7 @@ mod setup;
 mod sources;
 mod version;
 mod wanted;
+mod calendar;
 mod watch;
 
 use askama::Template;
@@ -98,6 +99,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(notify::routes())
         .merge(logs::routes())
         .merge(wanted::routes())
+        .merge(calendar::routes())
         .merge(mcp::routes())
         .merge(api::routes(state.clone()))
         .nest_service("/static", tower_http::services::ServeDir::new("static"))

@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Calendar · Zuppa{% endblock %}
+{% block content %}
+<h1 class="title">Calendar</h1>
+<p class="subtitle is-6 has-text-grey">Monitored albums coming out soon, from MusicBrainz release dates.</p>
+
+<div class="box">
+  <label class="label" for="feed">Subscribe in your calendar app</label>
+  <div class="field has-addons">
+    <div class="control is-expanded">
+      <input class="input" id="feed" type="text" value="{{ feed }}" readonly onclick="this.select()">
+    </div>
+    <div class="control">
+      <button class="button" type="button" onclick="navigator.clipboard.writeText(document.getElementById('feed').value)">
+        <span class="icon"><i class="fas fa-copy"></i></span><span>Copy</span>
+      </button>
+    </div>
+    <form class="control" method="post" action="/calendar/token" onsubmit="return confirm('Calendars using the current link will stop updating. Continue?')">
+      <button class="button is-danger is-outlined" type="submit">
+        <span class="icon"><i class="fas fa-rotate"></i></span><span>New link</span>
+      </button>
+    </form>
+  </div>
+  <p class="help">Anyone with this link can see your monitored albums. Make a new link to cut off old ones.</p>
+</div>
+
+{% if months.is_empty() && undated.is_empty() %}
+<div class="notification">No monitored albums have an upcoming release date.</div>
+{% endif %}
+
+{% for (month, items) in months %}
+<h2 class="title is-5 mt-5">{{ month }}</h2>
+<table class="table is-fullwidth is-hoverable">
+  <tbody>
+  {% for i in items %}
+    <tr>
+      <td class="has-text-weight-semibold" style="width:8rem">{{ i.when }}</td>
+      <td><a href="/albums/{{ i.id }}">{{ i.title }}</a> <span class="has-text-grey">by</span> <a href="/artists/{{ i.artist_id }}">{{ i.artist }}</a></td>
+      <td class="has-text-grey">{{ i.kind }}</td>
+      <td class="has-text-grey has-text-right" style="white-space:nowrap">{{ i.until }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endfor %}
+
+{% if !undated.is_empty() %}
+<h2 class="title is-5 mt-5">Date not announced</h2>
+<p class="subtitle is-6 has-text-grey">Only the month or year is known, so these aren't in the calendar feed.</p>
+<table class="table is-fullwidth is-hoverable">
+  <tbody>
+  {% for i in undated %}
+    <tr>
+      <td class="has-text-weight-semibold" style="width:8rem">{{ i.when }}</td>
+      <td><a href="/albums/{{ i.id }}">{{ i.title }}</a> <span class="has-text-grey">by</span> <a href="/artists/{{ i.artist_id }}">{{ i.artist }}</a></td>
+      <td class="has-text-grey">{{ i.kind }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}
