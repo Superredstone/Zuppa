@@ -10,6 +10,7 @@ mod notify;
 mod settings;
 mod setup;
 mod sources;
+mod version;
 mod wanted;
 
 use askama::Template;
@@ -80,6 +81,7 @@ async fn main() -> anyhow::Result<()> {
     }
     jobs::start(db.clone()).await?;
     downloads::start(db.clone());
+    version::start(db.clone());
     library::start_refresh(db.clone());
 
     let state = AppState { db };

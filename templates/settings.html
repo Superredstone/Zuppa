@@ -57,6 +57,11 @@
         <div class="control"><input class="input" id="review-below" name="review_below" type="number" min="0" max="1" step="0.05" value="{{ review_below }}" required></div>
         <p class="help">0 to 1. Weaker matches wait in the review queue and are left out of renaming.</p>
       </div>
+      <p class="heading mb-3 mt-5">Updates</p>
+      <div class="field">
+        <label class="checkbox"><input type="checkbox" name="update_check" {% if update_check %}checked{% endif %}> Check GitHub for updates</label>
+        <p class="help">Every 6 hours, asks GitHub whether newer commits exist and shows a tag in the top bar. Builds made outside Docker never check.</p>
+      </div>
       <div class="buttons is-right">
         <button class="button is-primary"><span class="icon"><i class="fas fa-floppy-disk"></i></span><span>Save</span></button>
       </div>

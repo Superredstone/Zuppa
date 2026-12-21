@@ -1,7 +1,11 @@
 FROM rust:1-slim AS build
 WORKDIR /src
 COPY . .
-RUN cargo build --release
+# "nightly" or "release" (set by CI); empty for local image builds.
+ARG ZUPPA_CHANNEL=
+# Bake the commit in (no git in this image): resolve .git/HEAD by hand.
+RUN h=$(cat .git/HEAD 2>/dev/null); case "$h" in "ref: "*) r=${h#ref: }; h=$(cat ".git/$r" 2>/dev/null || grep " $r\$" .git/packed-refs | cut -d' ' -f1);; esac; \
+    ZUPPA_COMMIT=$h ZUPPA_CHANNEL=$ZUPPA_CHANNEL cargo build --release
 
 FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libchromaprint-tools && rm -rf /var/lib/apt/lists/* \
