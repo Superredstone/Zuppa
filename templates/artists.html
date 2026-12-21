@@ -84,15 +84,15 @@
 <div class="columns is-multiline is-mobile artist-view" data-view="cards">
   {% for a in artists %}
   <div class="column is-half-mobile is-one-third-tablet is-one-quarter-desktop is-2-widescreen">
-    <div class="card">
+    <div class="card is-equal">
       <div class="card-image">
         <a href="/artists/{{ a.id }}-{{ crate::library::slug(a.name) }}"><figure class="image is-square">
           <img src="/artists/photo/{{ a.mbid }}" alt="" loading="lazy" onerror="this.remove()">
         </figure></a>
       </div>
       <div class="card-content p-3">
-        <p class="has-text-weight-semibold is-size-6" title="{{ a.name }}"><a href="/artists/{{ a.id }}-{{ crate::library::slug(a.name) }}">{{ a.name }}</a></p>
-        <p class="is-size-7 has-text-grey mb-2">{{ a.disambiguation }}&nbsp;</p>
+        <p class="has-text-weight-semibold is-size-6 one-line" title="{{ a.name }}"><a href="/artists/{{ a.id }}-{{ crate::library::slug(a.name) }}">{{ a.name }}</a></p>
+        <p class="is-size-7 has-text-grey mb-2 one-line">{{ a.disambiguation }}&nbsp;</p>
         <div class="tags">
           <span class="tag">{{ a.albums }} albums</span>
           <span class="tag {% if a.monitored == 0 %}{% else if a.monitored < a.albums %}is-success is-light{% else %}is-success{% endif %}">{{ a.monitored }} monitored</span>
