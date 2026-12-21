@@ -1,6 +1,8 @@
 <div align="center">
 
-# 🍲 Zuppa
+<img src="static/zuppa.svg" alt="Zuppa logo" width="128">
+
+# Zuppa
 
 **Self-hosted music organizer, like Lidarr but better.**
 

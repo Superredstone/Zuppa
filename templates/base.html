@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Zuppa{% endblock %}</title>
+  <link rel="icon" type="image/svg+xml" href="/static/zuppa.svg">
   <script>
     try {
       document.documentElement.dataset.theme = localStorage.theme
@@ -27,7 +28,7 @@
     .modal-card-foot { padding-top: 0.75rem; }
     .modal-card-title { font-size: 1.25rem; font-weight: 600; }
     .modal-card.is-wide { width: 90vw; max-width: 1200px; }
-    .app-sidebar { min-height: calc(100vh - 3.25rem); border-right: 1px solid var(--bulma-border-weak); }
+    .app-sidebar { min-height: calc(100vh - 3.5rem); border-right: 1px solid var(--bulma-border-weak); }
     .app-sidebar .menu { width: 13rem; }
     .wanted-info { flex: 1 1 14rem; } /* text keeps a readable width; buttons wrap below it on phones */
     .toasts { position: fixed; right: 1rem; top: 4.25rem; z-index: 50; width: min(24rem, calc(100vw - 2rem)); }
@@ -37,7 +38,7 @@
   {% if let Some(u) = user %}
   <nav class="navbar is-primary" aria-label="Main navigation">
     <div class="navbar-brand">
-      <a class="navbar-item is-size-5 has-text-weight-bold" href="/"><span class="icon"><i class="fas fa-bowl-food"></i></span><span>Zuppa</span></a>
+      <a class="navbar-item is-size-5 has-text-weight-bold py-0" href="/"><img src="/static/zuppa.svg" alt="" width="48" height="48" class="mr-2" style="max-height:none"><span>Zuppa</span></a>
       <a role="button" class="navbar-burger" aria-label="Open menu" aria-expanded="false" data-target="nav-menu">
         <span aria-hidden="true"></span><span aria-hidden="true"></span><span aria-hidden="true"></span><span aria-hidden="true"></span>
       </a>
@@ -111,7 +112,7 @@
   <section class="hero is-fullheight is-primary">
     <div class="hero-head">
       <div class="level is-mobile p-4">
-        <div class="level-left"><span class="level-item title is-4"><span class="icon mr-2"><i class="fas fa-bowl-food"></i></span>Zuppa</span></div>
+        <div class="level-left"><span class="level-item title is-4"><img src="/static/zuppa.svg" alt="" width="32" height="32" class="mr-2">Zuppa</span></div>
         <div class="level-right"><button class="level-item button is-primary theme-toggle" aria-label="Toggle theme"><span class="icon"><i class="fas fa-circle-half-stroke"></i></span></button></div>
       </div>
     </div>
