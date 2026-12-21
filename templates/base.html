@@ -102,6 +102,17 @@
   {% endif %}
   {% block content %}{% endblock %}
   {% if user.is_some() %}</div></main></div>{% else %}</div></div></section>{% endif %}
+  <div class="modal" id="confirm-modal">
+    <div class="modal-background"></div>
+    <div class="modal-card">
+      <header class="modal-card-head"><p class="modal-card-title">Are you sure?</p><button class="delete" aria-label="Close"></button></header>
+      <section class="modal-card-body"><p id="confirm-text"></p></section>
+      <footer class="modal-card-foot buttons is-justify-content-flex-end">
+        <button type="button" class="button" data-close>Cancel</button>
+        <button type="button" class="button is-danger" id="confirm-ok">Confirm</button>
+      </footer>
+    </div>
+  </div>
 
   <script>
     document.querySelectorAll(".theme-toggle").forEach(b => b.addEventListener("click", () => {
@@ -119,6 +130,28 @@
     });
     document.querySelectorAll("[data-modal]").forEach(b => b.addEventListener("click", () => document.getElementById(b.dataset.modal).classList.add("is-active")));
     document.querySelectorAll(".modal-background, .modal .delete, .modal [data-close]").forEach(b => b.addEventListener("click", () => b.closest(".modal").classList.remove("is-active")));
+    // One dialog for every confirmation: forms with data-confirm and htmx hx-confirm.
+    let confirmed = null;
+    function askConfirm(text, ok) {
+      document.getElementById("confirm-text").textContent = text;
+      confirmed = ok;
+      document.getElementById("confirm-modal").classList.add("is-active");
+    }
+    document.getElementById("confirm-ok").addEventListener("click", () => {
+      document.getElementById("confirm-modal").classList.remove("is-active");
+      if (confirmed) confirmed();
+    });
+    document.addEventListener("submit", e => {
+      const f = e.target;
+      if (!f.dataset.confirm) return;
+      e.preventDefault();
+      askConfirm(f.dataset.confirm, () => f.submit());
+    });
+    document.addEventListener("htmx:confirm", e => {
+      if (!e.detail.question) return;
+      e.preventDefault();
+      askConfirm(e.detail.question, () => e.detail.issueRequest(true));
+    });
     document.addEventListener("keydown", e => { if (e.key === "Escape") document.querySelectorAll(".modal.is-active").forEach(m => m.classList.remove("is-active")); });
   </script>
 </body>
