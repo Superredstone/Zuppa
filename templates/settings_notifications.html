@@ -79,7 +79,7 @@
     <footer class="modal-card-foot is-justify-content-flex-end">
       <div class="buttons">
           {% if form.id != 0 %}<a class="button is-text" href="{{ base() }}">Cancel</a>{% else %}<button type="button" class="button is-text" data-close>Cancel</button>{% endif %}
-          <button type="button" class="button" hx-post="{{ base() }}" hx-vals='{"action": "test"}' hx-target="#test-result" hx-select="#test-result" hx-swap="outerHTML"><span class="icon"><i class="fas fa-paper-plane"></i></span><span>{% if media() %}Test rescan{% else %}Send test{% endif %}</span></button>
+          <button type="button" class="button" hx-post="{{ base() }}" hx-vals='{"action": "test"}' hx-target="#test-result" hx-select="#test-result" hx-swap="outerHTML show:#test-result:top"><span class="icon"><i class="fas fa-paper-plane"></i></span><span>{% if media() %}Test rescan{% else %}Send test{% endif %}</span></button>
           <button class="button is-primary" name="action" value="save"><span class="icon"><i class="fas fa-floppy-disk"></i></span><span>Save</span></button>
       </div>
     </footer>

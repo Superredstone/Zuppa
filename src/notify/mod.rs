@@ -1,7 +1,7 @@
 //! Notifications: targets (ntfy, webhook, Discord, ...) told about grabs and imports, and media
 //! servers (Jellyfin, Plex, Navidrome) told to rescan when Zuppa changes library files.
 //!
-//! Adding a kind (SMTP, Telegram, ...): a file with `KIND` (its form fields) and `send`, one entry in
+//! Adding a kind (Telegram, ...): a file with `KIND` (its form fields) and `send`, one entry in
 //! `KINDS` and one arm in `Target::deliver`. The settings form and storage pick the fields up from `KIND`.
 use askama::Template;
 use axum::{
@@ -21,6 +21,7 @@ mod jellyfin;
 mod navidrome;
 mod ntfy;
 mod plex;
+mod smtp;
 mod webhook;
 
 /// One setting of a kind, shown as a form field and stored under `key` in the target's config.
@@ -50,7 +51,7 @@ pub struct Kind {
     pub fields: &'static [Field],
 }
 
-pub const KINDS: &[Kind] = &[ntfy::KIND, discord::KIND, webhook::KIND, jellyfin::KIND, plex::KIND, navidrome::KIND];
+pub const KINDS: &[Kind] = &[ntfy::KIND, discord::KIND, smtp::KIND, webhook::KIND, jellyfin::KIND, plex::KIND, navidrome::KIND];
 
 /// Internal event of media servers: Zuppa added, moved or deleted library files.
 const LIBRARY: &str = "library";
@@ -101,6 +102,7 @@ impl Target {
         match self.kind.as_str() {
             "ntfy" => ntfy::send(&HTTP, &cfg, m).await,
             "discord" => discord::send(&HTTP, &cfg, m).await,
+            "smtp" => smtp::send(&cfg, m).await,
             "webhook" => webhook::send(&HTTP, &cfg, m).await,
             "jellyfin" => jellyfin::send(&HTTP, &cfg, m).await,
             "plex" => plex::send(&HTTP, &cfg, m).await,
