@@ -1,0 +1,26 @@
+{# Release-type checkboxes. Ticked from the `checked_types`/`checked_exclude` lists of the including template
+   (or by script); on submit, the form's `types`/`exclude` hidden fields get the ticked values comma-joined. #}
+<input type="hidden" name="types">
+<input type="hidden" name="exclude">
+<p class="label">Types</p>
+<div class="checkboxes" data-list="types">
+  {% for t in ["Album", "EP", "Single"] %}<label class="checkbox"><input type="checkbox" value="{{ t }}"> {{ t }}</label>
+  {% endfor %}
+</div>
+<p class="label mt-3">Skip</p>
+<div class="checkboxes" data-list="exclude">
+  {% for t in ["Live", "Compilation", "Soundtrack", "Remix", "DJ-mix", "Demo", "Interview", "Spokenword", "Audiobook", "Mixtape/Street"] %}<label class="checkbox"><input type="checkbox" value="{{ t }}"> {{ t }}</label>
+  {% endfor %}
+</div>
+<script>
+// Ticks the boxes in `root` from comma-joined lists.
+function setTypeFilter(root, types, exclude) {
+  const lists = {types: types.split(","), exclude: exclude.split(",")};
+  root.querySelectorAll("[data-list]").forEach(g => g.querySelectorAll("input").forEach(i => i.checked = lists[g.dataset.list].includes(i.value)));
+}
+document.currentScript.closest("form").addEventListener("submit", e => {
+  e.target.querySelectorAll("[data-list]").forEach(g => {
+    e.target.elements[g.dataset.list].value = [...g.querySelectorAll("input:checked")].map(i => i.value).join(",");
+  });
+});
+</script>

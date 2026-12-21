@@ -44,6 +44,8 @@ struct SettingsPage {
     search_hours: u64,
     check_secs: u64,
     review_below: f32,
+    default_types: String,
+    default_exclude: String,
     saved: bool,
 }
 
@@ -55,6 +57,7 @@ struct Saved {
 
 async fn page(user: User, State(s): State<AppState>, axum::extract::Query(q): axum::extract::Query<Saved>) -> Result<Response, AppError> {
     let source = setting(&s.db, SOURCE_KEY).await?.unwrap_or_else(|| "lidarr".into());
+    let (default_types, default_exclude) = crate::library::default_filter(&s.db).await?;
     render(SettingsPage {
         user: Some(user),
         source,
@@ -65,6 +68,8 @@ async fn page(user: User, State(s): State<AppState>, axum::extract::Query(q): ax
         update_check: setting(&s.db, crate::version::CHECK).await?.as_deref() != Some("off"),
         check_secs: setting_num(&s.db, CHECK_SECS, 30).await?,
         review_below: review_below(&s.db).await?,
+        default_types,
+        default_exclude,
         saved: q.saved,
     })
 }
@@ -81,6 +86,11 @@ struct SettingsForm {
     search_hours: u64,
     check_secs: u64,
     review_below: f32,
+    /// Comma-joined default release-type filter.
+    #[serde(default)]
+    types: String,
+    #[serde(default)]
+    exclude: String,
 }
 
 async fn save(_: User, State(s): State<AppState>, Form(f): Form<SettingsForm>) -> Result<Response, AppError> {
@@ -104,6 +114,9 @@ async fn save(_: User, State(s): State<AppState>, Form(f): Form<SettingsForm>) -
     set_setting(&s.db, SEARCH_HOURS, &f.search_hours.max(1).to_string()).await?;
     set_setting(&s.db, CHECK_SECS, &f.check_secs.max(5).to_string()).await?;
     set_setting(&s.db, REVIEW_BELOW, &f.review_below.clamp(0.0, 1.0).to_string()).await?;
+    use crate::library::{DEFAULT_EXCLUDE, DEFAULT_TYPES, SECONDARY_TYPES, TYPES, known};
+    set_setting(&s.db, DEFAULT_TYPES, &known(&f.types, TYPES).join(",")).await?;
+    set_setting(&s.db, DEFAULT_EXCLUDE, &known(&f.exclude, SECONDARY_TYPES).join(",")).await?;
     // Only on switching it on: other saves wait for the interval.
     if f.auto_search.is_some() && !was_on {
         let db = s.db.clone();

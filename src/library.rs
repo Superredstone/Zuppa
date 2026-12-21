@@ -90,6 +90,8 @@ struct ArtistsPage {
     album_search: bool,
     error: Option<String>,
     source: &'static str,
+    default_types: String,
+    default_exclude: String,
 }
 
 impl ArtistsPage {
@@ -152,7 +154,8 @@ async fn artists(user: User, State(s): State<AppState>, Query(sq): Query<SearchQ
             error = Some(format!("{e:#}"));
         }
     }
-    render(ArtistsPage { user: Some(user), q, artists, results, albums, album_search, error , source: metadata::source_name(&s.db).await? })
+    let (default_types, default_exclude) = default_filter(&s.db).await?;
+    render(ArtistsPage { user: Some(user), q, artists, results, albums, album_search, error, source: metadata::source_name(&s.db).await?, default_types, default_exclude })
 }
 
 #[derive(Deserialize)]
@@ -162,9 +165,8 @@ struct AddForm {
     monitor: String,
     /// Checkbox: present only when ticked.
     monitor_new: Option<String>,
-    /// Comma-joined primary types to monitor and secondary types to skip; absent keeps the artist's.
-    types: Option<String>,
-    exclude: Option<String>,
+    #[serde(flatten)]
+    filter: FilterForm,
 }
 
 /// Name and albums come from MusicBrainz, not the form.
@@ -450,7 +452,7 @@ async fn add_artist(_: User, State(s): State<AppState>, Form(f): Form<AddForm>) 
     match_files(&s.db).await?;
     // Re-adding an artist already there keeps the monitoring chosen before.
     if new {
-        set_monitoring(&s.db, id, &f.monitor, f.monitor_new.is_some(), split(&f.types), split(&f.exclude)).await?;
+        set_monitoring(&s.db, id, &f.monitor, f.monitor_new.is_some(), f.filter.parse()).await?;
     }
     Ok(Redirect::to(&format!("/artists/{id}")).into_response())
 }
@@ -496,20 +498,65 @@ async fn insert_artist(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, bool)> {
 struct MonitorForm {
     monitor: String,
     monitor_new: Option<String>,
-    types: Option<String>,
-    exclude: Option<String>,
+    #[serde(flatten)]
+    filter: FilterForm,
 }
 
-/// "Album,EP" → ["Album", "EP"]; None stays None so the artist's saved list is kept.
-fn split(s: &Option<String>) -> Option<Vec<String>> {
-    s.as_ref().map(|s| s.split(',').filter(|t| !t.is_empty()).map(str::to_owned).collect())
+/// The dialog's type filter: `filter` is "default" (follow the settings) or "own" (use `types`/`exclude`,
+/// comma-joined); absent keeps the artist's.
+#[derive(Deserialize)]
+struct FilterForm {
+    filter: Option<String>,
+    #[serde(default)]
+    types: String,
+    #[serde(default)]
+    exclude: String,
+}
+
+/// None keeps the artist's filter, Some(None) follows the default, Some(Some(..)) sets its own.
+type Filter = Option<Option<(Vec<String>, Vec<String>)>>;
+
+impl FilterForm {
+    fn parse(&self) -> Filter {
+        match self.filter.as_deref()? {
+            "own" => Some(Some((known(&self.types, TYPES), known(&self.exclude, SECONDARY_TYPES)))),
+            _ => Some(None),
+        }
+    }
+}
+
+pub(crate) const TYPES: &[&str] = &["Album", "EP", "Single"];
+pub(crate) const SECONDARY_TYPES: &[&str] =
+    &["Live", "Compilation", "Soundtrack", "Remix", "DJ-mix", "Demo", "Interview", "Spokenword", "Audiobook", "Mixtape/Street"];
+pub(crate) const DEFAULT_TYPES: &str = "monitor.types";
+pub(crate) const DEFAULT_EXCLUDE: &str = "monitor.exclude";
+
+/// "Album,EP,bogus" → ["Album", "EP"]: only names from `allowed` reach the database.
+pub(crate) fn known(s: &str, allowed: &[&str]) -> Vec<String> {
+    s.split(',').filter(|t| allowed.contains(t)).map(str::to_owned).collect()
+}
+
+/// The global filter as comma-joined (types, exclude); unset = Album, EP, Single and nothing skipped.
+pub(crate) async fn default_filter(db: &PgPool) -> anyhow::Result<(String, String)> {
+    Ok((setting(db, DEFAULT_TYPES).await?.unwrap_or_else(|| TYPES.join(",")), setting(db, DEFAULT_EXCLUDE).await?.unwrap_or_default()))
+}
+
+/// SQL: whether album types `$t`/`$s` pass artist `a`'s filter: its own, else the settings, else Album, EP, Single.
+/// A macro so queries stay `&'static str` (sqlx refuses runtime-built SQL).
+macro_rules! type_ok {
+    ($t:literal, $s:literal) => {
+        concat!(
+            "(", $t, " = ANY(COALESCE(a.monitor_types, string_to_array((SELECT value FROM settings WHERE key = 'monitor.types'), ','), '{Album,EP,Single}'))",
+            " AND NOT ", $s, " && COALESCE(a.exclude_secondary, string_to_array((SELECT value FROM settings WHERE key = 'monitor.exclude'), ','), '{}'))"
+        )
+    };
 }
 
 
 
 /// Re-applies a monitoring option to the artist's albums and sets whether new albums come in monitored.
 async fn monitor_artist(_: User, State(s): State<AppState>, Path(id): Path<i64>, Form(f): Form<MonitorForm>) -> Result<Response, AppError> {
-    set_monitoring(&s.db, id, &f.monitor, f.monitor_new.is_some(), split(&f.types), split(&f.exclude)).await?;
+    set_monitoring(&s.db, id, &f.monitor, f.monitor_new.is_some(), f.filter.parse()).await?;
     Ok(Redirect::to(&format!("/artists/{id}")).into_response())
 }
 
@@ -521,26 +568,27 @@ async fn set_monitoring(
     artist: i64,
     option: &str,
     monitor_new: bool,
-    types: Option<Vec<String>>,
-    exclude: Option<Vec<String>>,
+    filter: Filter,
 ) -> anyhow::Result<()> {
     let mut tx = db.begin().await?;
-    sqlx::query(
-        "UPDATE artists SET monitor_new = $2, monitor_types = COALESCE($3, monitor_types), exclude_secondary = COALESCE($4, exclude_secondary) WHERE id = $1",
-    )
-    .bind(artist)
-    .bind(monitor_new)
-    .bind(types)
-    .bind(exclude)
-    .execute(&mut *tx)
-    .await?;
+    sqlx::query("UPDATE artists SET monitor_new = $2 WHERE id = $1").bind(artist).bind(monitor_new).execute(&mut *tx).await?;
+    if let Some(own) = filter {
+        let (types, exclude) = own.unzip();
+        sqlx::query("UPDATE artists SET monitor_types = $2, exclude_secondary = $3 WHERE id = $1")
+            .bind(artist)
+            .bind(types)
+            .bind(exclude)
+            .execute(&mut *tx)
+            .await?;
+    }
     if MONITOR_OPTIONS.contains(&option) {
-        let albums: Vec<Album> = sqlx::query_as(
+        let albums: Vec<Album> = sqlx::query_as(concat!(
             "SELECT r.id, r.primary_type, r.first_release_date,
                     EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id OR f.manual_release_group_id = r.id)
              FROM release_groups r JOIN artists a ON a.id = r.artist_id
-             WHERE r.artist_id = $1 AND r.primary_type = ANY(a.monitor_types) AND NOT r.secondary_types && a.exclude_secondary",
-        )
+             WHERE r.artist_id = $1 AND ",
+            type_ok!("r.primary_type", "r.secondary_types")
+        ))
         .bind(artist)
         .fetch_all(&mut *tx)
         .await?;
@@ -670,14 +718,16 @@ pub(crate) async fn refresh(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, u64
         keep.push(gid);
         // xmax = 0 only on a fresh insert. A group already held by another artist is left alone.
         // A new album comes in monitored when the artist has monitor_new on and the album passes its type filter.
-        let inserted: Option<bool> = sqlx::query_scalar(
+        let inserted: Option<bool> = sqlx::query_scalar(concat!(
             "INSERT INTO release_groups (mbid, artist_id, title, primary_type, first_release_date, secondary_types, monitored)
-             VALUES ($1, $2, $3, $4, $5, $6, (SELECT a.monitor_new AND $4 = ANY(a.monitor_types) AND NOT $6 && a.exclude_secondary FROM artists a WHERE a.id = $2))
+             VALUES ($1, $2, $3, $4, $5, $6, (SELECT a.monitor_new AND ",
+            type_ok!("$4", "$6"),
+            " FROM artists a WHERE a.id = $2))
              ON CONFLICT (mbid) DO UPDATE SET title = EXCLUDED.title, primary_type = EXCLUDED.primary_type, secondary_types = EXCLUDED.secondary_types,
                  first_release_date = COALESCE(NULLIF(EXCLUDED.first_release_date, ''), release_groups.first_release_date)
              WHERE release_groups.artist_id = EXCLUDED.artist_id
-             RETURNING xmax = 0",
-        )
+             RETURNING xmax = 0"
+        ))
         .bind(gid)
         .bind(id)
         .bind(&g.title)
@@ -919,9 +969,12 @@ struct ArtistPage {
     albums: Vec<AlbumRow>,
     refreshed: Refreshed,
     monitor_new: bool,
-    /// Comma-joined, for the monitor dialog's checkboxes.
+    /// Comma-joined for the monitor dialog; empty `monitor_types` and false `own_filter` = follows the default.
+    own_filter: bool,
     monitor_types: String,
     exclude_secondary: String,
+    default_types: String,
+    default_exclude: String,
     monitored: usize,
     source: &'static str,
 }
@@ -982,9 +1035,10 @@ async fn artist(
     Query(refreshed): Query<Refreshed>,
 ) -> Result<Response, AppError> {
     let Some(id) = slug_id(&id) else { return Ok(Redirect::to("/artists").into_response()) };
-    let Some((mbid, name, disambiguation, monitor_new, monitor_types, exclude_secondary)) =
-        sqlx::query_as::<_, (String, String, String, bool, String, String)>(
-            "SELECT mbid::text, name, disambiguation, monitor_new, array_to_string(monitor_types, ','), array_to_string(exclude_secondary, ',')
+    let Some((mbid, name, disambiguation, monitor_new, own_filter, monitor_types, exclude_secondary)) =
+        sqlx::query_as::<_, (String, String, String, bool, bool, String, String)>(
+            "SELECT mbid::text, name, disambiguation, monitor_new, monitor_types IS NOT NULL,
+                    COALESCE(array_to_string(monitor_types, ','), ''), COALESCE(array_to_string(exclude_secondary, ','), '')
              FROM artists WHERE id = $1",
         )
             .bind(id)
@@ -1002,7 +1056,8 @@ async fn artist(
     .fetch_all(&s.db)
     .await?;
     let monitored = albums.iter().filter(|a| a.monitored).count();
-    render(ArtistPage { user: Some(user), id, mbid, name, disambiguation, albums, refreshed, monitor_new, monitor_types, exclude_secondary, monitored, source: metadata::source_name(&s.db).await? })
+    let (default_types, default_exclude) = default_filter(&s.db).await?;
+    render(ArtistPage { user: Some(user), id, mbid, name, disambiguation, albums, refreshed, monitor_new, own_filter, monitor_types, exclude_secondary, default_types, default_exclude, monitored, source: metadata::source_name(&s.db).await? })
 }
 
 #[derive(sqlx::FromRow)]

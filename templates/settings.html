@@ -46,6 +46,12 @@
       <div class="field">
         <p class="help"><a href="/settings/quality"><span class="icon"><i class="fas fa-sliders"></i></span>Quality profiles</a> decide which formats searches pick and in what order.</p>
       </div>
+      <p class="heading mb-3 mt-5">Release types</p>
+      <div class="field" id="default-types">
+        {% include "type_filter.html" %}
+        <p class="help">Which albums artists monitor, unless an artist has its own in its Monitor dialog. Applies on the next Monitor apply and to albums later refreshes find.</p>
+      </div>
+      <script>setTypeFilter(document.getElementById("default-types"), "{{ default_types }}", "{{ default_exclude }}");</script>
       <p class="heading mb-3 mt-5">Downloads and matching</p>
       <div class="field">
         <label class="label" for="check-secs">Check download clients every (seconds)</label>
