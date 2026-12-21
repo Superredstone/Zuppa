@@ -199,6 +199,8 @@ pub struct Track {
     pub title: String,
     pub recording_id: String,
     pub length_ms: Option<i32>,
+    /// The disc's medium format ("CD", "12\" Vinyl"), when MusicBrainz knows it.
+    pub format: Option<String>,
 }
 
 /// Tracklist of a release group, taken from its earliest official release.
@@ -216,6 +218,8 @@ pub async fn tracklist(release_group: &str) -> anyhow::Result<Vec<Track>> {
     #[derive(Deserialize)]
     struct Medium {
         position: i32,
+        #[serde(default)]
+        format: Option<String>,
         #[serde(default)]
         tracks: Vec<RTrack>,
     }
@@ -242,12 +246,14 @@ pub async fn tracklist(release_group: &str) -> anyhow::Result<Vec<Track>> {
     Ok(r.media
         .into_iter()
         .flat_map(|m| {
+            let format = m.format;
             m.tracks.into_iter().map(move |t| Track {
                 disc: m.position,
                 position: t.position,
                 title: t.title,
                 recording_id: t.recording.id,
                 length_ms: t.length,
+                format: format.clone(),
             })
         })
         .collect())

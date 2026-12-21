@@ -1080,7 +1080,7 @@ pub(crate) async fn send(db: &PgPool, album_id: i64, title: &str, link: &str) ->
 
 /// Tracklist from `tracks`, fetched from MusicBrainz and stored on first use.
 async fn cached_tracklist(db: &PgPool, id: i64, mbid: &str) -> anyhow::Result<Vec<mb::Track>> {
-    let q = "SELECT disc, position, title, recording_id, length_ms FROM tracks WHERE release_group_id = $1 ORDER BY disc, position";
+    let q = "SELECT disc, position, title, recording_id, length_ms, format FROM tracks WHERE release_group_id = $1 ORDER BY disc, position";
     let fetched: bool = sqlx::query_scalar("SELECT tracks_fetched FROM release_groups WHERE id = $1").bind(id).fetch_one(db).await?;
     if fetched {
         return Ok(sqlx::query_as(q).bind(id).fetch_all(db).await?);
@@ -1088,13 +1088,14 @@ async fn cached_tracklist(db: &PgPool, id: i64, mbid: &str) -> anyhow::Result<Ve
     let tracks = mb::tracklist(mbid).await?;
     let mut tx = db.begin().await?;
     for t in &tracks {
-        sqlx::query("INSERT INTO tracks VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING")
+        sqlx::query("INSERT INTO tracks VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING")
             .bind(id)
             .bind(t.disc)
             .bind(t.position)
             .bind(&t.title)
             .bind(&t.recording_id)
             .bind(t.length_ms)
+            .bind(&t.format)
             .execute(&mut *tx)
             .await?;
     }
@@ -1523,7 +1524,16 @@ pub(crate) fn walk(dir: &std::path::Path, out: &mut Vec<(String, i64, String)>) 
     Ok(())
 }
 
-pub(crate) const DEFAULT_TEMPLATE: &str = "{artist}/{album} ({year})/{artist} - {album} - {track} - {title}";
+pub(crate) const DEFAULT_TEMPLATE: &str = "{artist}/{album} ({year})/{medium}/{artist} - {album} - {track} - {title}";
+
+/// `{medium}` of a file on `disc` of an album with `discs` discs: like Lidarr, "CD 01" or "12 Vinyl 02"
+/// for multi-disc albums, empty for single-disc ones. The format defaults to CD when MusicBrainz has none.
+pub(crate) fn medium(discs: i32, format: Option<&str>, disc: i32) -> String {
+    if discs <= 1 {
+        return String::new();
+    }
+    format!("{} {disc:02}", format.unwrap_or("CD").replace('"', ""))
+}
 
 /// Values a rename template can use; `{disc}` and `{track}` are zero-padded to two digits.
 pub(crate) struct PathFields<'a> {
@@ -1533,25 +1543,32 @@ pub(crate) struct PathFields<'a> {
     pub(crate) disc: i32,
     pub(crate) track: i32,
     pub(crate) title: &'a str,
+    /// See [`medium`].
+    pub(crate) medium: &'a str,
 }
 
 /// Fills `template` and makes each path component safe: no path separators or reserved characters,
 /// no leading/trailing dots or spaces, never empty. Unknown `{placeholders}` are kept as written.
+/// A component left empty by an empty `{medium}` is dropped, so single-disc albums get no subfolder.
 pub(crate) fn render_path(template: &str, f: &PathFields, ext: &str) -> String {
     let parts: Vec<String> = template
         .split('/')
-        .map(|part| {
+        .filter_map(|part| {
             let filled = part
                 .replace("{artist}", &f.artist.replace('/', "_"))
                 .replace("{album}", &f.album.replace('/', "_"))
                 .replace("{year}", f.year)
                 .replace("{disc}", &format!("{:02}", f.disc))
                 .replace("{track}", &format!("{:02}", f.track))
-                .replace("{title}", &f.title.replace('/', "_"));
+                .replace("{title}", &f.title.replace('/', "_"))
+                .replace("{medium}", &f.medium.replace('/', "_"));
             let clean: String =
                 filled.chars().map(|c| if r#"\:*?"<>|"#.contains(c) || c.is_control() { '_' } else { c }).collect();
             let clean = clean.trim_matches(|c: char| c == '.' || c.is_whitespace());
-            if clean.is_empty() { "_".to_owned() } else { clean.to_owned() }
+            if clean.is_empty() && part.contains("{medium}") && f.medium.is_empty() {
+                return None;
+            }
+            Some(if clean.is_empty() { "_".to_owned() } else { clean.to_owned() })
         })
         .collect();
     format!("{}.{ext}", parts.join("/"))
@@ -1570,6 +1587,8 @@ struct PreviewFile {
     album: String,
     first_release_date: String,
     match_confidence: f32,
+    discs: i32,
+    disc_format: Option<String>,
 }
 
 /// One file whose path or tags would change.
@@ -1605,7 +1624,10 @@ pub(crate) async fn plan(db: &PgPool) -> Result<(String, usize, Vec<PreviewRow>)
     let template = setting(s, "library.rename_template").await?.unwrap_or_else(|| DEFAULT_TEMPLATE.into());
     let files: Vec<PreviewFile> = sqlx::query_as(
         "SELECT f.path, f.format, f.title, f.track, f.disc, coalesce(f.album_artist, f.artist) AS file_artist,
-                f.album AS file_album, a.name AS artist, r.title AS album, r.first_release_date, f.match_confidence
+                f.album AS file_album, a.name AS artist, r.title AS album, r.first_release_date, f.match_confidence,
+                greatest((SELECT count(DISTINCT disc) FROM tracks t WHERE t.release_group_id = r.id),
+                         (SELECT max(g.disc) FROM files g WHERE g.release_group_id = r.id), 1)::int AS discs,
+                (SELECT t.format FROM tracks t WHERE t.release_group_id = r.id AND t.disc = coalesce(f.disc, 1) LIMIT 1) AS disc_format
          FROM files f JOIN release_groups r ON r.id = f.release_group_id JOIN artists a ON a.id = r.artist_id
          WHERE f.match_confidence >= $1
          ORDER BY a.sort_name, r.first_release_date, f.disc, f.track, f.path",
@@ -1619,6 +1641,7 @@ pub(crate) async fn plan(db: &PgPool) -> Result<(String, usize, Vec<PreviewRow>)
         .filter_map(|f| {
             let stem = std::path::Path::new(&f.path).file_stem().and_then(|s| s.to_str()).unwrap_or("").to_owned();
             let title = f.title.clone().unwrap_or(stem);
+            let medium = medium(f.discs, f.disc_format.as_deref(), f.disc.unwrap_or(1));
             let rel = render_path(
                 &template,
                 &PathFields {
@@ -1628,6 +1651,7 @@ pub(crate) async fn plan(db: &PgPool) -> Result<(String, usize, Vec<PreviewRow>)
                     disc: f.disc.unwrap_or(1),
                     track: f.track.unwrap_or(0),
                     title: &title,
+                    medium: &medium,
                 },
                 &f.format,
             );
@@ -1888,7 +1912,7 @@ mod tests {
     #[test]
     fn merge_tracks_pairs_by_recording_then_position() {
         use super::{TrackFile, mb::Track};
-        let t = |n: i32, rec: &str| Track { disc: 1, position: n, title: format!("t{n}"), recording_id: rec.into(), length_ms: (n == 2).then_some(61_400) };
+        let t = |n: i32, rec: &str| Track { disc: 1, position: n, title: format!("t{n}"), recording_id: rec.into(), length_ms: (n == 2).then_some(61_400), format: None };
         let f = |n: Option<i32>, rec: Option<&str>, p: &str| TrackFile {
             id: 0, disc: None, track: n, title: None, format: "flac".into(), path: p.into(), mb_recording_id: rec.map(Into::into), duration: Some(200),
         };
@@ -1905,9 +1929,15 @@ mod tests {
 
     #[test]
     fn render_path_fills_and_sanitizes() {
-        let f = super::PathFields { artist: "AC/DC", album: "...Baby?", year: "1999", disc: 1, track: 3, title: "A: B " };
-        assert_eq!(super::render_path(super::DEFAULT_TEMPLATE, &f, "flac"), "AC_DC/Baby_ (1999)/AC_DC - Baby_ - 03 - A_ B.flac");
+        let f = super::PathFields { artist: "AC/DC", album: "...Baby?", year: "1999", disc: 1, track: 3, title: "A: B ", medium: "" };
+        // Single disc: no `{medium}` folder and no doubled slash.
+        assert_eq!(super::render_path(super::DEFAULT_TEMPLATE, &f, "flac"), "AC_DC/Baby_ (1999)/AC_DC - ...Baby_ - 03 - A_ B.flac");
         assert_eq!(super::render_path("{album}/../{title}", &f, "mp3"), "Baby_/_/A_ B.mp3");
+        let m = super::medium(2, Some("12\" Vinyl"), 1);
+        let f = super::PathFields { medium: &m, ..f };
+        assert_eq!(super::render_path(super::DEFAULT_TEMPLATE, &f, "mp3"), "AC_DC/Baby_ (1999)/12 Vinyl 01/AC_DC - ...Baby_ - 03 - A_ B.mp3");
+        assert_eq!(super::medium(3, None, 2), "CD 02");
+        assert_eq!(super::medium(1, Some("CD"), 1), "");
     }
 
     #[test]

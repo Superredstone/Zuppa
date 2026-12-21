@@ -660,6 +660,8 @@ async fn plan_import(db: &PgPool, id: i64, content_path: &str) -> anyhow::Result
     let upgrade: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM files WHERE release_group_id = $1)").bind(rg).fetch_one(db).await?;
     let stage = staging_dir(db, id).await?;
     let template = library::setting(db, "library.rename_template").await?.unwrap_or_else(|| library::DEFAULT_TEMPLATE.into());
+    let media: Vec<(i32, Option<String>)> =
+        sqlx::query_as("SELECT DISTINCT disc, format FROM tracks WHERE release_group_id = $1").bind(rg).fetch_all(db).await?;
     let src = PathBuf::from(content_path);
     let album2 = album.clone();
     let files = tokio::task::spawn_blocking(move || {
@@ -677,7 +679,7 @@ async fn plan_import(db: &PgPool, id: i64, content_path: &str) -> anyhow::Result
             let t = library::read_tags(p.as_ref());
             (p, ext, t)
         }).collect();
-        plan_files(tagged, &root, &stage, &template, &artist, &album2, &mbid, &date, upgrade)
+        plan_files(tagged, &root, &stage, &template, &artist, &album2, &mbid, &date, upgrade, &media)
     })
     .await??;
     Ok(Plan { rg, album, upgrade, files })
@@ -695,18 +697,25 @@ fn plan_files(
     mbid: &str,
     date: &str,
     upgrade: bool,
+    media: &[(i32, Option<String>)],
 ) -> anyhow::Result<Vec<Planned>> {
     let mut plan = Vec::new();
+    // Disc count from MusicBrainz, or from the files' tags when the tracklist isn't cached.
+    let discs = media.len().max(tagged.iter().filter_map(|(_, _, t)| t.disc).max().unwrap_or(1) as usize) as i32;
     let mut taken = std::collections::HashSet::new();
     for (p, ext, t) in tagged {
         let stem = std::path::Path::new(&p).file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        let disc = t.disc.unwrap_or(1);
+        let format = media.iter().find(|(d, _)| *d == disc).and_then(|(_, f)| f.as_deref());
+        let medium = library::medium(discs, format, disc);
         let fields = PathFields {
             artist,
             album,
             year: date.get(..4).unwrap_or(""),
-            disc: t.disc.unwrap_or(1),
+            disc,
             track: t.track.unwrap_or(0),
             title: t.title.as_deref().unwrap_or(stem),
+            medium: &medium,
         };
         let target = root.join(library::render_path(template, &fields, &ext));
         // An upgrade may land on the album's old paths; Replace checks those when it runs.
@@ -962,13 +971,13 @@ mod tests {
         let t = |album: &str, track| Tags { album: Some(album.into()), album_artist: Some("A".into()), title: Some(format!("T{track}")), track: Some(track), ..Default::default() };
         let files = || vec![("/dl/1.flac".to_owned(), "flac".to_owned(), t("Album", 1)), ("/dl/2.flac".into(), "flac".into(), t("Other", 2))];
         let root = Path::new("/nonexistent-zuppa-lib");
-        let plan = super::plan_files(files(), root, Path::new("/stage"), "{artist}/{album}/{track} {title}", "A", "Album", "x", "2001", false).unwrap();
+        let plan = super::plan_files(files(), root, Path::new("/stage"), "{artist}/{album}/{track} {title}", "A", "Album", "x", "2001", false, &[]).unwrap();
         assert_eq!(plan[0].target, root.join("A/Album/01 T1.flac"));
         assert_eq!(plan[0].to, plan[0].target);
         assert!(plan[0].tags.is_empty() && !plan[0].off);
         assert_eq!(plan[1].tags, vec![("Album", "Other".to_owned(), "Album".to_owned())]);
         assert!(plan[1].off);
-        let up = super::plan_files(files(), root, Path::new("/stage"), "{artist}/{album}/{track} {title}", "A", "Album", "x", "2001", true).unwrap();
+        let up = super::plan_files(files(), root, Path::new("/stage"), "{artist}/{album}/{track} {title}", "A", "Album", "x", "2001", true, &[]).unwrap();
         assert_eq!(up[1].to, Path::new("/stage/001-02 T2.flac"));
     }
 
