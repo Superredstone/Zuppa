@@ -1,0 +1,50 @@
+{# Shared "how to monitor" dialog. Buttons open it with data-action, data-name, data-title, data-mbid,
+   data-artist (album add), data-album-only (hides the option select) and data-monitor-new ("true" ticks it). #}
+<div class="modal" id="monitor-modal">
+  <div class="modal-background"></div>
+  <form class="modal-card" method="post" id="monitor-form">
+    <header class="modal-card-head"><p class="modal-card-title" id="monitor-title"></p><button type="button" class="delete" aria-label="Close"></button></header>
+    <section class="modal-card-body">
+      <p class="mb-4"><strong id="monitor-name"></strong></p>
+      <input type="hidden" name="mbid" id="monitor-mbid">
+      <input type="hidden" name="artist" id="monitor-artist">
+      <div class="field" id="monitor-option">
+        <label class="label" for="monitor-select">Monitor</label>
+        <div class="control"><div class="select is-fullwidth"><select name="monitor" id="monitor-select">
+          <option value="all">All albums</option>
+          <option value="future">Future albums only</option>
+          <option value="missing">Missing albums (no files yet)</option>
+          <option value="existing">Existing albums (with files)</option>
+          <option value="first">First album</option>
+          <option value="latest">Latest album</option>
+          <option value="none">None</option>
+        </select></div></div>
+        <p class="help">Applies to the albums the artist has now; albums not picked stop being monitored.</p>
+      </div>
+      <div class="field">
+        <label class="checkbox"><input type="checkbox" name="monitor_new" value="true" id="monitor-new"> Monitor new albums</label>
+        <p class="help">Albums a refresh finds later come in monitored.</p>
+      </div>
+    </section>
+    <footer class="modal-card-foot buttons is-justify-content-flex-end">
+      <button type="button" class="button" data-close>Cancel</button>
+      <button class="button is-primary" id="monitor-submit"></button>
+    </footer>
+  </form>
+</div>
+<script>
+function askMonitor(b) {
+  const f = document.getElementById("monitor-form"), d = b.dataset, albumOnly = "albumOnly" in d;
+  f.reset();
+  f.action = d.action;
+  document.getElementById("monitor-title").textContent = d.title;
+  document.getElementById("monitor-submit").textContent = d.submit;
+  document.getElementById("monitor-name").textContent = d.name;
+  document.getElementById("monitor-mbid").value = d.mbid || "";
+  document.getElementById("monitor-artist").value = d.artist || "";
+  document.getElementById("monitor-option").classList.toggle("is-hidden", albumOnly);
+  document.getElementById("monitor-select").disabled = albumOnly;
+  document.getElementById("monitor-new").checked = d.monitorNew === "true";
+  document.getElementById("monitor-modal").classList.add("is-active");
+}
+</script>

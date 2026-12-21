@@ -11,8 +11,10 @@
   <div class="media-content">
     <h1 class="title">{{ name }}</h1>
     <p class="subtitle is-6 has-text-grey">{{ disambiguation }}&nbsp;</p>
+    {% if monitor_new %}<p class="mb-3"><span class="tag is-success is-light"><span class="icon"><i class="fas fa-eye"></i></span><span>New albums monitored</span></span></p>{% endif %}
     <div class="buttons">
     {% if !albums.is_empty() %}<form method="post" action="/search?artist={{ id }}"><button class="button is-small mb-0"><span class="icon"><i class="fas fa-bolt"></i></span><span>Search wanted albums</span></button></form>{% endif %}
+    <button class="button is-small mb-0" onclick="askMonitor(this)" data-action="/artists/{{ id }}/monitor" data-title="Monitoring" data-submit="Apply" data-name="{{ name }}" data-monitor-new="{{ monitor_new }}"><span class="icon"><i class="fas fa-eye"></i></span><span>Monitor…</span></button>
     <form method="post" action="/artists/{{ id }}/refresh"><button class="button is-small mb-0" title="Fetch new albums and updated details"><span class="icon"><i class="fas fa-rotate"></i></span><span>Refresh</span></button></form>
     <a class="button is-small mb-0" href="https://musicbrainz.org/artist/{{ mbid }}"><span class="icon"><i class="fas fa-up-right-from-square"></i></span><span>MusicBrainz</span></a>
     <button class="button is-small is-danger is-light mb-0" data-action="/artists/{{ id }}/delete" data-name="{{ name }}" onclick="askDelete(this)"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete</span></button>
@@ -120,4 +122,5 @@ function askDelete(b) {
 }
 function closeDelete() { document.getElementById("delete-modal").classList.remove("is-active"); }
 </script>
+{% include "monitor_modal.html" %}
 {% endblock %}

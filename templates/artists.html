@@ -36,10 +36,8 @@
       {% if let Some(a) = self.added(r.id) %}
       <a class="button is-small" href="/artists/{{ a.id }}-{{ crate::library::slug(a.name) }}"><span class="icon"><i class="fas fa-check"></i></span><span>Added</span></a>
       {% else %}
-      <form method="post" action="/artists">
-        <input type="hidden" name="mbid" value="{{ r.id }}">
-        <button class="button is-small is-primary" aria-label="Add {{ r.name }}"><span class="icon"><i class="fas fa-plus"></i></span><span>Add</span></button>
-      </form>
+      <button class="button is-small is-primary" aria-label="Add {{ r.name }}" onclick="askMonitor(this)"
+        data-action="/artists" data-title="Add artist" data-submit="Add artist" data-name="{{ r.name }}" data-mbid="{{ r.id }}" data-monitor-new="true"><span class="icon"><i class="fas fa-plus"></i></span><span>Add</span></button>
       {% endif %}
     </div>
   </article>
@@ -56,11 +54,8 @@
       <p class="is-size-7 has-text-grey">{{ r.artist }}{% if !r.date.is_empty() %} · {{ r.date }}{% endif %}</p>
     </div>
     <div class="media-right">
-      <form method="post" action="/albums/add">
-        <input type="hidden" name="mbid" value="{{ r.id }}">
-        <input type="hidden" name="artist" value="{{ r.artist_id }}">
-        <button class="button is-small is-primary" title="Adds {{ r.artist }} and monitors this album" aria-label="Add {{ r.title }}"><span class="icon"><i class="fas fa-plus"></i></span><span>Add</span></button>
-      </form>
+      <button class="button is-small is-primary" title="Adds {{ r.artist }} and monitors this album" aria-label="Add {{ r.title }}" onclick="askMonitor(this)"
+        data-action="/albums/add" data-title="Add album" data-submit="Add album" data-name="{{ r.title }} · {{ r.artist }}" data-mbid="{{ r.id }}" data-artist="{{ r.artist_id }}" data-album-only><span class="icon"><i class="fas fa-plus"></i></span><span>Add</span></button>
     </div>
   </article>
   {% endfor %}
@@ -134,4 +129,5 @@
   setArtistView(saved === "list" ? "list" : "cards");
 </script>
 {% endif %}
+{% include "monitor_modal.html" %}
 {% endblock %}

@@ -41,6 +41,7 @@ pub fn routes() -> Router<AppState> {
         .route("/artists/{id}", get(artist))
         .route("/artists/{id}/refresh", post(refresh_artist))
         .route("/artists/{id}/delete", post(delete_artist))
+        .route("/artists/{id}/monitor", post(monitor_artist))
         .route("/albums/{id}/delete", post(delete_album))
         .route("/files/{id}/delete", post(delete_song))
         .route("/artists/image/{mbid}", get(artist_image))
@@ -148,6 +149,10 @@ async fn artists(user: User, State(s): State<AppState>, Query(sq): Query<SearchQ
 #[derive(Deserialize)]
 struct AddForm {
     mbid: Uuid,
+    #[serde(default)]
+    monitor: String,
+    /// Checkbox: present only when ticked.
+    monitor_new: Option<String>,
 }
 
 /// Name and albums come from MusicBrainz, not the form.
@@ -198,8 +203,12 @@ async fn cached_image(
 }
 
 async fn add_artist(_: User, State(s): State<AppState>, Form(f): Form<AddForm>) -> Result<Response, AppError> {
-    let id = insert_artist(&s.db, f.mbid).await?;
+    let (id, new) = insert_artist(&s.db, f.mbid).await?;
     match_files(&s.db).await?;
+    // Re-adding an artist already there keeps the monitoring chosen before.
+    if new {
+        set_monitoring(&s.db, id, &f.monitor, f.monitor_new.is_some()).await?;
+    }
     Ok(Redirect::to(&format!("/artists/{id}")).into_response())
 }
 
@@ -207,11 +216,15 @@ async fn add_artist(_: User, State(s): State<AppState>, Form(f): Form<AddForm>) 
 struct AddAlbumForm {
     mbid: Uuid,
     artist: Uuid,
+    monitor_new: Option<String>,
 }
 
 /// Adds the album's artist (if needed) and monitors just that album.
 async fn add_album(_: User, State(s): State<AppState>, Form(f): Form<AddAlbumForm>) -> Result<Response, AppError> {
-    let artist = insert_artist(&s.db, f.artist).await?;
+    let (artist, new) = insert_artist(&s.db, f.artist).await?;
+    if new && f.monitor_new.is_some() {
+        sqlx::query("UPDATE artists SET monitor_new = true WHERE id = $1").bind(artist).execute(&s.db).await?;
+    }
     let album: Option<i64> =
         sqlx::query_scalar("UPDATE release_groups SET monitored = true WHERE mbid = $1 AND artist_id = $2 RETURNING id")
             .bind(f.mbid)
@@ -223,16 +236,82 @@ async fn add_album(_: User, State(s): State<AppState>, Form(f): Form<AddAlbumFor
     Ok(Redirect::to(&album.map_or(format!("/artists/{artist}"), |id| format!("/albums/{id}"))).into_response())
 }
 
-/// Adds the artist and its albums unless already added; returns its id. Callers run `match_files` afterwards.
-async fn insert_artist(db: &PgPool, mbid: Uuid) -> anyhow::Result<i64> {
+/// Adds the artist and its albums unless already added; returns its id and whether it was new.
+/// Callers run `match_files` afterwards.
+async fn insert_artist(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, bool)> {
     if let Some(id) =
         sqlx::query_scalar::<_, i64>("SELECT id FROM artists WHERE mbid = $1").bind(mbid).fetch_optional(db).await?
     {
-        return Ok(id);
+        return Ok((id, false));
     }
     let (id, ..) = refresh(db, mbid).await?;
     tokio::spawn(fill_dates(db.clone(), id));
-    Ok(id)
+    Ok((id, true))
+}
+
+#[derive(Deserialize)]
+struct MonitorForm {
+    monitor: String,
+    monitor_new: Option<String>,
+}
+
+/// Re-applies a monitoring option to the artist's albums and sets whether new albums come in monitored.
+async fn monitor_artist(_: User, State(s): State<AppState>, Path(id): Path<i64>, Form(f): Form<MonitorForm>) -> Result<Response, AppError> {
+    set_monitoring(&s.db, id, &f.monitor, f.monitor_new.is_some()).await?;
+    Ok(Redirect::to(&format!("/artists/{id}")).into_response())
+}
+
+/// Monitors the artist's albums picked by `option` (see `pick_monitored`), unmonitors the rest
+/// (an empty or unknown option leaves albums as they are), and sets `monitor_new`.
+async fn set_monitoring(db: &PgPool, artist: i64, option: &str, monitor_new: bool) -> anyhow::Result<()> {
+    let mut tx = db.begin().await?;
+    sqlx::query("UPDATE artists SET monitor_new = $2 WHERE id = $1").bind(artist).bind(monitor_new).execute(&mut *tx).await?;
+    if MONITOR_OPTIONS.contains(&option) {
+        let albums: Vec<Album> = sqlx::query_as(
+            "SELECT r.id, r.primary_type, r.first_release_date,
+                    EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id OR f.manual_release_group_id = r.id)
+             FROM release_groups r WHERE r.artist_id = $1",
+        )
+        .bind(artist)
+        .fetch_all(&mut *tx)
+        .await?;
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        sqlx::query("UPDATE release_groups SET monitored = id = ANY($2) WHERE artist_id = $1")
+            .bind(artist)
+            .bind(pick_monitored(option, &albums, &today))
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+pub(crate) const MONITOR_OPTIONS: &[&str] = &["all", "future", "missing", "existing", "first", "latest", "none"];
+
+/// (id, primary type, first release date, has files)
+type Album = (i64, String, String, bool);
+
+/// Ids of the albums `option` monitors. Dates are MusicBrainz text ("2019", "2019-05", "2019-05-02"),
+/// compared as strings against `today` ("YYYY-MM-DD"); a year-only date sorts before full dates of that year.
+fn pick_monitored(option: &str, albums: &[Album], today: &str) -> Vec<i64> {
+    // First/latest only look at dated albums of type Album; ties go to the lowest id.
+    let dated = || albums.iter().filter(|a| a.1 == "Album" && !a.2.is_empty());
+    let one = |a: Option<&Album>| a.map(|a| a.0).into_iter().collect();
+    match option {
+        "first" => one(dated().min_by(|a, b| a.2.cmp(&b.2).then(a.0.cmp(&b.0)))),
+        "latest" => one(dated().filter(|a| a.2.as_str() <= today).max_by(|a, b| a.2.cmp(&b.2).then(b.0.cmp(&a.0)))),
+        _ => albums
+            .iter()
+            .filter(|a| match option {
+                "all" => true,
+                "future" => a.2.is_empty() || a.2.as_str() > today,
+                "missing" => !a.3,
+                "existing" => a.3,
+                _ => false,
+            })
+            .map(|a| a.0)
+            .collect(),
+    }
 }
 
 /// Every hour, refreshes artists not refreshed for a day, one at a time.
@@ -322,8 +401,8 @@ pub(crate) async fn refresh(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, u64
         keep.push(gid);
         // xmax = 0 only on a fresh insert. A group already held by another artist is left alone.
         let inserted: Option<bool> = sqlx::query_scalar(
-            "INSERT INTO release_groups (mbid, artist_id, title, primary_type, first_release_date)
-             VALUES ($1, $2, $3, $4, $5)
+            "INSERT INTO release_groups (mbid, artist_id, title, primary_type, first_release_date, monitored)
+             VALUES ($1, $2, $3, $4, $5, (SELECT monitor_new FROM artists WHERE id = $2))
              ON CONFLICT (mbid) DO UPDATE SET title = EXCLUDED.title, primary_type = EXCLUDED.primary_type,
                  first_release_date = COALESCE(NULLIF(EXCLUDED.first_release_date, ''), release_groups.first_release_date)
              WHERE release_groups.artist_id = EXCLUDED.artist_id
@@ -541,6 +620,7 @@ struct ArtistPage {
     disambiguation: String,
     albums: Vec<AlbumRow>,
     refreshed: Refreshed,
+    monitor_new: bool,
 }
 
 #[derive(Deserialize)]
@@ -598,8 +678,8 @@ async fn artist(
     Query(refreshed): Query<Refreshed>,
 ) -> Result<Response, AppError> {
     let Some(id) = slug_id(&id) else { return Ok(Redirect::to("/artists").into_response()) };
-    let Some((mbid, name, disambiguation)) =
-        sqlx::query_as::<_, (String, String, String)>("SELECT mbid::text, name, disambiguation FROM artists WHERE id = $1")
+    let Some((mbid, name, disambiguation, monitor_new)) =
+        sqlx::query_as::<_, (String, String, String, bool)>("SELECT mbid::text, name, disambiguation, monitor_new FROM artists WHERE id = $1")
             .bind(id)
             .fetch_optional(&s.db)
             .await?
@@ -614,7 +694,7 @@ async fn artist(
     .bind(id)
     .fetch_all(&s.db)
     .await?;
-    render(ArtistPage { user: Some(user), id, mbid, name, disambiguation, albums, refreshed })
+    render(ArtistPage { user: Some(user), id, mbid, name, disambiguation, albums, refreshed, monitor_new })
 }
 
 #[derive(sqlx::FromRow)]
@@ -1725,6 +1805,33 @@ async fn save_template(_: User, State(s): State<AppState>, Form(f): Form<Templat
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pick_monitored_options() {
+        use super::pick_monitored;
+        let a = |id, t: &str, d: &str, f| (id, t.to_owned(), d.to_owned(), f);
+        let albums = [
+            a(1, "Album", "2019-05", true),
+            a(2, "Album", "2019", false),
+            a(3, "Single", "2018", false),
+            a(4, "Album", "2024-01-01", true),
+            a(5, "Album", "2027", false),
+            a(6, "Album", "", false),
+            a(7, "Album", "2024-01-01", false),
+        ];
+        let today = "2026-12-21";
+        let p = |o| pick_monitored(o, &albums, today);
+        assert_eq!(p("all").len(), 7);
+        assert_eq!(p("none"), Vec::<i64>::new());
+        assert_eq!(p("future"), [5, 6]);
+        assert_eq!(p("missing"), [2, 3, 5, 6, 7]);
+        assert_eq!(p("existing"), [1, 4]);
+        // Year-only 2019 sorts first; the single from 2018 is not an album.
+        assert_eq!(p("first"), [2]);
+        // 2027 is not out yet; the 2024 tie goes to the lowest id.
+        assert_eq!(p("latest"), [4]);
+        assert_eq!(pick_monitored("first", &[], today), Vec::<i64>::new());
+    }
+
     #[test]
     fn first_uuid_takes_the_first_id() {
         let id = "b10bbbfc-cf9e-42e0-be17-e2c3e1d2600d";
