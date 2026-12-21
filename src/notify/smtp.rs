@@ -9,7 +9,7 @@ pub const KIND: Kind = Kind {
     group: Group::Message,
     fields: &[
         Field { key: "host", label: "Server", placeholder: "smtp.example.com", help: "", secret: false, required: true },
-        Field { key: "port", label: "Port", placeholder: "587", help: "465 for TLS, 25 for a local server (TLS only if offered, so only use it for trusted servers), otherwise STARTTLS. Blank means 587.", secret: false, required: false },
+        Field { key: "port", label: "Port", placeholder: "587", help: "465 for TLS, 25 for a local server (TLS if offered, certificate not checked, so only use it for trusted servers), otherwise STARTTLS. Blank means 587.", secret: false, required: false },
         Field { key: "username", label: "Username", placeholder: "", help: "Leave blank if the server needs no login.", secret: false, required: false },
         Field { key: "password", label: "Password", placeholder: "", help: "", secret: true, required: false },
         Field { key: "from", label: "From address", placeholder: "zuppa@example.com", help: "Sent as Zuppa <this address>.", secret: false, required: true },
@@ -27,7 +27,10 @@ pub async fn send(cfg: &Config, m: &Message<'_>) -> anyhow::Result<()> {
     };
     let mut smtp = match port {
         465 => AsyncSmtpTransport::<Tokio1Executor>::relay(host)?,
-        25 => AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host).tls(Tls::Opportunistic(TlsParameters::new(host.into())?)),
+        // Local relays usually have self-signed certs: keep encryption, skip verification.
+        25 => AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host).tls(Tls::Opportunistic(
+            TlsParameters::builder(host.into()).dangerous_accept_invalid_certs(true).dangerous_accept_invalid_hostnames(true).build()?,
+        )),
         _ => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(host)?,
     }
         .port(port)
