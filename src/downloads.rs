@@ -649,13 +649,24 @@ struct Plan {
 /// Reads the download's audio files and works out each one's library path and tag fixes; writes nothing.
 // shortcut: qBittorrent's paths are used as Zuppa sees them; both containers must mount downloads at the same path.
 async fn plan_import(db: &PgPool, id: i64, content_path: &str) -> anyhow::Result<Plan> {
-    let (rg, artist, album, mbid, date): (i64, String, String, String, String) = sqlx::query_as(
+    let (rg, artist, album, mbid, mut date): (i64, String, String, String, String) = sqlx::query_as(
         "SELECT r.id, a.name, r.title, r.mbid::text, r.first_release_date
          FROM downloads d JOIN release_groups r ON r.id = d.release_group_id JOIN artists a ON a.id = r.artist_id WHERE d.id = $1",
     )
     .bind(id)
     .fetch_one(db)
     .await?;
+    // Lidarr leaves some dates out and the background fill may not have reached this album yet.
+    if date.is_empty() {
+        match crate::metadata::musicbrainz::release_group_date(&mbid.parse()?).await {
+            Ok(d) if !d.is_empty() => {
+                sqlx::query("UPDATE release_groups SET first_release_date = $1 WHERE id = $2").bind(&d).bind(rg).execute(db).await?;
+                date = d;
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!("Could not fetch the release date of {album} from MusicBrainz, importing without a year: {e:#}"),
+        }
+    }
     let root = PathBuf::from(library::library_path(db).await?);
     let upgrade: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM files WHERE release_group_id = $1)").bind(rg).fetch_one(db).await?;
     let stage = staging_dir(db, id).await?;

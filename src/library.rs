@@ -433,28 +433,54 @@ pub(crate) async fn refresh(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, u64
     Ok((id, added, removed))
 }
 
+/// Artists with a `fill_dates` retry waiting, so refreshes don't stack up more.
+static DATE_RETRIES: std::sync::Mutex<Vec<i64>> = std::sync::Mutex::new(Vec::new());
+
 /// Lidarr leaves some release dates out that MusicBrainz has; fill them in the background (MusicBrainz allows 1 request/s).
+/// On a MusicBrainz error it logs and tries the artist again later, backing off from 5 minutes to 6 hours, until done.
 async fn fill_dates(db: PgPool, artist_id: i64) {
     if !metadata::use_lidarr(&db).await.unwrap_or(false) {
         return;
     }
+    let Err(e) = fill_dates_pass(&db, artist_id).await else { return };
+    let first = {
+        let mut pending = DATE_RETRIES.lock().unwrap();
+        !pending.contains(&artist_id) && {
+            pending.push(artist_id);
+            true
+        }
+    };
+    if !first {
+        return tracing::warn!("{e:#}; a retry is already scheduled");
+    }
+    tokio::spawn(async move {
+        let mut e = e;
+        for attempt in 0u32.. {
+            let wait = std::time::Duration::from_secs((300u64 << attempt.min(7)).min(6 * 3600));
+            tracing::warn!("{e:#}; retrying in {} min", wait.as_secs() / 60);
+            tokio::time::sleep(wait).await;
+            match fill_dates_pass(&db, artist_id).await {
+                Ok(()) => break,
+                Err(next) => e = next,
+            }
+        }
+        DATE_RETRIES.lock().unwrap().retain(|&a| a != artist_id);
+    });
+}
+
+/// One pass over the artist's undated albums; stops at the first MusicBrainz error (usually MusicBrainz being busy).
+async fn fill_dates_pass(db: &PgPool, artist_id: i64) -> anyhow::Result<()> {
     let rows: Vec<(i64, Uuid)> = sqlx::query_as("SELECT id, mbid FROM release_groups WHERE artist_id = $1 AND first_release_date = ''")
         .bind(artist_id)
-        .fetch_all(&db)
-        .await
-        .unwrap_or_default();
+        .fetch_all(db)
+        .await?;
     for (id, mbid) in rows {
-        match mb::release_group_date(&mbid).await {
-            Ok(d) if !d.is_empty() => {
-                if let Err(e) = sqlx::query("UPDATE release_groups SET first_release_date = $1 WHERE id = $2").bind(d).bind(id).execute(&db).await {
-                    tracing::warn!("Could not save the release date of {mbid}: {e:#}");
-                }
-            }
-            Ok(_) => {}
-            // Usually MusicBrainz being busy: stop here, the next refresh retries the rest.
-            Err(e) => return tracing::warn!("Could not fetch release dates from MusicBrainz: {e:#}"),
+        let d = mb::release_group_date(&mbid).await.with_context(|| format!("Could not fetch the release date of {mbid} from MusicBrainz"))?;
+        if !d.is_empty() {
+            sqlx::query("UPDATE release_groups SET first_release_date = $1 WHERE id = $2").bind(d).bind(id).execute(db).await?;
         }
     }
+    Ok(())
 }
 
 /// Ticked checkboxes arrive as repeated `mbid` fields.
@@ -1550,6 +1576,7 @@ pub(crate) struct PathFields<'a> {
 /// Fills `template` and makes each path component safe: no path separators or reserved characters,
 /// no leading/trailing dots or spaces, never empty. Unknown `{placeholders}` are kept as written.
 /// A component left empty by an empty `{medium}` is dropped, so single-disc albums get no subfolder.
+/// Empty `()`/`[]` left by an empty placeholder (`({year})` with no year) are removed with the space before them.
 pub(crate) fn render_path(template: &str, f: &PathFields, ext: &str) -> String {
     let parts: Vec<String> = template
         .split('/')
@@ -1561,7 +1588,11 @@ pub(crate) fn render_path(template: &str, f: &PathFields, ext: &str) -> String {
                 .replace("{disc}", &format!("{:02}", f.disc))
                 .replace("{track}", &format!("{:02}", f.track))
                 .replace("{title}", &f.title.replace('/', "_"))
-                .replace("{medium}", &f.medium.replace('/', "_"));
+                .replace("{medium}", &f.medium.replace('/', "_"))
+                .replace(" ()", "")
+                .replace(" []", "")
+                .replace("()", "")
+                .replace("[]", "");
             let clean: String =
                 filled.chars().map(|c| if r#"\:*?"<>|"#.contains(c) || c.is_control() { '_' } else { c }).collect();
             let clean = clean.trim_matches(|c: char| c == '.' || c.is_whitespace());
@@ -1937,6 +1968,8 @@ mod tests {
         let f = super::PathFields { medium: &m, ..f };
         assert_eq!(super::render_path(super::DEFAULT_TEMPLATE, &f, "mp3"), "AC_DC/Baby_ (1999)/12 Vinyl 01/AC_DC - ...Baby_ - 03 - A_ B.mp3");
         assert_eq!(super::medium(3, None, 2), "CD 02");
+        let f = super::PathFields { year: "", ..f };
+        assert_eq!(super::render_path("{album} ({year})/[{year}] {title}", &f, "mp3"), "Baby_/A_ B.mp3");
         assert_eq!(super::medium(1, Some("CD"), 1), "");
     }
 
