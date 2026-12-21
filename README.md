@@ -35,7 +35,7 @@ docker compose up -d --build
 Open <http://localhost:8080> and follow the setup wizard (admin account, then download clients and indexers).
 
 > [!IMPORTANT]
-> Download clients must see finished files at the **same path** Zuppa does, and downloads and library must share one filesystem so hardlinks work.
+> Download clients must see finished files at the **same path** Zuppa does, and downloads and library must share one filesystem so hardlinks work. Zuppa adds torrents to the `zuppa` category in qBittorrent; if you give that category its own save path with Automatic Torrent Management on, keep it on that shared path.
 > Zuppa runs as `PUID`/`PGID` (default `1000:1000`, set them in `.env`): use the same user as your download client, and make it own `./data` (`sudo chown -R 1000:1000 data`).
 
 ## 📦 Deployment

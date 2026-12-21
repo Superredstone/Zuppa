@@ -114,13 +114,13 @@ impl Qbit {
     }
 
     /// Adds a torrent by URL or magnet link; qBittorrent fetches the .torrent itself.
-    /// Tagged `TAG` and `zuppa:<download_id>` (qBittorrent creates tags if missing).
+    /// Category `TAG`, tagged `TAG` and `zuppa:<download_id>` (qBittorrent creates both if missing).
     pub async fn add(&self, link: &str, download_id: i64) -> anyhow::Result<()> {
         let tags = format!("{TAG},{TAG}:{download_id}");
         let res = self
             .http
             .post(format!("{}/api/v2/torrents/add", self.url))
-            .form(&[("urls", link), ("tags", &tags)])
+            .form(&[("urls", link), ("category", TAG), ("tags", &tags)])
             .send()
             .await?;
         let status = res.status();
