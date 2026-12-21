@@ -197,7 +197,7 @@ async fn cached_image(
     use axum::http::{StatusCode, header};
     let row: Option<(Option<Vec<u8>>, String)> =
         sqlx::query_as("SELECT data, content_type FROM images WHERE key = $1").bind(&key).fetch_optional(db).await?;
-    let (data, ct) = match row {
+    let (data, _) = match row {
         Some(r) => r,
         None => {
             // Network errors are not cached, so the next view retries.
@@ -222,7 +222,9 @@ async fn cached_image(
     if headers.get(header::IF_NONE_MATCH).is_some_and(|v| v.as_bytes() == etag.as_bytes()) {
         return Ok(StatusCode::NOT_MODIFIED.into_response());
     }
-    Ok(([(header::CONTENT_TYPE, ct), (header::CACHE_CONTROL, "no-cache".into()), (header::ETAG, etag)], d).into_response())
+    // The stored type came from a remote server; serve only what the bytes prove, so HTML can't run on our origin.
+    let ct = image_type(&d).unwrap_or("application/octet-stream");
+    Ok(([(header::CONTENT_TYPE, ct.to_owned()), (header::CACHE_CONTROL, "no-cache".into()), (header::ETAG, etag)], d).into_response())
 }
 
 /// Largest uploaded cover accepted.

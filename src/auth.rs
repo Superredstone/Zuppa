@@ -90,11 +90,30 @@ async fn login(
     let Some((user_id, hash)) = row else {
         return render(LoginPage { user: None, setup: false, error: Some("Wrong username or password.") });
     };
+    let now = std::time::Instant::now();
+    if locked(&FAILS.lock().unwrap(), user_id, now) {
+        return render(LoginPage { user: None, setup: false, error: Some("Too many failed attempts. Try again in a minute.") });
+    }
     if !tokio::task::spawn_blocking(move || verify(&c.password, &hash)).await? {
+        let mut fails = FAILS.lock().unwrap();
+        let e = fails.entry(user_id).or_insert((0, now));
+        *e = (e.0 + 1, now);
         return render(LoginPage { user: None, setup: false, error: Some("Wrong username or password.") });
     }
+    FAILS.lock().unwrap().remove(&user_id);
 
     start_session(&s, jar, user_id, "/").await
+}
+
+/// Failed logins per existing user id: (count, last failure). Only real users are keyed, so the map stays small.
+static FAILS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<i64, (u32, std::time::Instant)>>> =
+    std::sync::LazyLock::new(Default::default);
+const MAX_FAILS: u32 = 5;
+const LOCKOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// After MAX_FAILS wrong passwords, refuse that user for LOCKOUT after each further failure (~5 guesses a minute).
+fn locked(fails: &std::collections::HashMap<i64, (u32, std::time::Instant)>, user_id: i64, now: std::time::Instant) -> bool {
+    fails.get(&user_id).is_some_and(|&(n, last)| n >= MAX_FAILS && now.duration_since(last) < LOCKOUT)
 }
 
 /// Creates a session for `user_id`, sets the cookie and redirects to `to`.
@@ -176,5 +195,17 @@ mod tests {
         assert!(super::verify("correct horse", &h));
         assert!(!super::verify("wrong", &h));
         assert!(!super::verify("correct horse", "not a hash"));
+    }
+
+    #[test]
+    fn lockout_after_max_fails() {
+        let now = std::time::Instant::now();
+        let mut m = std::collections::HashMap::new();
+        m.insert(1, (super::MAX_FAILS - 1, now));
+        assert!(!super::locked(&m, 1, now));
+        m.insert(1, (super::MAX_FAILS, now));
+        assert!(super::locked(&m, 1, now));
+        assert!(!super::locked(&m, 1, now + super::LOCKOUT));
+        assert!(!super::locked(&m, 2, now));
     }
 }

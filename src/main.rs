@@ -103,6 +103,9 @@ async fn main() -> anyhow::Result<()> {
         .merge(mcp::routes())
         .merge(api::routes(state.clone()))
         .nest_service("/static", tower_http::services::ServeDir::new("static"))
+        .layer(header(axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
+        .layer(header(axum::http::header::X_FRAME_OPTIONS, "DENY"))
+        .layer(header(axum::http::header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"))
         .layer(tower_http::trace::TraceLayer::new_for_http())
         .with_state(state);
 
@@ -203,4 +206,8 @@ impl IntoResponse for AppError {
         tracing::error!("{:#}", self.0);
         (StatusCode::INTERNAL_SERVER_ERROR, "Internal server error").into_response()
     }
+}
+
+fn header(name: axum::http::HeaderName, value: &'static str) -> tower_http::set_header::SetResponseHeaderLayer<axum::http::HeaderValue> {
+    tower_http::set_header::SetResponseHeaderLayer::if_not_present(name, axum::http::HeaderValue::from_static(value))
 }
