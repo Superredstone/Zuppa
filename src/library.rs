@@ -49,6 +49,7 @@ pub fn routes() -> Router<AppState> {
         .route("/albums/{id}", get(album))
         .route("/albums/{id}/monitor", post(toggle_monitor))
         .route("/albums/{id}/search", get(search_modal))
+        .route("/albums/{id}/find", post(find_album))
         .route("/albums/{id}/search/results", get(interactive_search))
         .route("/albums/{id}/search/source", get(search_source))
         .route("/albums/grab", post(grab))
@@ -820,6 +821,22 @@ struct SearchModal {
 }
 
 /// htmx fragment: the search modal; it loads its results itself so it opens at once.
+#[derive(Template)]
+#[template(
+    source = r#"<div class="notification {% if sent %}is-success{% else %}is-warning{% endif %} is-light mb-4" role="status"><button class="delete" aria-label="Dismiss" onclick="this.parentElement.remove()"></button>{{ note }}{% if sent %} <a href="/downloads">See Downloads</a>{% endif %}</div>"#,
+    ext = "html"
+)]
+struct FindResult {
+    note: String,
+    sent: bool,
+}
+
+/// The album page's "Automatic search": searches now and says what happened instead of leaving the page.
+async fn find_album(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+    let note = crate::downloads::search_album_now(&s.db, id).await.unwrap_or_else(|e| format!("Search failed: {e:#}"));
+    render(FindResult { sent: note.starts_with("Sent"), note })
+}
+
 async fn search_modal(_: User, Path(id): Path<i64>) -> Result<Response, AppError> {
     render(SearchModal { id })
 }

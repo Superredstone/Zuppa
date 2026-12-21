@@ -416,6 +416,15 @@ impl Drop for ClearProgress {
 
 /// Searches one album now (the Wanted page's "Find it"), as an upgrade if it has files below the profile's target.
 pub(crate) async fn search_album_now(db: &PgPool, id: i64) -> anyhow::Result<String> {
+    let busy: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM downloads WHERE release_group_id = $1 AND state IN ('downloading', 'review', 'upgrade'))",
+    )
+    .bind(id)
+    .fetch_one(db)
+    .await?;
+    if busy {
+        return Ok("Already downloading or waiting for you on the Downloads page".into());
+    }
     let files: i64 = sqlx::query_scalar("SELECT count(*) FROM files WHERE release_group_id = $1")
     .bind(id)
     .fetch_one(db)
