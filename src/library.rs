@@ -707,6 +707,7 @@ struct TrackFile {
     format: String,
     path: String,
     mb_recording_id: Option<String>,
+    duration: Option<i32>,
 }
 
 /// A row of the album page: a MusicBrainz track, a file, or both.
@@ -714,8 +715,17 @@ struct TrackRow {
     disc: Option<i32>,
     track: Option<i32>,
     title: String,
+    /// Seconds.
+    duration: Option<i32>,
     /// (format, path, file id)
     file: Option<(String, String, i64)>,
+}
+
+impl TrackRow {
+    /// Duration as `m:ss`, empty when unknown.
+    fn length(&self) -> String {
+        self.duration.map(|d| format!("{}:{:02}", d / 60, d % 60)).unwrap_or_default()
+    }
 }
 
 #[derive(Deserialize)]
@@ -749,11 +759,13 @@ fn merge_tracks(tracks: Vec<mb::Track>, mut files: Vec<TrackFile>) -> Vec<TrackR
                 .iter()
                 .position(|f| f.mb_recording_id.as_deref() == Some(t.recording_id.as_str()))
                 .or_else(|| files.iter().position(|f| f.disc.unwrap_or(1) == t.disc && f.track == Some(t.position)));
+            let f = i.map(|i| files.remove(i));
             TrackRow {
                 disc: Some(t.disc),
                 track: Some(t.position),
                 title: t.title,
-                file: i.map(|i| files.remove(i)).map(|f| (f.format, f.path, f.id)),
+                duration: t.length_ms.map(|ms| (ms + 500) / 1000).or(f.as_ref().and_then(|f| f.duration)),
+                file: f.map(|f| (f.format, f.path, f.id)),
             }
         })
         .collect();
@@ -761,6 +773,7 @@ fn merge_tracks(tracks: Vec<mb::Track>, mut files: Vec<TrackFile>) -> Vec<TrackR
         disc: f.disc,
         track: f.track,
         title: f.title.unwrap_or_default(),
+        duration: f.duration,
         file: Some((f.format, f.path, f.id)),
     }));
     rows
@@ -790,7 +803,7 @@ async fn album(
     .fetch_one(&s.db)
     .await?;
     let files = sqlx::query_as(
-        "SELECT id, disc, track, title, format, path, mb_recording_id FROM files WHERE release_group_id = $1
+        "SELECT id, disc, track, title, format, path, mb_recording_id, duration FROM files WHERE release_group_id = $1
          ORDER BY disc NULLS LAST, track NULLS LAST, path",
     )
     .bind(id)
@@ -1067,7 +1080,7 @@ pub(crate) async fn send(db: &PgPool, album_id: i64, title: &str, link: &str) ->
 
 /// Tracklist from `tracks`, fetched from MusicBrainz and stored on first use.
 async fn cached_tracklist(db: &PgPool, id: i64, mbid: &str) -> anyhow::Result<Vec<mb::Track>> {
-    let q = "SELECT disc, position, title, recording_id FROM tracks WHERE release_group_id = $1 ORDER BY disc, position";
+    let q = "SELECT disc, position, title, recording_id, length_ms FROM tracks WHERE release_group_id = $1 ORDER BY disc, position";
     let fetched: bool = sqlx::query_scalar("SELECT tracks_fetched FROM release_groups WHERE id = $1").bind(id).fetch_one(db).await?;
     if fetched {
         return Ok(sqlx::query_as(q).bind(id).fetch_all(db).await?);
@@ -1075,12 +1088,13 @@ async fn cached_tracklist(db: &PgPool, id: i64, mbid: &str) -> anyhow::Result<Ve
     let tracks = mb::tracklist(mbid).await?;
     let mut tx = db.begin().await?;
     for t in &tracks {
-        sqlx::query("INSERT INTO tracks VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING")
+        sqlx::query("INSERT INTO tracks VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING")
             .bind(id)
             .bind(t.disc)
             .bind(t.position)
             .bind(&t.title)
             .bind(&t.recording_id)
+            .bind(t.length_ms)
             .execute(&mut *tx)
             .await?;
     }
@@ -1874,9 +1888,9 @@ mod tests {
     #[test]
     fn merge_tracks_pairs_by_recording_then_position() {
         use super::{TrackFile, mb::Track};
-        let t = |n: i32, rec: &str| Track { disc: 1, position: n, title: format!("t{n}"), recording_id: rec.into() };
+        let t = |n: i32, rec: &str| Track { disc: 1, position: n, title: format!("t{n}"), recording_id: rec.into(), length_ms: (n == 2).then_some(61_400) };
         let f = |n: Option<i32>, rec: Option<&str>, p: &str| TrackFile {
-            id: 0, disc: None, track: n, title: None, format: "flac".into(), path: p.into(), mb_recording_id: rec.map(Into::into),
+            id: 0, disc: None, track: n, title: None, format: "flac".into(), path: p.into(), mb_recording_id: rec.map(Into::into), duration: Some(200),
         };
         let rows = super::merge_tracks(
             vec![t(1, "a"), t(2, "b"), t(3, "c")],
@@ -1884,6 +1898,9 @@ mod tests {
         );
         let paths: Vec<_> = rows.iter().map(|r| r.file.as_ref().map(|f| f.1.as_str())).collect();
         assert_eq!(paths, [None, Some("by-rec"), Some("by-pos"), Some("extra")]);
+        // MusicBrainz length wins; else the file's; none for a missing track without one.
+        let lengths: Vec<_> = rows.iter().map(|r| r.length()).collect();
+        assert_eq!(lengths, ["", "1:01", "3:20", "3:20"]);
     }
 
     #[test]

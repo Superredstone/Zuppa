@@ -198,6 +198,7 @@ pub struct Track {
     pub position: i32,
     pub title: String,
     pub recording_id: String,
+    pub length_ms: Option<i32>,
 }
 
 /// Tracklist of a release group, taken from its earliest official release.
@@ -222,6 +223,8 @@ pub async fn tracklist(release_group: &str) -> anyhow::Result<Vec<Track>> {
     struct RTrack {
         position: i32,
         title: String,
+        #[serde(default)]
+        length: Option<i32>,
         recording: Rec,
     }
     #[derive(Deserialize)]
@@ -244,6 +247,7 @@ pub async fn tracklist(release_group: &str) -> anyhow::Result<Vec<Track>> {
                 position: t.position,
                 title: t.title,
                 recording_id: t.recording.id,
+                length_ms: t.length,
             })
         })
         .collect())
