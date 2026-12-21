@@ -1412,7 +1412,7 @@ pub(crate) fn walk(dir: &std::path::Path, out: &mut Vec<(String, i64, String)>) 
     Ok(())
 }
 
-pub(crate) const DEFAULT_TEMPLATE: &str = "{artist}/{album} ({year})/{disc}-{track} {title}";
+pub(crate) const DEFAULT_TEMPLATE: &str = "{artist}/{album} ({year})/{artist} - {album} - {track} - {title}";
 
 /// Values a rename template can use; `{disc}` and `{track}` are zero-padded to two digits.
 pub(crate) struct PathFields<'a> {
@@ -1765,7 +1765,7 @@ mod tests {
     #[test]
     fn render_path_fills_and_sanitizes() {
         let f = super::PathFields { artist: "AC/DC", album: "...Baby?", year: "1999", disc: 1, track: 3, title: "A: B " };
-        assert_eq!(super::render_path(super::DEFAULT_TEMPLATE, &f, "flac"), "AC_DC/Baby_ (1999)/01-03 A_ B.flac");
+        assert_eq!(super::render_path(super::DEFAULT_TEMPLATE, &f, "flac"), "AC_DC/Baby_ (1999)/AC_DC - Baby_ - 03 - A_ B.flac");
         assert_eq!(super::render_path("{album}/../{title}", &f, "mp3"), "Baby_/_/A_ B.mp3");
     }
 
