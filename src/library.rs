@@ -162,6 +162,9 @@ struct AddForm {
     monitor: String,
     /// Checkbox: present only when ticked.
     monitor_new: Option<String>,
+    /// Comma-joined primary types to monitor and secondary types to skip; absent keeps the artist's.
+    types: Option<String>,
+    exclude: Option<String>,
 }
 
 /// Name and albums come from MusicBrainz, not the form.
@@ -447,7 +450,7 @@ async fn add_artist(_: User, State(s): State<AppState>, Form(f): Form<AddForm>) 
     match_files(&s.db).await?;
     // Re-adding an artist already there keeps the monitoring chosen before.
     if new {
-        set_monitoring(&s.db, id, &f.monitor, f.monitor_new.is_some()).await?;
+        set_monitoring(&s.db, id, &f.monitor, f.monitor_new.is_some(), split(&f.types), split(&f.exclude)).await?;
     }
     Ok(Redirect::to(&format!("/artists/{id}")).into_response())
 }
@@ -493,24 +496,50 @@ async fn insert_artist(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, bool)> {
 struct MonitorForm {
     monitor: String,
     monitor_new: Option<String>,
+    types: Option<String>,
+    exclude: Option<String>,
 }
+
+/// "Album,EP" → ["Album", "EP"]; None stays None so the artist's saved list is kept.
+fn split(s: &Option<String>) -> Option<Vec<String>> {
+    s.as_ref().map(|s| s.split(',').filter(|t| !t.is_empty()).map(str::to_owned).collect())
+}
+
+
 
 /// Re-applies a monitoring option to the artist's albums and sets whether new albums come in monitored.
 async fn monitor_artist(_: User, State(s): State<AppState>, Path(id): Path<i64>, Form(f): Form<MonitorForm>) -> Result<Response, AppError> {
-    set_monitoring(&s.db, id, &f.monitor, f.monitor_new.is_some()).await?;
+    set_monitoring(&s.db, id, &f.monitor, f.monitor_new.is_some(), split(&f.types), split(&f.exclude)).await?;
     Ok(Redirect::to(&format!("/artists/{id}")).into_response())
 }
 
 /// Monitors the artist's albums picked by `option` (see `pick_monitored`), unmonitors the rest
-/// (an empty or unknown option leaves albums as they are), and sets `monitor_new`.
-async fn set_monitoring(db: &PgPool, artist: i64, option: &str, monitor_new: bool) -> anyhow::Result<()> {
+/// (an empty or unknown option leaves albums as they are), and sets `monitor_new` and the type filter
+/// (`None` keeps the saved one). Albums failing the type filter are never picked.
+async fn set_monitoring(
+    db: &PgPool,
+    artist: i64,
+    option: &str,
+    monitor_new: bool,
+    types: Option<Vec<String>>,
+    exclude: Option<Vec<String>>,
+) -> anyhow::Result<()> {
     let mut tx = db.begin().await?;
-    sqlx::query("UPDATE artists SET monitor_new = $2 WHERE id = $1").bind(artist).bind(monitor_new).execute(&mut *tx).await?;
+    sqlx::query(
+        "UPDATE artists SET monitor_new = $2, monitor_types = COALESCE($3, monitor_types), exclude_secondary = COALESCE($4, exclude_secondary) WHERE id = $1",
+    )
+    .bind(artist)
+    .bind(monitor_new)
+    .bind(types)
+    .bind(exclude)
+    .execute(&mut *tx)
+    .await?;
     if MONITOR_OPTIONS.contains(&option) {
         let albums: Vec<Album> = sqlx::query_as(
             "SELECT r.id, r.primary_type, r.first_release_date,
                     EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id OR f.manual_release_group_id = r.id)
-             FROM release_groups r WHERE r.artist_id = $1",
+             FROM release_groups r JOIN artists a ON a.id = r.artist_id
+             WHERE r.artist_id = $1 AND r.primary_type = ANY(a.monitor_types) AND NOT r.secondary_types && a.exclude_secondary",
         )
         .bind(artist)
         .fetch_all(&mut *tx)
@@ -640,10 +669,11 @@ pub(crate) async fn refresh(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, u64
         let gid = Uuid::parse_str(&g.id)?;
         keep.push(gid);
         // xmax = 0 only on a fresh insert. A group already held by another artist is left alone.
+        // A new album comes in monitored when the artist has monitor_new on and the album passes its type filter.
         let inserted: Option<bool> = sqlx::query_scalar(
-            "INSERT INTO release_groups (mbid, artist_id, title, primary_type, first_release_date, monitored)
-             VALUES ($1, $2, $3, $4, $5, (SELECT monitor_new FROM artists WHERE id = $2))
-             ON CONFLICT (mbid) DO UPDATE SET title = EXCLUDED.title, primary_type = EXCLUDED.primary_type,
+            "INSERT INTO release_groups (mbid, artist_id, title, primary_type, first_release_date, secondary_types, monitored)
+             VALUES ($1, $2, $3, $4, $5, $6, (SELECT a.monitor_new AND $4 = ANY(a.monitor_types) AND NOT $6 && a.exclude_secondary FROM artists a WHERE a.id = $2))
+             ON CONFLICT (mbid) DO UPDATE SET title = EXCLUDED.title, primary_type = EXCLUDED.primary_type, secondary_types = EXCLUDED.secondary_types,
                  first_release_date = COALESCE(NULLIF(EXCLUDED.first_release_date, ''), release_groups.first_release_date)
              WHERE release_groups.artist_id = EXCLUDED.artist_id
              RETURNING xmax = 0",
@@ -653,6 +683,7 @@ pub(crate) async fn refresh(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, u64
         .bind(&g.title)
         .bind(g.primary_type.unwrap_or_default())
         .bind(&g.first_release_date)
+        .bind(&g.secondary_types)
         .fetch_optional(&mut *tx)
         .await?;
         added += u64::from(inserted == Some(true));
@@ -871,6 +902,7 @@ struct AlbumRow {
     mbid: String,
     title: String,
     primary_type: String,
+    secondary_types: Vec<String>,
     first_release_date: String,
     monitored: bool,
     files: i64,
@@ -887,6 +919,9 @@ struct ArtistPage {
     albums: Vec<AlbumRow>,
     refreshed: Refreshed,
     monitor_new: bool,
+    /// Comma-joined, for the monitor dialog's checkboxes.
+    monitor_types: String,
+    exclude_secondary: String,
     monitored: usize,
     source: &'static str,
 }
@@ -947,8 +982,11 @@ async fn artist(
     Query(refreshed): Query<Refreshed>,
 ) -> Result<Response, AppError> {
     let Some(id) = slug_id(&id) else { return Ok(Redirect::to("/artists").into_response()) };
-    let Some((mbid, name, disambiguation, monitor_new)) =
-        sqlx::query_as::<_, (String, String, String, bool)>("SELECT mbid::text, name, disambiguation, monitor_new FROM artists WHERE id = $1")
+    let Some((mbid, name, disambiguation, monitor_new, monitor_types, exclude_secondary)) =
+        sqlx::query_as::<_, (String, String, String, bool, String, String)>(
+            "SELECT mbid::text, name, disambiguation, monitor_new, array_to_string(monitor_types, ','), array_to_string(exclude_secondary, ',')
+             FROM artists WHERE id = $1",
+        )
             .bind(id)
             .fetch_optional(&s.db)
             .await?
@@ -956,7 +994,7 @@ async fn artist(
         return Ok(Redirect::to("/artists").into_response());
     };
     let albums: Vec<AlbumRow> = sqlx::query_as(
-        "SELECT r.id, r.mbid::text AS mbid, r.title, r.primary_type, r.first_release_date, r.monitored, count(f.id) AS files
+        "SELECT r.id, r.mbid::text AS mbid, r.title, r.primary_type, r.secondary_types, r.first_release_date, r.monitored, count(f.id) AS files
          FROM release_groups r LEFT JOIN files f ON f.release_group_id = r.id
          WHERE r.artist_id = $1 GROUP BY r.id ORDER BY r.first_release_date, r.title",
     )
@@ -964,7 +1002,7 @@ async fn artist(
     .fetch_all(&s.db)
     .await?;
     let monitored = albums.iter().filter(|a| a.monitored).count();
-    render(ArtistPage { user: Some(user), id, mbid, name, disambiguation, albums, refreshed, monitor_new, monitored, source: metadata::source_name(&s.db).await? })
+    render(ArtistPage { user: Some(user), id, mbid, name, disambiguation, albums, refreshed, monitor_new, monitor_types, exclude_secondary, monitored, source: metadata::source_name(&s.db).await? })
 }
 
 #[derive(sqlx::FromRow)]
@@ -1066,7 +1104,7 @@ async fn album(
         return Ok(Redirect::to("/artists").into_response());
     };
     let album: AlbumRow = sqlx::query_as(
-        "SELECT r.id, r.mbid::text AS mbid, r.title, r.primary_type, r.first_release_date, r.monitored, count(f.id) AS files
+        "SELECT r.id, r.mbid::text AS mbid, r.title, r.primary_type, r.secondary_types, r.first_release_date, r.monitored, count(f.id) AS files
          FROM release_groups r LEFT JOIN files f ON f.release_group_id = r.id WHERE r.id = $1 GROUP BY r.id",
     )
     .bind(id)

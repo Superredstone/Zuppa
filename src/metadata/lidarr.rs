@@ -47,6 +47,8 @@ struct Album {
     release_date: Option<String>,
     #[serde(rename = "ReleaseStatuses", default)]
     statuses: Vec<String>,
+    #[serde(rename = "SecondaryTypes", default)]
+    secondary_types: Vec<String>,
 }
 
 impl From<LArtist> for Artist {
@@ -131,6 +133,7 @@ pub async fn artist(mbid: &uuid::Uuid) -> anyhow::Result<(Artist, Vec<ReleaseGro
             title: g.title,
             primary_type: Some(g.kind),
             first_release_date: g.release_date.unwrap_or_default(),
+            secondary_types: g.secondary_types,
         })
         .collect();
     Ok((a.into(), groups))

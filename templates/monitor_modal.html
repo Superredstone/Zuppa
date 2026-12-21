@@ -1,5 +1,6 @@
 {# Shared "how to monitor" dialog. Buttons open it with data-action, data-name, data-title, data-mbid,
-   data-artist (album add), data-album-only (hides the option select) and data-monitor-new ("true" ticks it). #}
+   data-artist (album add), data-album-only (hides the option select and type filter), data-monitor-new ("true" ticks it),
+   data-types and data-exclude (comma-joined; unset = Album, EP, Single and no exclusions). #}
 <div class="modal" id="monitor-modal">
   <div class="modal-background"></div>
   <form class="modal-card" method="post" id="monitor-form">
@@ -20,6 +21,21 @@
           <option value="none">None</option>
         </select></div></div>
         <p class="help">Applies to the albums the artist has now; albums not picked stop being monitored.</p>
+      </div>
+      <div class="field" id="monitor-filter">
+        <input type="hidden" name="types" id="monitor-types">
+        <input type="hidden" name="exclude" id="monitor-exclude">
+        <p class="label">Types</p>
+        <div class="checkboxes" data-list="monitor-types">
+          {% for t in ["Album", "EP", "Single"] %}<label class="checkbox"><input type="checkbox" value="{{ t }}"> {{ t }}</label>
+          {% endfor %}
+        </div>
+        <p class="label mt-3">Skip</p>
+        <div class="checkboxes" data-list="monitor-exclude">
+          {% for t in ["Live", "Compilation", "Soundtrack", "Remix", "DJ-mix", "Demo", "Interview", "Spokenword", "Audiobook", "Mixtape/Street"] %}<label class="checkbox"><input type="checkbox" value="{{ t }}"> {{ t }}</label>
+          {% endfor %}
+        </div>
+        <p class="help">Albums of other types, or with a skipped label, are never monitored, now or when a refresh finds them.</p>
       </div>
       <div class="field">
         <label class="checkbox"><input type="checkbox" name="monitor_new" value="true" id="monitor-new"> Monitor new albums</label>
@@ -44,7 +60,17 @@ function askMonitor(b) {
   document.getElementById("monitor-artist").value = d.artist || "";
   document.getElementById("monitor-option").classList.toggle("is-hidden", albumOnly);
   document.getElementById("monitor-select").disabled = albumOnly;
+  document.getElementById("monitor-filter").classList.toggle("is-hidden", albumOnly);
+  const lists = {"monitor-types": (d.types ?? "Album,EP,Single").split(","), "monitor-exclude": (d.exclude ?? "").split(",")};
+  f.querySelectorAll("[data-list]").forEach(g => g.querySelectorAll("input").forEach(i => i.checked = lists[g.dataset.list].includes(i.value)));
+  // Album-only adds leave the artist's filter at its default: disabled inputs are not sent.
+  for (const id in lists) document.getElementById(id).disabled = albumOnly;
   document.getElementById("monitor-new").checked = d.monitorNew === "true";
   document.getElementById("monitor-modal").classList.add("is-active");
 }
+document.getElementById("monitor-form").addEventListener("submit", e => {
+  e.target.querySelectorAll("[data-list]").forEach(g => {
+    document.getElementById(g.dataset.list).value = [...g.querySelectorAll("input:checked")].map(i => i.value).join(",");
+  });
+});
 </script>

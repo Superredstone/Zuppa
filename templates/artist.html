@@ -13,7 +13,7 @@
         <p class="subtitle is-6 has-text-grey">{{ disambiguation }}{% if monitored > 0 || monitor_new %}{% if !disambiguation.is_empty() %}<span class="mx-2">·</span>{% endif %}<span class="has-text-success is-size-7 has-text-weight-semibold"><span class="icon is-small mr-1"><i class="fas fa-eye"></i></span>{{ monitored }} of {{ albums.len() }} monitored{% if monitor_new %}, new albums too{% endif %}</span>{% else %}&nbsp;{% endif %}</p>
     <div class="buttons">
     {% if !albums.is_empty() %}<form method="post" action="/search?artist={{ id }}"><button class="button is-small mb-0"><span class="icon"><i class="fas fa-bolt"></i></span><span>Search wanted albums</span></button></form>{% endif %}
-    <button class="button is-small mb-0" onclick="askMonitor(this)" data-action="/artists/{{ id }}/monitor" data-title="Monitoring" data-submit="Apply" data-name="{{ name }}" data-monitor-new="{{ monitor_new }}"><span class="icon"><i class="fas fa-eye"></i></span><span>Monitor…</span></button>
+    <button class="button is-small mb-0" onclick="askMonitor(this)" data-action="/artists/{{ id }}/monitor" data-title="Monitoring" data-submit="Apply" data-name="{{ name }}" data-monitor-new="{{ monitor_new }}" data-types="{{ monitor_types }}" data-exclude="{{ exclude_secondary }}"><span class="icon"><i class="fas fa-eye"></i></span><span>Monitor…</span></button>
     <form method="post" action="/artists/{{ id }}/refresh"><button class="button is-small mb-0" title="Fetch new albums and updated details"><span class="icon"><i class="fas fa-rotate"></i></span><span>Refresh</span></button></form>
     <button class="button is-small mb-0" hx-get="/artists/{{ id }}/photos" hx-target="#photo-slot" hx-indicator="this"><span class="icon"><i class="fas fa-image"></i></span><span>Change photo</span></button>
     <a class="button is-small mb-0" href="https://musicbrainz.org/artist/{{ mbid }}"><span class="icon"><i class="fas fa-up-right-from-square"></i></span><span>MusicBrainz</span></a>
@@ -41,7 +41,7 @@
 {% else %}
 <div class="columns is-multiline is-mobile album-view" data-view="cards">
   {% for a in albums %}
-  <div class="album-item column is-half-mobile is-one-third-tablet is-one-quarter-desktop is-2-widescreen" data-text="{{ a.title|lower }} {{ a.first_release_date.get(..4).unwrap_or(a.first_release_date.as_str()) }} {{ a.primary_type|lower }}">
+  <div class="album-item column is-half-mobile is-one-third-tablet is-one-quarter-desktop is-2-widescreen" data-text="{{ a.title|lower }} {{ a.first_release_date.get(..4).unwrap_or(a.first_release_date.as_str()) }} {{ a.primary_type|lower }} {{ a.secondary_types.join(" ")|lower }}">
     <div class="card">
       <div class="card-image">
         <a href="/albums/{{ a.id }}-{{ crate::library::slug(a.title) }}"><figure class="image is-square">
@@ -50,7 +50,7 @@
       </div>
       <div class="card-content p-3">
         <p class="has-text-weight-semibold is-size-6" title="{{ a.title }}"><a href="/albums/{{ a.id }}-{{ crate::library::slug(a.title) }}">{{ a.title }}</a></p>
-        <p class="is-size-7 has-text-grey mb-2">{{ a.first_release_date.get(..4).unwrap_or(a.first_release_date.as_str()) }} · {{ a.primary_type }}</p>
+        <p class="is-size-7 has-text-grey mb-2">{{ a.first_release_date.get(..4).unwrap_or(a.first_release_date.as_str()) }} · {{ a.primary_type }}{% for t in a.secondary_types %} + {{ t }}{% endfor %}</p>
         <div class="tags">
           {% if a.files > 0 %}<span class="tag is-success">{{ a.files }} files</span>{% else %}<span class="tag">No files</span>{% endif %}
         </div>
@@ -73,11 +73,11 @@
     <thead><tr><th></th><th>Title</th><th>Year</th><th>Type</th><th>Files</th><th>Monitored</th></tr></thead>
     <tbody>
       {% for a in albums %}
-      <tr class="album-item" data-text="{{ a.title|lower }} {{ a.first_release_date.get(..4).unwrap_or(a.first_release_date.as_str()) }} {{ a.primary_type|lower }}">
+      <tr class="album-item" data-text="{{ a.title|lower }} {{ a.first_release_date.get(..4).unwrap_or(a.first_release_date.as_str()) }} {{ a.primary_type|lower }} {{ a.secondary_types.join(" ")|lower }}">
         <td style="width: 48px"><figure class="image is-32x32"><img src="/covers/{{ a.mbid }}" alt="" loading="lazy" onerror="this.remove()"></figure></td>
         <td><a href="/albums/{{ a.id }}-{{ crate::library::slug(a.title) }}">{{ a.title }}</a></td>
         <td>{{ a.first_release_date.get(..4).unwrap_or(a.first_release_date.as_str()) }}</td>
-        <td>{{ a.primary_type }}</td>
+        <td>{{ a.primary_type }}{% for t in a.secondary_types %} + {{ t }}{% endfor %}</td>
         <td>{% if a.files > 0 %}<span class="tag is-success">{{ a.files }} files</span>{% else %}<span class="tag">No files</span>{% endif %}</td>
         <td>
           <form method="post" action="/albums/{{ a.id }}/monitor">

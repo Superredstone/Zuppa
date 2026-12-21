@@ -41,6 +41,8 @@ pub struct ReleaseGroup {
     pub primary_type: Option<String>,
     #[serde(rename = "first-release-date", default)]
     pub first_release_date: String,
+    #[serde(rename = "secondary-types", default)]
+    pub secondary_types: Vec<String>,
 }
 
 async fn get<T: DeserializeOwned>(path: &str, query: &[(&str, &str)]) -> anyhow::Result<T> {
