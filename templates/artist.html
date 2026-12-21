@@ -22,7 +22,7 @@
   </div>
 </div>
 {% if let (Some(added), Some(removed)) = (refreshed.added, refreshed.removed) %}
-<div class="notification is-success is-light" role="status">Refreshed: {{ added }} new {% if *added == 1 %}album{% else %}albums{% endif %}, {{ removed }} removed.</div>
+<div class="notification is-success" role="status">Refreshed: {{ added }} new {% if *added == 1 %}album{% else %}albums{% endif %}, {{ removed }} removed.</div>
 {% endif %}
 
 <div class="level mb-4">

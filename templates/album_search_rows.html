@@ -1,5 +1,5 @@
 {% if let Some(e) = error %}
-<tr data-score="99999"><td colspan="6"><div class="notification is-danger is-light py-2 mb-0" role="alert">{{ label }}: {{ e }}</div></td></tr>
+<tr data-score="99999"><td colspan="6"><div class="notification is-danger py-2 mb-0" role="alert">{{ label }}: {{ e }}</div></td></tr>
 {% else if results.is_empty() %}
 <tr data-score="-2" class="has-text-grey"><td></td><td colspan="5">{{ label }}: nothing found</td></tr>
 {% endif %}

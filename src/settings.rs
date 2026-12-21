@@ -409,6 +409,6 @@ async fn format_test(_: User, State(s): State<AppState>, axum::extract::Query(q)
             (Some(i), Ok(())) => ("is-success", format!("Matches {}: choice #{} in the active profile.", f.name, i + 1)),
         },
     };
-    let html = format!(r#"<div class="notification {class} is-light py-2" role="status">{}</div>"#, askama::filters::escape(&text, askama::filters::Html).map(|e| e.to_string()).unwrap_or_default());
+    let html = format!(r#"<div class="notification {class} py-2" role="status">{}</div>"#, askama::filters::escape(&text, askama::filters::Html).map(|e| e.to_string()).unwrap_or_default());
     Ok(axum::response::Html(html).into_response())
 }

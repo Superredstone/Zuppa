@@ -17,7 +17,7 @@
       </div>
       <p class="heading mb-2">Best first</p>
       {% for (fid, label, allowed) in p.rows %}
-      <div class="level is-mobile mb-1{% if !allowed %} has-text-grey-light{% endif %}">
+      <div class="level is-mobile mb-1{% if !allowed %} has-text-grey{% endif %}">
         <div class="level-left">
           <label class="checkbox level-item">
             <input type="checkbox" {% if *allowed %}checked{% endif %}{% if *allowed && p.allowed == 1 %} disabled title="Keep at least one format"{% endif %}

@@ -12,6 +12,7 @@ The app should feel like one product: every page built from the same few pieces.
 - Assets come from `/static` (vendored). Never link a CDN.
 - Icons: Font Awesome solid, always `<span class="icon"><i class="fas fa-X"></i></span>`, with a `<span>` around the label next to it inside buttons.
 - Colors via Bulma modifiers and variables (`is-primary`, `has-text-grey`, `var(--bulma-border-weak)`), never hex values: dark mode is `data-theme` on `<html>` and must keep working.
+- Readable in both themes: pair every background with its matching text color (`has-background-X` with `has-text-X-invert`, or use the `-light`/`-dark` pairs `is-X is-light` and `has-text-X-dark` together), never set only one side. Avoid fixed shades like `has-text-white`, `has-text-black`, `has-background-white` or `has-text-grey-light` that vanish on one theme; prefer theme-aware ones (`has-text-grey`, `var(--bulma-text-weak)`, `var(--bulma-scheme-main-bis)`). Muted text must still be legible on both `scheme-main` backgrounds.
 
 ## Page skeleton
 ```html

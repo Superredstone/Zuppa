@@ -1,5 +1,5 @@
 {% if let Some((done, total)) = p %}
-<div class="notification is-info is-light" hx-get="/wanted/progress?watching=true" hx-trigger="every 2s" hx-swap="outerHTML">
+<div class="notification" hx-get="/wanted/progress?watching=true" hx-trigger="every 2s" hx-swap="outerHTML">
   <progress class="progress is-small is-info mb-2"{% if *total > 0 %} value="{{ done }}" max="{{ total }}"{% endif %}></progress>
   {% if *total == 0 %}Working out what to search for…{% else %}Searching album {{ done + 1 }} of {{ total }}. Zuppa waits 10s between albums to go easy on your indexers; this page updates when it's done.{% endif %}
 </div>
