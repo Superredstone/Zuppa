@@ -27,7 +27,7 @@ The app should feel like one product: every page built from the same few pieces.
 A new page gets a sidebar entry in `base.html` (right `menu-label` group) **and** the mobile `navbar-start is-hidden-tablet` list, with the same icon in both. Template struct has `user: Option<User>`.
 
 ## Components (use these, in this form)
-- **Header with actions**: `level` → `level-left` (title) / `level-right` (`buttons`).
+- **Header with actions**: a page's main action (Search all, Apply, a search box) goes in a `level`: `level-left` > `level-item` holds title + subtitle, `level-right` > `level-item` the action. Toolbars and filters go below the subtitle, not in the header. A page with neither keeps the title alone.
 - **Detail pages** (artist, album): `media` with the 128x128 cover, then title, subtitle and a `buttons` row of `is-small` actions inside `media-content`, so the actions never move. Order: Monitor, searches, Refresh, MusicBrainz, Delete last. Notifications go below the header; view controls (filter tabs, grid/list toggle) come after them.
 - **Grouped panel**: `box`, with a `<p class="heading mb-3">` label.
 - **Tables**: `<div class="table-container"><table class="table is-fullwidth is-hoverable">`. Long paths/ids: `text-break`; fixed column widths: `table-fixed`.

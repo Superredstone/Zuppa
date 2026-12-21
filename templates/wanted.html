@@ -1,14 +1,14 @@
 {% extends "base.html" %}
 {% block title %}Wanted · Zuppa{% endblock %}
 {% block content %}
-<div class="is-flex is-flex-wrap-wrap is-justify-content-space-between is-align-items-start is-gap-2 mb-4">
-  <div>
+<div class="level">
+  <div class="level-left"><div class="level-item"><div>
     <h1 class="title">Wanted</h1>
     <p class="subtitle is-6 has-text-grey">{% if upgrades %}Albums you have, but in a lower quality than your profile aims for.{% else %}Monitored albums you don't have yet, and why.{% endif %}</p>
-  </div>
+  </div></div></div>
   {% if total > 0 %}
-  <button class="button is-primary" hx-post="/wanted/search" hx-target="#progress" hx-swap="outerHTML" hx-disabled-elt="this">
-    <span class="icon"><i class="fas fa-bolt"></i></span><span>{% if upgrades %}Search all upgrades{% else %}Search all{% endif %}</span></button>
+  <div class="level-right"><div class="level-item"><button class="button is-primary" hx-post="/wanted/search" hx-target="#progress" hx-swap="outerHTML" hx-disabled-elt="this">
+    <span class="icon"><i class="fas fa-bolt"></i></span><span>{% if upgrades %}Search all upgrades{% else %}Search all{% endif %}</span></button></div></div>
   {% endif %}
 </div>
 
