@@ -40,6 +40,9 @@ pub fn routes() -> Router<AppState> {
         .route("/artists/refresh/progress", get(refresh_progress))
         .route("/artists/{id}", get(artist))
         .route("/artists/{id}/refresh", post(refresh_artist))
+        .route("/artists/{id}/delete", post(delete_artist))
+        .route("/albums/{id}/delete", post(delete_album))
+        .route("/files/{id}/delete", post(delete_song))
         .route("/artists/image/{mbid}", get(artist_image))
         .route("/albums/cover/{mbid}", get(album_cover))
         .route("/albums/{id}", get(album))
@@ -616,6 +619,7 @@ async fn artist(
 
 #[derive(sqlx::FromRow)]
 struct TrackFile {
+    id: i64,
     disc: Option<i32>,
     track: Option<i32>,
     title: Option<String>,
@@ -629,7 +633,8 @@ struct TrackRow {
     disc: Option<i32>,
     track: Option<i32>,
     title: String,
-    file: Option<(String, String)>,
+    /// (format, path, file id)
+    file: Option<(String, String, i64)>,
 }
 
 #[derive(Deserialize)]
@@ -667,7 +672,7 @@ fn merge_tracks(tracks: Vec<mb::Track>, mut files: Vec<TrackFile>) -> Vec<TrackR
                 disc: Some(t.disc),
                 track: Some(t.position),
                 title: t.title,
-                file: i.map(|i| files.remove(i)).map(|f| (f.format, f.path)),
+                file: i.map(|i| files.remove(i)).map(|f| (f.format, f.path, f.id)),
             }
         })
         .collect();
@@ -675,7 +680,7 @@ fn merge_tracks(tracks: Vec<mb::Track>, mut files: Vec<TrackFile>) -> Vec<TrackR
         disc: f.disc,
         track: f.track,
         title: f.title.unwrap_or_default(),
-        file: Some((f.format, f.path)),
+        file: Some((f.format, f.path, f.id)),
     }));
     rows
 }
@@ -704,7 +709,7 @@ async fn album(
     .fetch_one(&s.db)
     .await?;
     let files = sqlx::query_as(
-        "SELECT disc, track, title, format, path, mb_recording_id FROM files WHERE release_group_id = $1
+        "SELECT id, disc, track, title, format, path, mb_recording_id FROM files WHERE release_group_id = $1
          ORDER BY disc NULLS LAST, track NULLS LAST, path",
     )
     .bind(id)
@@ -985,6 +990,55 @@ async fn cached_tracklist(db: &PgPool, id: i64, mbid: &str) -> anyhow::Result<Ve
     sqlx::query("UPDATE release_groups SET tracks_fetched = true WHERE id = $1").bind(id).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(tracks)
+}
+
+#[derive(Deserialize)]
+struct DeleteForm {
+    #[serde(default)]
+    delete_files: bool,
+}
+
+/// Deletes these files from disk and their rows. Library files are hardlinks, so torrents keep seeding.
+async fn remove_files(db: &PgPool, ids: &[i64]) -> anyhow::Result<()> {
+    let paths: Vec<String> = sqlx::query_scalar("SELECT path FROM files WHERE id = ANY($1)").bind(ids).fetch_all(db).await?;
+    for p in &paths {
+        match tokio::fs::remove_file(p).await {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).with_context(|| format!("deleting {p}")),
+            _ => sqlx::query("DELETE FROM files WHERE path = $1").bind(p).execute(db).await?,
+        };
+    }
+    if !paths.is_empty() {
+        crate::notify::library_changed(db);
+    }
+    Ok(())
+}
+
+/// Removes the artist (albums and downloads cascade); its files stay on disk unless asked.
+async fn delete_artist(_: User, State(s): State<AppState>, Path(id): Path<i64>, Form(f): Form<DeleteForm>) -> Result<Response, AppError> {
+    if f.delete_files {
+        let ids: Vec<i64> = sqlx::query_scalar("SELECT f.id FROM files f JOIN release_groups r ON r.id = coalesce(f.manual_release_group_id, f.release_group_id) WHERE r.artist_id = $1").bind(id).fetch_all(&s.db).await?;
+        remove_files(&s.db, &ids).await?;
+    }
+    sqlx::query("DELETE FROM artists WHERE id = $1").bind(id).execute(&s.db).await?;
+    Ok(Redirect::to("/artists").into_response())
+}
+
+/// Deletes the album's files and unmonitors it; the album itself comes from MusicBrainz and stays listed.
+async fn delete_album(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT f.id FROM files f JOIN release_groups r ON r.id = coalesce(f.manual_release_group_id, f.release_group_id) WHERE r.id = $1").bind(id).fetch_all(&s.db).await?;
+    remove_files(&s.db, &ids).await?;
+    sqlx::query("UPDATE release_groups SET monitored = false WHERE id = $1").bind(id).execute(&s.db).await?;
+    Ok(Redirect::to(&format!("/albums/{id}")).into_response())
+}
+
+async fn delete_song(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+    let album: Option<i64> = sqlx::query_scalar("SELECT coalesce(manual_release_group_id, release_group_id) FROM files WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&s.db)
+        .await?
+        .flatten();
+    remove_files(&s.db, &[id]).await?;
+    Ok(Redirect::to(&album.map_or("/library".into(), |a| format!("/albums/{a}"))).into_response())
 }
 
 async fn toggle_monitor(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
@@ -1698,7 +1752,7 @@ mod tests {
         use super::{TrackFile, mb::Track};
         let t = |n: i32, rec: &str| Track { disc: 1, position: n, title: format!("t{n}"), recording_id: rec.into() };
         let f = |n: Option<i32>, rec: Option<&str>, p: &str| TrackFile {
-            disc: None, track: n, title: None, format: "flac".into(), path: p.into(), mb_recording_id: rec.map(Into::into),
+            id: 0, disc: None, track: n, title: None, format: "flac".into(), path: p.into(), mb_recording_id: rec.map(Into::into),
         };
         let rows = super::merge_tracks(
             vec![t(1, "a"), t(2, "b"), t(3, "c")],
