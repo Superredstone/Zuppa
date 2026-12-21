@@ -152,7 +152,7 @@ async fn dashboard(user: auth::User, State(s): State<AppState>) -> Result<Respon
                 (SELECT count(*) FROM downloads WHERE state = 'downloading') AS downloading,
                 (SELECT count(*) FROM downloads WHERE state = 'review') AS download_review,
                 (SELECT count(*) FROM downloads WHERE state = 'upgrade') AS upgrades,
-                (SELECT count(*) FROM downloads d WHERE state = 'failed'
+                (SELECT count(*) FROM downloads d WHERE state = 'failed' AND message IS DISTINCT FROM 'Ignored'
                    AND NOT EXISTS (SELECT 1 FROM downloads n WHERE n.release_group_id = d.release_group_id AND n.id > d.id)) AS failed,
                 (SELECT count(*) FROM downloads WHERE state = 'imported') AS imported",
     )
