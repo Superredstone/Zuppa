@@ -129,6 +129,7 @@ async fn replace(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Res
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    save_cover(&s.db, rg, &targets);
     crate::jobs::enqueue_once(&s.db, "library_scan", serde_json::Value::Null).await?;
     crate::notify::library_changed(&s.db);
     Ok(Redirect::to("/downloads").into_response())
@@ -155,6 +156,43 @@ async fn staging_dir(db: &PgPool, id: i64) -> anyhow::Result<PathBuf> {
 
 /// Pins files to the album the user picked, like a review-queue decision: the next scan fills in tags and
 /// keeps the match even when the files' own tags name another album.
+/// In the background, saves the album's Cover Art Archive front image as `cover.jpg` (or `.png`) in each
+/// imported folder that has no cover yet. Best effort: a missing cover or network error is only logged.
+fn save_cover(db: &PgPool, rg: i64, paths: &[String]) {
+    let mut dirs: Vec<PathBuf> = paths.iter().filter_map(|p| std::path::Path::new(p).parent().map(Into::into)).collect();
+    dirs.sort();
+    dirs.dedup();
+    dirs.retain(|d| !has_cover(d));
+    if dirs.is_empty() {
+        return;
+    }
+    let db = db.clone();
+    tokio::spawn(async move {
+        let res = async {
+            let mbid: uuid::Uuid = sqlx::query_scalar("SELECT mbid FROM release_groups WHERE id = $1").bind(rg).fetch_one(&db).await?;
+            let url = format!("https://coverartarchive.org/release-group/{mbid}/front-500");
+            let Some((data, ct)) = crate::metadata::musicbrainz::download(&url).await? else { return anyhow::Ok(()) };
+            let name = if ct.contains("png") { "cover.png" } else { "cover.jpg" };
+            for d in &dirs {
+                std::fs::write(d.join(name), &data).with_context(|| format!("writing {}", d.join(name).display()))?;
+            }
+            Ok(())
+        };
+        if let Err(e) = res.await {
+            tracing::warn!("saving cover art: {e:#}");
+        }
+    });
+}
+
+/// The folder already has a cover/folder/front image, so ours would only duplicate it.
+fn has_cover(dir: &std::path::Path) -> bool {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
+        let n = e.file_name().to_string_lossy().to_lowercase();
+        let (stem, ext) = n.rsplit_once('.').unwrap_or((&n, ""));
+        ["cover", "folder", "front"].contains(&stem) && ["jpg", "jpeg", "png"].contains(&ext)
+    })
+}
+
 async fn pin(db: impl sqlx::PgExecutor<'_>, paths: &[String], rg: i64) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO files (path, size, format, manual_release_group_id)
@@ -407,6 +445,17 @@ fn search_due(last: Option<chrono::DateTime<chrono::Utc>>, hours: i64, now: chro
 #[cfg(test)]
 mod search_due_tests {
     use super::search_due;
+
+    #[test]
+    fn has_cover_finds_existing_images() {
+        let d = std::env::temp_dir().join(format!("zuppa-cover-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("01 Song.flac"), b"x").unwrap();
+        assert!(!super::has_cover(&d));
+        std::fs::write(d.join("Folder.JPG"), b"x").unwrap();
+        assert!(super::has_cover(&d));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
     use chrono::{Duration, Utc};
 
     #[test]
@@ -785,6 +834,7 @@ async fn import(db: &PgPool, id: i64, content_path: &str, force: bool) -> anyhow
         // shortcut: a library scan already running when this lands may drop these rows (they get no pin then,
         // only the normal matching); re-pin per path after scans if that shows up.
         pin(db, &targets, rg).await?;
+        save_cover(db, rg, &targets);
     }
     Ok(Ok((msg, upgrade)))
 }
