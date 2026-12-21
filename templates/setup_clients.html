@@ -35,7 +35,7 @@
     <section class="modal-card-body">
       <div id="test-result" aria-live="polite">
       {% if let Some(e) = error %}<div class="notification is-danger" role="alert">{{ e }}</div>{% endif %}
-      {% if let Some(m) = ok %}<div class="notification is-success" role="status">{{ m }}</div>{% endif %}
+      {% if let Some(m) = ok %}<template data-toast="success">{{ m }}</template>{% endif %}
       </div>
         <input type="hidden" name="id" value="{{ form.id }}">
         <div class="columns">

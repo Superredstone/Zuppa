@@ -23,6 +23,7 @@
     .app-sidebar { min-height: calc(100vh - 3.25rem); border-right: 1px solid var(--bulma-border-weak); }
     .app-sidebar .menu { width: 13rem; }
     .wanted-info { flex: 1 1 14rem; } /* text keeps a readable width; buttons wrap below it on phones */
+    .toasts { position: fixed; right: 1rem; top: 4.25rem; z-index: 50; width: min(24rem, calc(100vw - 2rem)); }
   </style>
 </head>
 <body>
@@ -102,6 +103,7 @@
   {% endif %}
   {% block content %}{% endblock %}
   {% if user.is_some() %}</div></main></div>{% else %}</div></div></section>{% endif %}
+  <div class="toasts" id="toasts" aria-live="polite"></div>
   <div class="modal" id="confirm-modal">
     <div class="modal-background"></div>
     <div class="modal-card">
@@ -152,6 +154,26 @@
       e.preventDefault();
       askConfirm(e.detail.question, () => e.detail.issueRequest(true));
     });
+    // Action feedback as toasts: <template data-toast="success|danger"> in a page, and failed htmx requests.
+    function toast(level, text) {
+      const n = document.createElement("div");
+      n.className = "notification is-" + level;
+      n.setAttribute("role", level === "danger" ? "alert" : "status");
+      const close = document.createElement("button");
+      close.className = "delete";
+      close.setAttribute("aria-label", "Close");
+      close.addEventListener("click", () => n.remove());
+      n.append(close, text);
+      document.getElementById("toasts").append(n);
+      if (level !== "danger") setTimeout(() => n.remove(), 5000);
+    }
+    // htmx:load fires for the page and for every swapped-in fragment (e.g. Test results).
+    document.addEventListener("htmx:load", e => e.detail.elt.querySelectorAll("template[data-toast]").forEach(t => {
+      toast(t.dataset.toast, t.content.textContent.trim());
+      t.remove();
+    }));
+    document.addEventListener("htmx:responseError", e => toast("danger", e.detail.xhr.responseText || "Request failed (" + e.detail.xhr.status + ")."));
+    document.addEventListener("htmx:sendError", () => toast("danger", "Can't reach Zuppa. Check that it's running."));
     document.addEventListener("keydown", e => { if (e.key === "Escape") document.querySelectorAll(".modal.is-active").forEach(m => m.classList.remove("is-active")); });
   </script>
 </body>
