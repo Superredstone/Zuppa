@@ -12,6 +12,7 @@ mod setup;
 mod sources;
 mod version;
 mod wanted;
+mod watch;
 
 use askama::Template;
 use axum::{
@@ -83,6 +84,7 @@ async fn main() -> anyhow::Result<()> {
     downloads::start(db.clone());
     version::start(db.clone());
     library::start_refresh(db.clone());
+    watch::start(db.clone());
 
     let state = AppState { db };
     let app = Router::new()
