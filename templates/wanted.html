@@ -4,7 +4,7 @@
 <div class="is-flex is-flex-wrap-wrap is-justify-content-space-between is-align-items-start is-gap-2 mb-4">
   <div>
     <h1 class="title">Wanted</h1>
-    <p class="subtitle has-text-grey">{% if upgrades %}Albums you have, but in a lower quality than your profile aims for.{% else %}Monitored albums you don't have yet, and why.{% endif %}</p>
+    <p class="subtitle is-6 has-text-grey">{% if upgrades %}Albums you have, but in a lower quality than your profile aims for.{% else %}Monitored albums you don't have yet, and why.{% endif %}</p>
   </div>
   {% if total > 0 %}
   <button class="button is-primary" hx-post="/wanted/search" hx-target="#progress" hx-swap="outerHTML" hx-disabled-elt="this">

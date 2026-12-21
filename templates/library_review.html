@@ -8,7 +8,7 @@
 <p class="subtitle is-6 has-text-grey">{{ rows.len() }} files matched by name or a weak fingerprint. They stay out of <a href="/library/preview">renaming</a> until you confirm them. Decisions change no files.</p>
 
 {% if rows.is_empty() %}
-<div class="notification is-success"><span class="icon"><i class="fas fa-check"></i></span> Nothing to review.</div>
+<div class="notification is-success" role="status"><span class="icon"><i class="fas fa-check"></i></span> Nothing to review.</div>
 {% else %}
 <div class="table-container box p-0">
   <table class="table is-hoverable is-fullwidth table-fixed">

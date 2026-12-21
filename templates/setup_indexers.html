@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Indexers · Zuppa{% endblock %}
 {% block content %}
+<nav class="breadcrumb"><ul><li><a href="/settings">Settings</a></li><li class="is-active"><a aria-current="page">Indexers</a></li></ul></nav>
 <h1 class="title">Indexers</h1>
 <p class="subtitle is-6 has-text-grey">Album searches query every enabled indexer and merge the results. Add a Prowlarr feed once and tick the Prowlarr indexers to search through it; Jackett's "all" feed or any other Torznab feed works too.</p>
 {% if !indexers.is_empty() %}

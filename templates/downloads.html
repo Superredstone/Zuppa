@@ -1,7 +1,8 @@
 {% extends "base.html" %}
+{% block title %}Downloads · Zuppa{% endblock %}
 {% block content %}
 <h1 class="title">Downloads</h1>
-<p class="subtitle has-text-grey">Torrents Zuppa sent to qBittorrent. Finished ones are hardlinked into the library when their files are tagged as the album; the rest wait for you here.</p>
+<p class="subtitle is-6 has-text-grey">Torrents Zuppa sent to qBittorrent. Finished ones are hardlinked into the library when their files are tagged as the album; the rest wait for you here.</p>
 {% for u in upgrades %}
 <div class="box">
   <p class="heading has-text-success mb-1"><span class="icon"><i class="fas fa-arrow-up"></i></span>Upgrade ready</p>

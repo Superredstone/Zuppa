@@ -8,7 +8,7 @@ description: Zuppa's UI/UX conventions for Askama templates built with Bulma 1.x
 The app should feel like one product: every page built from the same few pieces. Before writing markup, open the closest existing template (e.g. `templates/settings_formats.html` + its `_list.html` partial) and copy its structure. Inventing a new pattern is the last resort.
 
 ## Hard rules
-- Bulma 1.x classes only. No custom CSS beyond the small `<style>` in `templates/base.html`; if something truly needs a rule, add one short, named class there (like `.text-break`, `.table-fixed`). No inline `style=` except fixed input widths.
+- Bulma 1.x classes only. No custom CSS beyond the small `<style>` in `templates/base.html`; if something truly needs a rule, add one short, named class there (like `.text-break`, `.table-fixed`). No inline `style=` except fixed widths (inputs, table columns).
 - Assets come from `/static` (vendored). Never link a CDN.
 - Icons: Font Awesome solid, always `<span class="icon"><i class="fas fa-X"></i></span>`, with a `<span>` around the label next to it inside buttons.
 - Colors via Bulma modifiers and variables (`is-primary`, `has-text-grey`, `var(--bulma-border-weak)`), never hex values: dark mode is `data-theme` on `<html>` and must keep working.

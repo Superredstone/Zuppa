@@ -2,7 +2,7 @@
 {% block title %}Logs · Zuppa{% endblock %}
 {% block content %}
 <h1 class="title">Logs</h1>
-<p class="subtitle has-text-grey">Zuppa's info messages and every warning and error, kept for {{ days }} days.</p>
+<p class="subtitle is-6 has-text-grey">Zuppa's info messages and every warning and error, kept for {{ days }} days.</p>
 <div class="is-flex is-flex-wrap-wrap is-justify-content-space-between is-gap-2 mb-4">
     <form id="filters" class="field is-grouped is-grouped-multiline mb-0" hx-get="/logs/list" hx-target="#logs" hx-trigger="change, input delay:300ms from:input[name=q]">
       <div class="control">
@@ -29,7 +29,7 @@
       </div>
     </form>
     <form method="post" action="/logs/clear" onsubmit="return confirm('Delete all saved log entries?')">
-      <button class="button is-danger is-outlined"><span class="icon"><i class="fas fa-trash"></i></span><span>Clear</span></button>
+      <button class="button is-danger is-light"><span class="icon"><i class="fas fa-trash"></i></span><span>Clear</span></button>
     </form>
   </div>
 </div>

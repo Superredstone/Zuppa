@@ -6,7 +6,7 @@
 </nav>
 <div class="media mb-5">
   <figure class="media-left image is-128x128">
-    <img src="/artists/image/{{ mbid }}" alt="" style="object-fit: cover; height: 128px" onerror="this.remove()">
+    <img src="/artists/image/{{ mbid }}" alt="" onerror="this.remove()">
   </figure>
   <div class="media-content">
     <h1 class="title">{{ name }}</h1>
@@ -21,7 +21,7 @@
   <div class="level-left"><div class="buttons mb-0">
     {% if !albums.is_empty() %}<form method="post" action="/search?artist={{ id }}"><button class="button is-small mb-0"><span class="icon"><i class="fas fa-bolt"></i></span><span>Search wanted albums</span></button></form>{% endif %}
     <form method="post" action="/artists/{{ id }}/refresh"><button class="button is-small mb-0" title="Fetch new albums and updated details"><span class="icon"><i class="fas fa-rotate"></i></span><span>Refresh</span></button></form>
-    <button class="button is-small is-danger is-outlined mb-0" data-action="/artists/{{ id }}/delete" data-name="{{ name }}" onclick="askDelete(this)"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete</span></button>
+    <button class="button is-small is-danger is-light mb-0" data-action="/artists/{{ id }}/delete" data-name="{{ name }}" onclick="askDelete(this)"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete</span></button>
   </div></div>
   {% if !albums.is_empty() %}<div class="level-right"><div class="buttons has-addons mb-0">
   <button class="button is-small mb-0 view-btn" data-view="cards" aria-label="Card view"><span class="icon"><i class="fas fa-grip"></i></span></button>
@@ -66,7 +66,7 @@
     <tbody>
       {% for a in albums %}
       <tr>
-        <td style="width: 48px"><figure class="image is-32x32"><img src="/albums/cover/{{ a.mbid }}" alt="" loading="lazy" style="object-fit: cover; height: 32px" onerror="this.remove()"></figure></td>
+        <td style="width: 48px"><figure class="image is-32x32"><img src="/albums/cover/{{ a.mbid }}" alt="" loading="lazy" onerror="this.remove()"></figure></td>
         <td><a href="/albums/{{ a.id }}-{{ crate::library::slug(a.title) }}">{{ a.title }}</a></td>
         <td>{{ a.first_release_date|truncate(4) }}</td>
         <td>{{ a.primary_type }}</td>

@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ heading() }} · Zuppa{% endblock %}
 {% block content %}
+<nav class="breadcrumb"><ul><li><a href="/settings">Settings</a></li><li class="is-active"><a aria-current="page">{{ heading() }}</a></li></ul></nav>
 <h1 class="title">{{ heading() }}</h1>
 <p class="subtitle is-6 has-text-grey">{{ intro() }}</p>
 {% if !targets.is_empty() %}

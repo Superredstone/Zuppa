@@ -43,7 +43,7 @@
 <form method="post" action="/search?album={{ album.id }}"><button class="button is-small mb-0"><span class="icon"><i class="fas fa-bolt"></i></span><span>Automatic search</span></button></form>
       <button class="button is-small" hx-get="/albums/{{ album.id }}/search" hx-target="#search-results" hx-indicator="this"><span class="icon"><i class="fas fa-magnifying-glass"></i></span><span>Interactive search</span></button>
       <a class="button is-small" href="https://musicbrainz.org/release-group/{{ album.mbid }}"><span class="icon"><i class="fas fa-up-right-from-square"></i></span><span>MusicBrainz</span></a>
-      {% if album.files > 0 %}<button class="button is-small is-danger is-outlined" data-action="/albums/{{ album.id }}/delete" data-name="all {{ album.files }} files of {{ album.title }}" onclick="askDelete(this)"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete files</span></button>{% endif %}
+      {% if album.files > 0 %}<button class="button is-small is-danger is-light" data-action="/albums/{{ album.id }}/delete" data-name="all {{ album.files }} files of {{ album.title }}" onclick="askDelete(this)"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete files</span></button>{% endif %}
     </div>
   </div>
 </div>
@@ -63,7 +63,7 @@
         {% if let Some((format, path, file_id)) = t.file %}
         <td><span class="tag is-success">{{ format }}</span></td>
         <td class="is-size-7 has-text-grey">{{ path }}</td>
-        <td><button class="button is-small is-ghost has-text-danger" aria-label="Delete {{ t.title }}" data-action="/files/{{ file_id }}/delete" data-name="{{ path }}" onclick="askDelete(this)"><span class="icon"><i class="fas fa-trash"></i></span></button></td>
+        <td><button class="button is-small is-danger is-light" aria-label="Delete {{ t.title }}" data-action="/files/{{ file_id }}/delete" data-name="{{ path }}" onclick="askDelete(this)"><span class="icon"><i class="fas fa-trash"></i></span></button></td>
         {% else %}
         <td><span class="tag">Missing</span></td>
         <td></td><td></td>

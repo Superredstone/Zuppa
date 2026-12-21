@@ -1,7 +1,8 @@
 {% extends "base.html" %}
+{% block title %}Home · Zuppa{% endblock %}
 {% block content %}
 <h1 class="title">Welcome to Zuppa</h1>
-<p class="subtitle has-text-grey">Your music, organized.</p>
+<p class="subtitle is-6 has-text-grey">Your music, organized.</p>
 
 <div class="columns is-multiline">
   {% for (icon, label, value, href) in tiles %}

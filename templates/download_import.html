@@ -8,11 +8,11 @@
 <p class="subtitle is-6 has-text-grey">{{ name }} · {{ files.len() }} files{% if off > 0 %} · {{ off }} not tagged as this album{% endif %}. Nothing changes until you import.</p>
 
 {% if !error.is_empty() %}
-<div class="notification is-danger">Can't import: {{ error }}</div>
+<div class="notification is-danger" role="alert">Can't import: {{ error }}</div>
 {% else %}
 {% if upgrade %}<div class="notification is-info">The album already has files: these are staged as an upgrade and wait for Replace on the Downloads page.</div>{% endif %}
 <div class="table-container">
-<table class="table is-fullwidth is-striped is-narrow">
+<table class="table is-fullwidth is-hoverable is-narrow">
   <thead><tr><th>Downloaded file</th><th>Goes to</th><th>Tag changes</th></tr></thead>
   <tbody>
     {% for f in files %}

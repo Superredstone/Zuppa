@@ -27,7 +27,7 @@
   <p class="heading mb-3">Search results for “{{ q }}”</p>
   {% for r in results %}
   <article class="media">
-    <figure class="media-left"><p class="image is-64x64"><img class="is-rounded" src="/artists/image/{{ r.id }}" alt="" loading="lazy" style="object-fit: cover; height: 64px" onerror="this.remove()"></p></figure>
+    <figure class="media-left"><p class="image is-64x64"><img class="is-rounded" src="/artists/image/{{ r.id }}" alt="" loading="lazy" onerror="this.remove()"></p></figure>
     <div class="media-content">
       <p><strong>{{ r.name }}</strong>{% if let Some(c) = r.country %} <span class="tag">{{ c }}</span>{% endif %}</p>
       <p class="is-size-7 has-text-grey">{{ r.disambiguation }}</p>
@@ -50,7 +50,7 @@
   <p class="heading mb-3">Album results for “{{ q }}”</p>
   {% for r in albums %}
   <article class="media">
-    <figure class="media-left"><p class="image is-64x64"><img src="/albums/cover/{{ r.id }}" alt="" loading="lazy" style="object-fit: cover; height: 64px" onerror="this.remove()"></p></figure>
+    <figure class="media-left"><p class="image is-64x64"><img src="/albums/cover/{{ r.id }}" alt="" loading="lazy" onerror="this.remove()"></p></figure>
     <div class="media-content">
       <p><strong>{{ r.title }}</strong> <span class="tag">{{ r.primary_type }}</span></p>
       <p class="is-size-7 has-text-grey">{{ r.artist }}{% if !r.date.is_empty() %} · {{ r.date }}{% endif %}</p>
@@ -92,7 +92,7 @@
     <div class="card">
       <div class="card-image">
         <a href="/artists/{{ a.id }}-{{ crate::library::slug(a.name) }}"><figure class="image is-square">
-          <img src="/artists/image/{{ a.mbid }}" alt="" loading="lazy" style="object-fit: cover" onerror="this.remove()">
+          <img src="/artists/image/{{ a.mbid }}" alt="" loading="lazy" onerror="this.remove()">
         </figure></a>
       </div>
       <div class="card-content p-3">
@@ -113,7 +113,7 @@
     <tbody>
       {% for a in artists %}
       <tr>
-        <td style="width: 48px"><figure class="image is-32x32"><img class="is-rounded" src="/artists/image/{{ a.mbid }}" alt="" loading="lazy" style="object-fit: cover; height: 32px" onerror="this.remove()"></figure></td>
+        <td style="width: 48px"><figure class="image is-32x32"><img class="is-rounded" src="/artists/image/{{ a.mbid }}" alt="" loading="lazy" onerror="this.remove()"></figure></td>
         <td><a href="/artists/{{ a.id }}-{{ crate::library::slug(a.name) }}">{{ a.name }}</a>{% if !a.disambiguation.is_empty() %} <span class="is-size-7 has-text-grey">({{ a.disambiguation }})</span>{% endif %}</td>
         <td>{{ a.albums }}</td>
         <td><span class="tag {% if a.monitored == 0 %}{% else if a.monitored < a.albums %}is-success is-light{% else %}is-success{% endif %}">{{ a.monitored }}</span></td>
