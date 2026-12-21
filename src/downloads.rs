@@ -881,19 +881,7 @@ async fn import(db: &PgPool, id: i64, content_path: &str, force: bool, choices: 
         return Ok(Err(format!("{renamed} files would have had the same name and were renamed; check the new names before importing")));
     }
     let (msg, staged, targets) = tokio::task::spawn_blocking(move || {
-        for f in &files {
-            let dir = f.to.parent().context("no parent folder")?;
-            std::fs::create_dir_all(dir).with_context(|| format!("creating folder {}", dir.display()))?;
-            // Hardlink so the torrent keeps seeding; copy when downloads and library are on different filesystems.
-            if std::fs::hard_link(&f.from, &f.to).is_err() {
-                std::fs::copy(&f.from, &f.to).with_context(|| format!("copying {} to {}", f.from, f.to.display()))?;
-            }
-            // Fix album and album artist to the MusicBrainz names; apply_one unlinks first, so the torrent's copy stays as it was.
-            if !f.tags.is_empty() {
-                let row = library::PreviewRow { from: f.to.to_string_lossy().into_owned(), to: None, tags: f.tags.clone(), confidence: 1.0 };
-                library::apply_one(&row).with_context(|| format!("tagging {}", f.to.display()))?;
-            }
-        }
+        link_all(&files)?;
         let dir = files[0].target.parent().map(|d| d.display().to_string()).unwrap_or_default();
         let msg = if upgrade {
             format!("Upgrade ready: {} files for {dir}", files.len())
@@ -914,6 +902,38 @@ async fn import(db: &PgPool, id: i64, content_path: &str, force: bool, choices: 
         save_cover(db, rg, &targets);
     }
     Ok(Ok((msg, upgrade)))
+}
+
+/// Links each planned file to `to` and fixes its tags. On any error the files linked so far are removed
+/// again, so a retried import doesn't find them in the way and number its copies "(2)", "(3)", ...
+fn link_all(files: &[Planned]) -> anyhow::Result<()> {
+    let mut made = Vec::new();
+    let res = (|| {
+        for f in files {
+            let dir = f.to.parent().context("no parent folder")?;
+            std::fs::create_dir_all(dir).with_context(|| format!("creating folder {}", dir.display()))?;
+            // Hardlink so the torrent keeps seeding; copy when downloads and library are on different filesystems.
+            if std::fs::hard_link(&f.from, &f.to).is_err() {
+                std::fs::copy(&f.from, &f.to).with_context(|| format!("copying {} to {}", f.from, f.to.display()))?;
+            }
+            made.push(&f.to);
+            // Fix album and album artist to the MusicBrainz names; apply_one unlinks first, so the torrent's copy stays as it was.
+            if !f.tags.is_empty() {
+                let row = library::PreviewRow { from: f.to.to_string_lossy().into_owned(), to: None, tags: f.tags.clone(), confidence: 1.0 };
+                library::apply_one(&row).with_context(|| format!("tagging {}", f.to.display()))?;
+            }
+        }
+        anyhow::Ok(())
+    })();
+    if res.is_err() {
+        // Only our own links/copies: the plan never targets an existing file, so nothing of the user's goes.
+        for p in made {
+            if let Err(e) = std::fs::remove_file(p) {
+                tracing::warn!("removing {} after a failed import: {e}", p.display());
+            }
+        }
+    }
+    res
 }
 
 /// A file belongs to the album when its MusicBrainz release-group tag is that album,
@@ -1070,6 +1090,30 @@ fn compare(v: &str, x: f64, bytes: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use crate::library::Tags;
+
+    /// A file that can't be tagged (all zeros, as from an unwritten torrent) fails the import and
+    /// takes the files already linked with it, leaving the sources alone.
+    #[test]
+    fn link_all_removes_its_files_on_failure() {
+        let dir = std::env::temp_dir().join(format!("zuppa-link-{}", std::process::id()));
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("a.mp3"), b"a").unwrap();
+        std::fs::write(src.join("b.mp3"), [0u8; 4096]).unwrap();
+        let f = |name: &str, tags: Vec<(&'static str, String, String)>| super::Planned {
+            from: src.join(name).to_string_lossy().into_owned(),
+            to: dir.join("lib").join(name),
+            target: dir.join("lib").join(name),
+            tags,
+            off: false,
+            renamed: None,
+        };
+        let files = [f("a.mp3", vec![]), f("b.mp3", vec![("Album", String::new(), "B".into())])];
+        assert!(super::link_all(&files).is_err());
+        let left = (files[0].to.exists(), files[1].to.exists(), src.join("a.mp3").exists(), src.join("b.mp3").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(left, (false, false, true, true));
+    }
 
     #[test]
     fn nothing_usable_reasons() {

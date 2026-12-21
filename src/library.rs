@@ -2312,6 +2312,14 @@ pub(crate) fn apply_one(r: &PreviewRow) -> anyhow::Result<()> {
             let key = if *k == "Album" { ItemKey::AlbumTitle } else { ItemKey::AlbumArtist };
             tag.insert_text(key, new.clone());
         }
+        // Some files carry COMM/USLT frames with a NUL language; lofty reads them but refuses to write them (#45).
+        let ok = |i: &lofty::tag::TagItem| i.lang().iter().all(u8::is_ascii_alphabetic);
+        let bad: Vec<_> = tag.items().filter(|i| !ok(i)).cloned().collect();
+        tag.retain(|i| ok(i));
+        for mut i in bad {
+            i.set_lang(lofty::tag::items::UNKNOWN_LANGUAGE);
+            tag.push(i);
+        }
         tag.save_to_path(from, WriteOptions::default()).context("writing tags")?;
     }
     if let Some(to) = &r.to {
@@ -2544,6 +2552,39 @@ mod tests {
         let mut frame = vec![0xFF, 0xFB, 0x90, 0x00];
         frame.resize(417, 0);
         std::fs::write(p, frame.repeat(4)).unwrap();
+    }
+
+    /// MP3 whose ID3v2.4 COMM frame has a NUL language (#45): apply_one must still write, keeping the comment.
+    #[test]
+    fn retag_mp3_with_nul_comment_language() {
+        let p = std::env::temp_dir().join(format!("zuppa-comm-{}.mp3", std::process::id()));
+        write_mp3(&p);
+        let mut body = vec![0u8]; // Latin-1
+        body.extend(b"\0\0\0"); // bad language
+        body.extend(b"\0hello"); // empty description, text
+        let mut frame = b"COMM".to_vec();
+        frame.extend((body.len() as u32).to_be_bytes()); // < 128, so also a valid synchsafe size
+        frame.extend([0, 0]);
+        frame.extend(body);
+        let mut id3 = b"ID3\x04\x00\x00".to_vec();
+        id3.extend((frame.len() as u32).to_be_bytes());
+        id3.extend(frame);
+        id3.extend(std::fs::read(&p).unwrap());
+        std::fs::write(&p, id3).unwrap();
+
+        let row = super::PreviewRow {
+            from: p.to_str().unwrap().into(),
+            to: None,
+            tags: vec![("Album", String::new(), "B".into())],
+            confidence: 1.0,
+        };
+        super::apply_one(&row).unwrap();
+        use lofty::{file::TaggedFileExt, prelude::*};
+        let f = lofty::read_from_path(&p).unwrap();
+        std::fs::remove_file(&p).unwrap();
+        let tag = f.primary_tag().unwrap();
+        assert_eq!(tag.album().as_deref(), Some("B"));
+        assert_eq!(tag.comment().as_deref(), Some("hello"));
     }
 
     /// apply_one must create the format's native tag on an untagged file and read_tags must see it.
