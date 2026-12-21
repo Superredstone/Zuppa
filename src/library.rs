@@ -1959,10 +1959,10 @@ struct ReviewRow {
     file_artist: Option<String>,
     file_album: Option<String>,
     title: Option<String>,
-    release_group_id: i64,
-    artist_id: i64,
-    artist: String,
-    match_confidence: f32,
+    /// None for unmatched files; then the artists are found by tag name or credited names, if added.
+    release_group_id: Option<i64>,
+    artist_ids: Vec<i64>,
+    match_confidence: Option<f32>,
 }
 
 #[derive(Template)]
@@ -1970,6 +1970,8 @@ struct ReviewRow {
 struct ReviewPage {
     user: Option<User>,
     rows: Vec<ReviewRow>,
+    /// (artist id, name) of every artist in `rows`, by name, for the picker's groups.
+    artists: Vec<(i64, String)>,
     /// (artist id, release group id, "title (year)") for the album pickers.
     albums: Vec<(i64, i64, String)>,
 }
@@ -1978,23 +1980,38 @@ async fn review(user: User, State(s): State<AppState>) -> Result<Response, AppEr
     let below = review_below(&s.db).await?;
     let rows: Vec<ReviewRow> = sqlx::query_as(
         "SELECT f.id, f.path, coalesce(f.album_artist, f.artist) AS file_artist, f.album AS file_album, f.title,
-                r.id AS release_group_id, a.id AS artist_id, a.name AS artist, f.match_confidence
-         FROM files f JOIN release_groups r ON r.id = f.release_group_id JOIN artists a ON a.id = r.artist_id
-         WHERE f.match_confidence < $1 ORDER BY a.sort_name, r.title, f.path",
+                f.release_group_id, f.match_confidence,
+                CASE WHEN a.id IS NOT NULL THEN ARRAY[a.id] ELSE coalesce(n.ids, '{}') END AS artist_ids
+         FROM files f LEFT JOIN release_groups r ON r.id = f.release_group_id LEFT JOIN artists a ON a.id = r.artist_id
+         LEFT JOIN LATERAL (SELECT array_agg(x.id ORDER BY x.sort_name) AS ids, min(x.sort_name) AS sort_name FROM artists x
+                            WHERE norm_name(x.name) = norm_name(coalesce(f.album_artist, f.artist))
+                               -- a comma in the name (\"Earth, Wind & Fire\") is split by credit_names, so look for the whole name
+                               OR (x.name LIKE '%,%' AND strpos(lower(coalesce(f.album_artist, f.artist)), lower(x.name)) > 0)
+                               OR (norm_name(x.name) IN (SELECT norm_name(c) FROM credit_names(coalesce(f.album_artist, f.artist)) c)
+                                   -- but not a piece of such a name found above (\"Earth\")
+                                   AND NOT EXISTS (SELECT 1 FROM artists y WHERE y.name LIKE '%,%'
+                                                     AND strpos(lower(coalesce(f.album_artist, f.artist)), lower(y.name)) > 0
+                                                     AND norm_name(x.name) IN (SELECT norm_name(c) FROM credit_names(y.name) c)))
+                           ) n ON f.release_group_id IS NULL
+         WHERE (f.release_group_id IS NOT NULL AND f.match_confidence < $1) OR (f.release_group_id IS NULL AND NOT f.ignored)
+         ORDER BY f.release_group_id IS NULL, coalesce(a.sort_name, n.sort_name), r.title, f.path",
     )
     .bind(below)
     .fetch_all(&s.db)
     .await?;
+    let artist_ids: Vec<i64> = rows.iter().flat_map(|r| r.artist_ids.iter().copied()).collect();
+    let artists = sqlx::query_as("SELECT id, name FROM artists WHERE id = ANY($1) ORDER BY sort_name")
+        .bind(&artist_ids)
+        .fetch_all(&s.db)
+        .await?;
     let albums = sqlx::query_as(
         "SELECT artist_id, id, title || coalesce(' (' || nullif(left(first_release_date, 4), '') || ')', '')
-         FROM release_groups WHERE artist_id IN (SELECT r.artist_id FROM files f JOIN release_groups r ON r.id = f.release_group_id
-                                                 WHERE f.match_confidence < $1)
-         ORDER BY first_release_date, title",
+         FROM release_groups WHERE artist_id = ANY($1) ORDER BY first_release_date, title",
     )
-    .bind(below)
+    .bind(&artist_ids)
     .fetch_all(&s.db)
     .await?;
-    render(ReviewPage { user: Some(user), rows, albums })
+    render(ReviewPage { user: Some(user), rows, artists, albums })
 }
 
 #[derive(Deserialize)]

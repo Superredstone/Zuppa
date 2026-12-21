@@ -148,7 +148,7 @@ async fn dashboard(user: auth::User, State(s): State<AppState>) -> Result<Respon
                 (SELECT count(*) FROM files) AS files,
                 (SELECT coalesce(sum(size), 0)::BIGINT FROM files) AS bytes,
                 (SELECT count(*) FROM files WHERE release_group_id IS NOT NULL) AS matched,
-                (SELECT count(*) FROM files WHERE release_group_id IS NOT NULL AND match_confidence < $1) AS to_review,
+                (SELECT count(*) FROM files WHERE (release_group_id IS NOT NULL AND match_confidence < $1) OR (release_group_id IS NULL AND NOT ignored)) AS to_review,
                 (SELECT count(*) FROM downloads WHERE state = 'downloading') AS downloading,
                 (SELECT count(*) FROM downloads WHERE state = 'review') AS download_review,
                 (SELECT count(*) FROM downloads WHERE state = 'upgrade') AS upgrades,
