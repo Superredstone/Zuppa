@@ -162,7 +162,7 @@ zuppa/
   docker-compose.yml  # zuppa, postgres, (qbittorrent, slskd, prowlarr for dev)
 ```
 
-Config from env vars (`DATABASE_URL`, `DATA_DIR`, ...); everything else in the DB settings table, edited from the UI.
+Config from env vars (`DATABASE_URL`, `LIBRARY_PATH`, ...); everything else in the DB settings table, edited from the UI.
 
 ## 🗺️ Milestones
 

@@ -6,7 +6,7 @@ services:
     user: "${PUID:-1000}:${PGID:-1000}"
     environment:
       DATABASE_URL: postgres://zuppa:zuppa@db/zuppa
-    volumes: ["./data:/data"]  # music library at ./data/music
+    volumes: ["./data:/data"]  # music library at ./data/music (set LIBRARY_PATH to change it)
     ports: ["8080:8080"]
     depends_on:
       db: { condition: service_healthy }
