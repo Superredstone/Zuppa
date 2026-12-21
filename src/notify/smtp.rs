@@ -1,5 +1,5 @@
-//! SMTP: an email per event. Port 465 uses implicit TLS, any other port STARTTLS (required).
-use lettre::{AsyncSmtpTransport, AsyncTransport, Message as Email, Tokio1Executor, transport::smtp::authentication::Credentials};
+//! SMTP: an email per event. Port 465 uses implicit TLS, 25 STARTTLS if offered (local relays), any other port STARTTLS (required).
+use lettre::{AsyncSmtpTransport, AsyncTransport, Message as Email, Tokio1Executor, transport::smtp::{authentication::Credentials, client::{Tls, TlsParameters}}};
 
 use super::{Config, Field, Group, Kind, Message, field};
 
@@ -9,7 +9,7 @@ pub const KIND: Kind = Kind {
     group: Group::Message,
     fields: &[
         Field { key: "host", label: "Server", placeholder: "smtp.example.com", help: "", secret: false, required: true },
-        Field { key: "port", label: "Port", placeholder: "587", help: "465 for TLS, otherwise STARTTLS. Blank means 587.", secret: false, required: false },
+        Field { key: "port", label: "Port", placeholder: "587", help: "465 for TLS, 25 for a local server (TLS only if offered, so only use it for trusted servers), otherwise STARTTLS. Blank means 587.", secret: false, required: false },
         Field { key: "username", label: "Username", placeholder: "", help: "Leave blank if the server needs no login.", secret: false, required: false },
         Field { key: "password", label: "Password", placeholder: "", help: "", secret: true, required: false },
         Field { key: "from", label: "From address", placeholder: "zuppa@example.com", help: "Sent as Zuppa <this address>.", secret: false, required: true },
@@ -25,7 +25,11 @@ pub async fn send(cfg: &Config, m: &Message<'_>) -> anyhow::Result<()> {
         Some(p) => p.parse().map_err(|_| anyhow::anyhow!("port must be a number"))?,
         None => 587,
     };
-    let mut smtp = if port == 465 { AsyncSmtpTransport::<Tokio1Executor>::relay(host)? } else { AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(host)? }
+    let mut smtp = match port {
+        465 => AsyncSmtpTransport::<Tokio1Executor>::relay(host)?,
+        25 => AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host).tls(Tls::Opportunistic(TlsParameters::new(host.into())?)),
+        _ => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(host)?,
+    }
         .port(port)
         .timeout(Some(std::time::Duration::from_secs(10)));
     if let Ok(user) = field(cfg, "username") {
