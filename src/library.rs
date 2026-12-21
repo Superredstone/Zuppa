@@ -887,6 +887,7 @@ struct ArtistPage {
     albums: Vec<AlbumRow>,
     refreshed: Refreshed,
     monitor_new: bool,
+    monitored: usize,
     source: &'static str,
 }
 
@@ -954,7 +955,7 @@ async fn artist(
     else {
         return Ok(Redirect::to("/artists").into_response());
     };
-    let albums = sqlx::query_as(
+    let albums: Vec<AlbumRow> = sqlx::query_as(
         "SELECT r.id, r.mbid::text AS mbid, r.title, r.primary_type, r.first_release_date, r.monitored, count(f.id) AS files
          FROM release_groups r LEFT JOIN files f ON f.release_group_id = r.id
          WHERE r.artist_id = $1 GROUP BY r.id ORDER BY r.first_release_date, r.title",
@@ -962,7 +963,8 @@ async fn artist(
     .bind(id)
     .fetch_all(&s.db)
     .await?;
-    render(ArtistPage { user: Some(user), id, mbid, name, disambiguation, albums, refreshed, monitor_new , source: metadata::source_name(&s.db).await? })
+    let monitored = albums.iter().filter(|a| a.monitored).count();
+    render(ArtistPage { user: Some(user), id, mbid, name, disambiguation, albums, refreshed, monitor_new, monitored, source: metadata::source_name(&s.db).await? })
 }
 
 #[derive(sqlx::FromRow)]
