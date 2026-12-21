@@ -1,0 +1,52 @@
+---
+name: bulma-ui
+description: Zuppa's UI/UX conventions for Askama templates built with Bulma 1.x, Font Awesome solid and htmx. Use whenever you create or change anything in templates/, add a page, form, table, modal, button, notification or htmx partial, or touch how the app looks or behaves in the browser, even for a "small" template tweak. Keeps every page consistent with the existing ones.
+---
+
+# Zuppa UI conventions (Bulma)
+
+The app should feel like one product: every page built from the same few pieces. Before writing markup, open the closest existing template (e.g. `templates/settings_formats.html` + its `_list.html` partial) and copy its structure. Inventing a new pattern is the last resort.
+
+## Hard rules
+- Bulma 1.x classes only. No custom CSS beyond the small `<style>` in `templates/base.html`; if something truly needs a rule, add one short, named class there (like `.text-break`, `.table-fixed`). No inline `style=` except fixed input widths.
+- Assets come from `/static` (vendored). Never link a CDN.
+- Icons: Font Awesome solid, always `<span class="icon"><i class="fas fa-X"></i></span>`, with a `<span>` around the label next to it inside buttons.
+- Colors via Bulma modifiers and variables (`is-primary`, `has-text-grey`, `var(--bulma-border-weak)`), never hex values: dark mode is `data-theme` on `<html>` and must keep working.
+
+## Page skeleton
+```html
+{% extends "base.html" %}
+{% block title %}Page · Zuppa{% endblock %}
+{% block content %}
+<nav class="breadcrumb"><ul><li><a href="/settings">Settings</a></li><li class="is-active"><a aria-current="page">Page</a></li></ul></nav>  {# only for sub-pages #}
+<h1 class="title">Page</h1>
+<p class="subtitle is-6 has-text-grey">One or two plain sentences: what this page does and anything surprising.</p>
+<div id="things">{% include "page_list.html" %}</div>
+{% endblock %}
+```
+A new page gets a sidebar entry in `base.html` (right `menu-label` group) **and** the mobile `navbar-start is-hidden-tablet` list, with the same icon in both. Template struct has `user: Option<User>`.
+
+## Components (use these, in this form)
+- **Header with actions**: `level` → `level-left` (title) / `level-right` (`buttons`).
+- **Grouped panel**: `box`, with a `<p class="heading mb-3">` label.
+- **Tables**: `<div class="table-container"><table class="table is-fullwidth is-hoverable">`. Long paths/ids: `text-break`; fixed column widths: `table-fixed`.
+- **Secondary text**: `has-text-grey`, small meta `is-size-7 has-text-grey`.
+- **Status**: `tag` with `is-success` (done/ok), `is-warning` (needs attention), `is-danger` (failed), `is-info` (in progress); plain `tag` for neutral.
+- **Forms**: `field` > `label` + `control` > `input`/`select`/`checkbox`; `help` under a field for hints; `control has-icons-left` for search boxes (`fa-magnifying-glass`); `field has-addons` with `button is-static` for units.
+- **Buttons**: primary action `button is-primary`; row actions `button is-small`; destructive `button is-small is-danger is-light` + `hx-confirm="Delete {{ name }}? <consequence>"`. Common icons: add `fa-plus`, save `fa-floppy-disk`, delete `fa-trash`, search `fa-magnifying-glass`, refresh `fa-rotate`, edit `fa-pen`, confirm `fa-check`.
+- **Messages**: `notification is-danger` with `role="alert"` for errors, `is-success role="status"` for confirmations, `is-warning` before irreversible actions, `is-info is-light` for progress. Empty state: `notification is-success` with `fa-check` icon and a short sentence ("Nothing to review.").
+- **Modals**: `modal` > `modal-background` + `modal-card` (`is-wide` for big previews) with `modal-card-head` (`modal-card-title`, `delete`), `modal-card-body`, `modal-card-foot buttons is-justify-content-flex-end`. Open with `data-modal="id"`, close with `data-close`; base.html wires both and Escape.
+
+## htmx
+- Lists live in a `*_list.html` partial included by the page and returned by the mutation handler; target its wrapper (`hx-target="#things"`, `hx-swap="outerHTML"` or innerHTML consistently with the sibling page).
+- Long actions: `hx-disabled-elt="this"` and a `fa-spinner fa-spin` indicator; polling progress uses `hx-trigger="every 2s"` on an `is-info is-light` notification that swaps itself out when done.
+- Live filters: `hx-trigger="input changed delay:300ms"`. Results areas get `aria-live="polite"`.
+- Settings save as you go; say so in the subtitle instead of adding a Save button.
+
+## UX tone
+- Plain words, short sentences, no jargon. Say what will happen and whether it can be undone.
+- Never change library files without a preview/confirmation step.
+- Accessibility: `aria-label` on icon-only buttons (plus `title`), `aria-current="page"` on active breadcrumb, `role` on notifications.
+
+## Before finishing
+Check the page in both light and dark theme and at mobile width (sidebar hides, navbar burger shows).
