@@ -93,12 +93,14 @@ async fn save(_: User, State(s): State<AppState>, Form(f): Form<SettingsForm>) -
     if !key.is_empty() {
         set_setting(&s.db, "acoustid.key", key).await?;
     }
+    let was_on = crate::library::setting(&s.db, crate::downloads::AUTO_SEARCH).await?.as_deref() == Some("on");
     set_setting(&s.db, crate::downloads::AUTO_SEARCH, if f.auto_search.is_some() { "on" } else { "off" }).await?;
     // Clamped so a typo can't hammer indexers or clients.
     set_setting(&s.db, SEARCH_HOURS, &f.search_hours.max(1).to_string()).await?;
     set_setting(&s.db, CHECK_SECS, &f.check_secs.max(5).to_string()).await?;
     set_setting(&s.db, REVIEW_BELOW, &f.review_below.clamp(0.0, 1.0).to_string()).await?;
-    if f.auto_search.is_some() {
+    // Only on switching it on: other saves wait for the interval.
+    if f.auto_search.is_some() && !was_on {
         let db = s.db.clone();
         tokio::spawn(async move {
             if let Err(e) = crate::downloads::search_wanted(&db, false, None, None).await {

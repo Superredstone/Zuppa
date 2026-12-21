@@ -365,16 +365,24 @@ async fn take_off(db: &PgPool, id: i64, delete_files: bool) -> anyhow::Result<()
     Ok(())
 }
 
-/// Checks the download clients every 30s and imports downloads that finished; searches wanted albums every 6h when enabled.
+/// Checks the download clients every 30s and imports downloads that finished; searches wanted albums
+/// every `search.interval_hours` when enabled, timed from the last automatic run so restarts and interval changes are respected.
 pub fn start(db: PgPool) {
     let db2 = db.clone();
     tokio::spawn(async move {
         loop {
-            if let Err(e) = search_wanted(&db2, false, None, None).await {
-                tracing::warn!("searching wanted albums: {e:#}");
+            let hours = library::setting_num(&db2, SEARCH_HOURS, 6i64).await.unwrap_or(6).max(1);
+            let last = library::setting(&db2, LAST_SEARCH).await.ok().flatten();
+            let last = last.and_then(|l| chrono::DateTime::parse_from_rfc3339(&l).ok()).map(|l| l.to_utc());
+            if search_due(last, hours, chrono::Utc::now()) {
+                if let Err(e) = search_wanted(&db2, false, None, None).await {
+                    tracing::warn!("searching wanted albums: {e:#}");
+                }
+                if let Err(e) = library::set_setting(&db2, LAST_SEARCH, &chrono::Utc::now().to_rfc3339()).await {
+                    tracing::warn!("saving last search time: {e:#}");
+                }
             }
-            let hours = library::setting_num(&db2, SEARCH_HOURS, 6u64).await.unwrap_or(6).max(1);
-            tokio::time::sleep(Duration::from_secs(hours * 3600)).await;
+            tokio::time::sleep(Duration::from_secs(60)).await;
         }
     });
     tokio::spawn(async move {
@@ -390,6 +398,26 @@ pub fn start(db: PgPool) {
 
 pub(crate) const AUTO_SEARCH: &str = "search.auto";
 pub(crate) const SEARCH_HOURS: &str = "search.interval_hours";
+const LAST_SEARCH: &str = "search.last_run";
+
+fn search_due(last: Option<chrono::DateTime<chrono::Utc>>, hours: i64, now: chrono::DateTime<chrono::Utc>) -> bool {
+    last.is_none_or(|l| now - l >= chrono::Duration::hours(hours))
+}
+
+#[cfg(test)]
+mod search_due_tests {
+    use super::search_due;
+    use chrono::{Duration, Utc};
+
+    #[test]
+    fn due() {
+        let now = Utc::now();
+        assert!(search_due(None, 6, now));
+        assert!(!search_due(Some(now - Duration::hours(5)), 6, now));
+        assert!(search_due(Some(now - Duration::hours(6)), 6, now));
+    }
+}
+
 pub(crate) const CHECK_SECS: &str = "downloads.check_secs";
 
 /// Monitored, released albums with no matched files and no download that's running, imported or waiting
