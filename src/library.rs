@@ -598,7 +598,7 @@ async fn add_album(_: User, State(s): State<AppState>, Form(f): Form<AddAlbumFor
 
 /// Adds the artist and its albums unless already added; returns its id and whether it was new.
 /// Callers run `match_files` afterwards.
-async fn insert_artist(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, bool)> {
+pub(crate) async fn insert_artist(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, bool)> {
     if let Some(id) =
         sqlx::query_scalar::<_, i64>("SELECT id FROM artists WHERE mbid = $1").bind(mbid).fetch_optional(db).await?
     {
@@ -932,15 +932,21 @@ async fn adopt_custom(tx: &mut sqlx::PgConnection, artist: i64, gid: Uuid, title
         .bind(gid)
         .execute(&mut *tx)
         .await?;
-    // An uploaded cover moves along, over one cached from a search; the "no cover" marker goes, so the official one loads.
-    let (from, to) = (format!("cover:{old}"), format!("cover:{gid}"));
+    move_image(tx, "cover", old, gid).await?;
+    tracing::info!("Custom album {title} is now listed by the metadata source");
+    Ok(())
+}
+
+/// Moves a custom item's uploaded image to its official ID, over the one there; the "no image" marker goes, so the
+/// official one loads. `kind` is "cover" or "artist".
+pub(crate) async fn move_image(tx: &mut sqlx::PgConnection, kind: &str, from: Uuid, to: Uuid) -> Result<(), sqlx::Error> {
+    let (from, to) = (format!("{kind}:{from}"), format!("{kind}:{to}"));
     sqlx::query("DELETE FROM images WHERE (key = $1 AND NOT manual) OR (key = $2 AND EXISTS (SELECT 1 FROM images WHERE key = $1 AND manual))")
         .bind(&from)
         .bind(&to)
         .execute(&mut *tx)
         .await?;
     sqlx::query("UPDATE images SET key = $2 WHERE key = $1").bind(&from).bind(&to).execute(&mut *tx).await?;
-    tracing::info!("Custom album {title} is now listed by the metadata source");
     Ok(())
 }
 

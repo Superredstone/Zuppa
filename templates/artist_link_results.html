@@ -1,0 +1,16 @@
+{% if results.is_empty() %}
+<p class="has-text-grey">No artists found for “{{ q }}”.</p>
+{% endif %}
+{% for r in results %}
+<article class="media">
+  <figure class="media-left"><p class="image is-64x64"><img class="is-rounded" data-src="/artists/photo/{{ r.id }}" alt=""></p></figure>
+  <div class="media-content">
+    <p><strong>{{ r.name }}</strong>{% if let Some(c) = r.country %} <span class="tag">{{ c }}</span>{% endif %}</p>
+    <p class="is-size-7 has-text-grey">{{ r.disambiguation }}</p>
+  </div>
+  <div class="media-right">
+    <button type="button" class="button is-small is-primary" aria-label="Link to {{ r.name }}{% if !r.disambiguation.is_empty() %} ({{ r.disambiguation }}){% endif %}" hx-post="/artists/{{ id }}/link" hx-vals='{"mbid": "{{ r.id }}"}' hx-target="#link-error" hx-indicator="#link-loading" hx-disabled-elt="this"
+      hx-confirm="Link {{ name }} to {{ r.name }}{% if !r.disambiguation.is_empty() %} ({{ r.disambiguation }}){% endif %}? This can't be undone. Files on disk are not changed."><span class="icon"><i class="fas fa-link"></i></span><span>Link</span></button>
+  </div>
+</article>
+{% endfor %}

@@ -20,7 +20,7 @@ Find music, download it through torrents (qBittorrent) or Soulseek (slskd), then
 ## ✨ Features
 
 - 🎤 **Artists** from Lidarr's metadata server or MusicBrainz, with per-album monitoring
-- ➕ **Custom artists, albums, singles and songs** for releases MusicBrainz doesn't list yet; an album becomes the official one once it does
+- ➕ **Custom artists, albums, singles and songs** for releases MusicBrainz doesn't list yet; an album becomes the official one once it does, and you can link an artist to its official entry
 - 🔎 **Search** any number of Torznab indexers (Prowlarr/Jackett, each Prowlarr with its own picked sources) and Soulseek via slskd
 - ⬇️ **Download** through any number of clients (qBittorrent, slskd), with a live Downloads page
 - 🧬 **Auto-import**: match by tags → rename → hardlink (keeps seeding) → fix album tags, with cover art saved in the album folder
@@ -137,7 +137,7 @@ Wanted albums and the review queue are not tables: they are queries over monitor
 2. **Search** → query Torznab indexers and slskd → score results (format, seeders, size, title match) → send the best to a download client.
 3. **Import** → a check every 30s sees the finished download → files tagged as the album are **hardlinked** into the library under the rename template (keeps seeding) and get their album tags fixed; the rest wait for **Import anyway**.
 4. **Existing library** → scan → match by MusicBrainz ID, AcoustID fingerprint, or artist and album name. Low-confidence matches wait in the review queue; renames and tag changes are shown before writing. Never touch user files without asking.
-5. **Refresh** (daily) → new albums and updated details come in. A custom album with the same artist, title and type as a newly listed one becomes that album and keeps its files, downloads, monitoring and uploaded cover.
+5. **Refresh** (daily) → new albums and updated details come in. A custom album with the same artist, title and type as a newly listed one becomes that album and keeps its files, downloads, monitoring and uploaded cover. A custom artist is linked by hand, from its Edit dialog: its albums move to the official artist, and those with the same title, type and year become one.
 
 ## 🖥️ UI pages (htmx partials)
 
@@ -210,7 +210,7 @@ Config from env vars (`DATABASE_URL`, `LIBRARY_PATH`, ...); everything else in t
 - [x] **Logs page:** info, warnings and errors saved in Postgres, filter and search, kept for a set number of days.
 - [x] **Wanted page:** missing albums and upgrades grouped by artist, each with why it is still missing and one-click Find it, Choose and Don't want; an Incomplete tab lists albums with missing tracks.
 - [x] **Extras:** file watching (`notify`) for manual drops into the library (finished downloads are found by polling the clients every 30s), cover art and artist photos saved into library folders that have none (or always, with a setting).
-- [x] **Custom items:** artists, albums, singles and songs added by hand before MusicBrainz lists them; they can be edited and removed, and a custom album becomes the official one once a refresh finds it.
+- [x] **Custom items:** artists, albums, singles and songs added by hand before MusicBrainz lists them; they can be edited and removed, a custom album becomes the official one once a refresh finds it, and a custom artist can be linked to its official entry.
 - [x] **Release calendar:** monitored albums by month, plus an iCal feed.
 - [x] **MCP server:** AI assistants can read the library, search for albums, and add, edit and remove custom items, with tokens that can expire.
 

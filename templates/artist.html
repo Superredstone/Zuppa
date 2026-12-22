@@ -146,12 +146,35 @@ function closeDelete() { document.getElementById("delete-modal").classList.remov
         <p class="help">Files keep their names and tags until you apply the change on the <a href="/library/preview">Rename page</a>.</p>
       </div>
       <div id="edit-artist-error" aria-live="polite"></div>
+      <div class="field">
+        <button type="button" class="button is-small" data-close data-modal="link-artist" hx-get="/artists/{{ id }}/link?q={{ name|urlencode }}" hx-target="#link-results" hx-indicator="#link-loading"><span class="icon"><i class="fas fa-link"></i></span><span>Link to official artist</span></button>
+        <p class="help">For when {{ source }} lists this artist. Nothing changes until you pick an entry.</p>
+      </div>
     </section>
     <footer class="modal-card-foot buttons is-justify-content-flex-end">
       <button type="button" class="button" data-close>Cancel</button>
       <button class="button is-primary">Save</button>
     </footer>
   </form>
+</div>
+<div class="modal" id="link-artist">
+  <div class="modal-background"></div>
+  <div class="modal-card">
+    <header class="modal-card-head"><p class="modal-card-title">Link to official artist</p><button type="button" class="delete" aria-label="Close"></button></header>
+    <section class="modal-card-body">
+      <p class="mb-4">Pick the entry {{ source }} has for {{ name }}. Its albums move there with their accepted files, and albums with the same title, type and year become one. Others stay as custom albums. Files still in Review are matched again.</p>
+      <form class="field has-addons" hx-get="/artists/{{ id }}/link" hx-target="#link-results" hx-indicator="#link-loading">
+        <div class="control is-expanded has-icons-left"><input class="input" type="search" name="q" value="{{ name }}" aria-label="Artist name" required autocomplete="off"><span class="icon is-left"><i class="fas fa-magnifying-glass"></i></span></div>
+        <div class="control"><button class="button is-primary">Search</button></div>
+      </form>
+      <div id="link-error" aria-live="polite"></div>
+      <progress id="link-loading" class="progress is-small is-primary htmx-indicator" aria-label="Loading"></progress>
+      <div id="link-results" aria-live="polite"></div>
+    </section>
+    <footer class="modal-card-foot buttons is-justify-content-flex-end">
+      <button type="button" class="button" data-close>Cancel</button>
+    </footer>
+  </div>
 </div>{% endif %}
 <div class="modal" id="custom-album">
   <div class="modal-background"></div>
