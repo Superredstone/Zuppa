@@ -1,10 +1,12 @@
 //! Artists, albums and songs added by hand, before MusicBrainz lists them. They sit in the usual tables with
-//! `custom` set and a random UUID as `mbid`; only those rows can be edited or removed. `library::refresh` turns an album into the official one once listed.
+//! `custom` set and a random UUID as `mbid`; only those rows can be edited or removed. `library::refresh` turns an album into the official one once listed;
+//! an artist is linked to its official entry by the user (`link_artist`), as names alone are ambiguous.
+use askama::Template;
 use axum::{
     Form, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     response::{IntoResponse, Redirect, Response},
-    routing::post,
+    routing::{get, post},
 };
 use serde::Deserialize;
 use sqlx::PgPool;
@@ -13,13 +15,16 @@ use uuid::Uuid;
 use crate::{
     AppError, AppState,
     auth::User,
-    library::{TYPES, cached_tracklist, clock, image_error, match_files, review_below},
+    library::{TYPES, cached_tracklist, clock, image_error, insert_artist, match_files, move_image, review_below},
+    metadata::{self, lidarr, musicbrainz as mb},
+    render,
 };
 
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/artists/custom", post(add_artist))
         .route("/artists/{id}/edit", post(edit_artist))
+        .route("/artists/{id}/link", get(link_results).post(link))
         .route("/artists/{id}/albums", post(add_album))
         .route("/albums/{id}/edit", post(edit_album))
         .route("/albums/{id}/remove", post(remove_album))
@@ -152,6 +157,132 @@ pub(crate) async fn update_artist(db: &PgPool, id: i64, f: &ArtistForm) -> anyho
     pin_files(&mut tx, &albums, below).await?;
     tx.commit().await?;
     Ok(match_files(db).await?)
+}
+
+#[derive(Deserialize)]
+struct LinkQuery {
+    q: String,
+}
+
+#[derive(Template)]
+#[template(path = "artist_link_results.html")]
+struct LinkResults {
+    id: i64,
+    name: String,
+    q: String,
+    results: Vec<mb::Artist>,
+}
+
+/// Official artists found for the link dialog.
+async fn link_results(_: User, State(s): State<AppState>, Path(id): Path<i64>, Query(f): Query<LinkQuery>) -> Result<Response, AppError> {
+    let name = sqlx::query_scalar("SELECT name FROM artists WHERE id = $1").bind(id).fetch_one(&s.db).await?;
+    let Some(q) = required(&f.q) else { return Ok(image_error("Enter a name.")) };
+    let found = if metadata::use_lidarr(&s.db).await? { lidarr::search_artists(q).await } else { mb::search_artists(q).await };
+    match found {
+        Ok(results) => render(LinkResults { id, name, q: q.to_owned(), results }),
+        Err(e) => {
+            tracing::warn!("searching artists to link: {e:#}");
+            Ok(image_error("The search failed. Try again later."))
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct LinkForm {
+    mbid: Uuid,
+}
+
+async fn link(_: User, State(s): State<AppState>, Path(id): Path<i64>, Form(f): Form<LinkForm>) -> Result<Response, AppError> {
+    answer(link_artist(&s.db, id, f.mbid).await.map(|id| format!("/artists/{id}")))
+}
+
+/// Merges a custom artist into the official one `mbid`, added first if needed; returns the official artist's id.
+/// An album listed under both with the same type, title and year becomes one; the others move over as custom albums.
+async fn link_artist(db: &PgPool, id: i64, mbid: Uuid) -> anyhow::Result<i64> {
+    const NOT_CUSTOM: &str = "Only custom artists can be linked to an official one.";
+    const UNAVAILABLE: &str = "Could not load the official artist. Try again later.";
+    let custom: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM artists WHERE id = $1 AND custom)").bind(id).fetch_one(db).await?;
+    if !custom {
+        return refuse(NOT_CUSTOM);
+    }
+    let official = match insert_artist(db, mbid).await {
+        Ok((official, _)) => official,
+        Err(e) => {
+            tracing::warn!("linking to artist {mbid}: {e:#}");
+            return refuse(UNAVAILABLE);
+        }
+    };
+    // The year tells self-titled albums apart, and Lidarr leaves some out.
+    let undated: Vec<(i64, Uuid)> = sqlx::query_as(
+        "SELECT DISTINCT o.id, o.mbid FROM release_groups c
+         JOIN release_groups o ON o.primary_type = c.primary_type AND norm_name(o.title) = norm_name(c.title)
+         WHERE c.artist_id = $1 AND o.artist_id = $2 AND o.first_release_date = ''",
+    )
+    .bind(id)
+    .bind(official)
+    .fetch_all(db)
+    .await?;
+    for (album, gid) in undated {
+        let date = match metadata::release_group_date(db, &gid).await {
+            Ok(d) => d,
+            Err(e) => {
+                tracing::warn!("release date of {gid}: {e:#}");
+                return refuse(UNAVAILABLE);
+            }
+        };
+        sqlx::query("UPDATE release_groups SET first_release_date = $2 WHERE id = $1").bind(album).bind(date).execute(db).await?;
+    }
+
+    let below = review_below(db).await?;
+    let mut tx = db.begin().await?;
+    let old: Option<Uuid> = sqlx::query_scalar(
+        "UPDATE artists o SET monitor_new = o.monitor_new OR c.monitor_new, monitor_types = coalesce(o.monitor_types, c.monitor_types),
+                exclude_secondary = coalesce(o.exclude_secondary, c.exclude_secondary)
+         FROM artists c WHERE o.id = $2 AND NOT o.custom AND c.id = $1 AND c.custom RETURNING c.mbid",
+    )
+    .bind(id)
+    .bind(official)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(old) = old else { return refuse(NOT_CUSTOM) };
+    move_image(&mut tx, "artist", old, mbid).await?;
+    let albums: Vec<(i64, Uuid)> =
+        sqlx::query_as("SELECT id, mbid FROM release_groups WHERE artist_id = $1 ORDER BY id").bind(id).fetch_all(&mut *tx).await?;
+    // The official name may differ from the typed one.
+    pin_files(&mut tx, &albums.iter().map(|a| a.0).collect::<Vec<_>>(), below).await?;
+    let mut merged = Vec::new();
+    for (album, cover) in albums {
+        let same: Option<(i64, Uuid)> = sqlx::query_as(
+            "SELECT o.id, o.mbid FROM release_groups c
+             JOIN release_groups o ON o.primary_type = c.primary_type AND norm_name(o.title) = norm_name(c.title) AND norm_name(c.title) <> ''
+                  AND left(o.first_release_date, 4) IN (left(c.first_release_date, 4), '')
+             WHERE c.id = $1 AND o.artist_id = $2 AND o.id <> ALL($3)
+             ORDER BY o.first_release_date = '', o.id LIMIT 1",
+        )
+        .bind(album)
+        .bind(official)
+        .bind(&merged)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((to, gid)) = same else { continue };
+        merged.push(to);
+        for sql in [
+            "UPDATE release_groups o SET monitored = o.monitored OR c.monitored FROM release_groups c WHERE c.id = $1 AND o.id = $2",
+            "UPDATE files SET manual_release_group_id = $2 WHERE manual_release_group_id = $1",
+            "UPDATE downloads SET release_group_id = $2 WHERE release_group_id = $1",
+            // Typed songs stay until the source has a tracklist, as in `library::adopt_custom`.
+            "UPDATE tracks SET release_group_id = $2 WHERE release_group_id = $1 AND NOT EXISTS (SELECT 1 FROM tracks WHERE release_group_id = $2)",
+        ] {
+            sqlx::query(sql).bind(album).bind(to).execute(&mut *tx).await?;
+        }
+        move_image(&mut tx, "cover", cover, gid).await?;
+        sqlx::query("DELETE FROM release_groups WHERE id = $1").bind(album).execute(&mut *tx).await?;
+    }
+    sqlx::query("UPDATE release_groups SET artist_id = $2 WHERE artist_id = $1").bind(id).bind(official).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM artists WHERE id = $1").bind(id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    match_files(db).await?;
+    Ok(official)
 }
 
 #[derive(Deserialize, sqlx::FromRow)]
