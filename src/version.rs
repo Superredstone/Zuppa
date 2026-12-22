@@ -1,4 +1,6 @@
-//! Build shown in the navbar, and whether GitHub's main is ahead of it.
+//! Build shown in the navbar, and whether a newer one is published.
+use anyhow::Context;
+use serde_json::Value;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
@@ -23,7 +25,7 @@ pub fn label() -> String {
     }
 }
 
-/// Nightly/local image: commits on main this build lacks. Release: 1 if a newer release exists.
+/// Nightly/release image: 1 if the published image is another build. Local image: commits on main this build lacks.
 pub fn behind() -> u32 {
     if ENABLED.load(Ordering::Relaxed) { BEHIND.load(Ordering::Relaxed) } else { 0 }
 }
@@ -36,12 +38,6 @@ pub fn start(db: sqlx::PgPool) {
             .timeout(Duration::from_secs(20))
             .build()
             .expect("http client");
-        let release = CHANNEL == Some("release");
-        let url = if release {
-            "https://api.github.com/repos/Superredstone/Zuppa/releases/latest".to_string()
-        } else {
-            format!("https://api.github.com/repos/Superredstone/Zuppa/compare/{commit}...main")
-        };
         let mut last: Option<std::time::Instant> = None;
         // Wakes every minute so turning checks back on takes effect soon; fetches at most every 6h.
         loop {
@@ -49,7 +45,7 @@ pub fn start(db: sqlx::PgPool) {
             set_enabled(on);
             if on && last.is_none_or(|t| t.elapsed() >= Duration::from_secs(6 * 3600)) {
                 last = Some(std::time::Instant::now());
-                match fetch(&http, &url, release).await {
+                match fetch(&http, commit).await {
                     Ok(n) => BEHIND.store(n, Ordering::Relaxed),
                     Err(e) => tracing::debug!("update check failed: {e:#}"),
                 }
@@ -59,16 +55,67 @@ pub fn start(db: sqlx::PgPool) {
     });
 }
 
-async fn fetch(http: &reqwest::Client, url: &str, release: bool) -> anyhow::Result<u32> {
-    let v: serde_json::Value = http.get(url).send().await?.error_for_status()?.json().await?;
-    if release {
-        let tag = v["tag_name"].as_str().unwrap_or_default().trim_start_matches('v');
-        return Ok((!tag.is_empty() && tag != env!("CARGO_PKG_VERSION")) as u32);
-    }
-    Ok(v["ahead_by"].as_u64().unwrap_or(0) as u32)
+async fn fetch(http: &reqwest::Client, commit: &str) -> anyhow::Result<u32> {
+    let tag = match CHANNEL {
+        Some("nightly") => "nightly",
+        Some("release") => "latest",
+        _ => {
+            let url = format!("https://api.github.com/repos/Superredstone/Zuppa/compare/{commit}...main");
+            return Ok(json(http.get(url)).await?["ahead_by"].as_u64().unwrap_or(0) as u32);
+        }
+    };
+    outdated(&image_config(http, tag).await?, commit)
 }
 
-/// Where the update tag links: the latest release for release builds, main's commits otherwise.
+async fn json(req: reqwest::RequestBuilder) -> anyhow::Result<Value> {
+    Ok(req.send().await?.error_for_status()?.json().await?)
+}
+
+/// Config (labels included) of the image published under `tag`; public, so an anonymous token is enough.
+async fn image_config(http: &reqwest::Client, tag: &str) -> anyhow::Result<Value> {
+    let token = json(http.get("https://ghcr.io/token?scope=repository:superredstone/zuppa:pull")).await?;
+    let token = token["token"].as_str().context("no registry token")?;
+    let get = |path: String| {
+        json(
+            http.get(format!("https://ghcr.io/v2/superredstone/zuppa/{path}"))
+                .bearer_auth(token)
+                .header("Accept", "application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json"),
+        )
+    };
+    let index = get(format!("manifests/{tag}")).await?;
+    // Every platform is built from the same commit, so the first one will do.
+    let digest = index["manifests"][0]["digest"].as_str().context("no image in index")?;
+    let manifest = get(format!("manifests/{digest}")).await?;
+    let digest = manifest["config"]["digest"].as_str().context("no config in manifest")?;
+    get(format!("blobs/{digest}")).await
+}
+
+fn outdated(config: &Value, commit: &str) -> anyhow::Result<u32> {
+    let published = config["config"]["Labels"]["org.opencontainers.image.revision"]
+        .as_str()
+        .filter(|r| !r.is_empty())
+        .context("published image has no revision label")?;
+    Ok((published != commit) as u32)
+}
+
+/// Where the update tag links: the latest release, the published images, or main's commits for local builds.
 pub fn updates_page() -> &'static str {
-    if CHANNEL == Some("release") { "releases/latest" } else { "commits/main" }
+    match CHANNEL {
+        Some("release") => "releases/latest",
+        Some("nightly") => "pkgs/container/zuppa",
+        _ => "commits/main",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outdated_compares_revision_label() {
+        let config = serde_json::json!({"config": {"Labels": {"org.opencontainers.image.revision": "abc"}}});
+        assert_eq!(outdated(&config, "abc").unwrap(), 0);
+        assert_eq!(outdated(&config, "def").unwrap(), 1);
+        assert!(outdated(&serde_json::json!({"config": {}}), "abc").is_err());
+    }
 }
