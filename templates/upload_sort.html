@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Choose albums · Zuppa{% endblock %}
+{% block content %}
+<nav class="breadcrumb" aria-label="breadcrumbs">
+  <ul><li><a href="/upload">Upload</a></li><li class="is-active"><a href="#" aria-current="page">Choose albums</a></li></ul>
+</nav>
+<h1 class="title">Where do these go?</h1>
+<p class="subtitle is-6 has-text-grey">Check the album of each group, then add it. Songs are renamed like the rest of your library and get the album's name in their tags.</p>
+{% if cards.is_empty() %}
+<div class="notification is-success" role="status"><span class="icon"><i class="fas fa-check"></i></span> Nothing left to sort in this upload.</div>
+{% endif %}
+{% for c in cards %}{{ c|safe }}{% endfor %}
+<script>
+// The album picker's list is open while something in it has focus.
+for (const on of ["focusin", "input"]) document.addEventListener(on, e => document.querySelectorAll(".combo").forEach(c => c.classList.toggle("is-active", c.contains(e.target))));
+document.addEventListener("click", e => document.querySelectorAll(".combo").forEach(c => { if (!c.contains(e.target)) c.classList.remove("is-active"); }));
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") document.querySelectorAll(".combo").forEach(c => c.classList.remove("is-active"));
+  // Enter in the search box must not import.
+  if (e.key === "Enter" && e.target.type === "search") e.preventDefault();
+});
+function tickAll(box) { box.closest("form").querySelectorAll("[name=file]").forEach(b => b.checked = box.checked); }
+</script>
+{% endblock %}

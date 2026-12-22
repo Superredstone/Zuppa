@@ -76,6 +76,8 @@ Torrents go to the first enabled qBittorrent that accepts them, Soulseek results
 
 Torrents you added to qBittorrent yourself can be imported too: **Downloads → Import from qBittorrent**, pick the torrent, then the album (its artist must already be in Zuppa).
 
+Music on your own device goes in through **Upload**: drop songs or whole album folders, check the album suggested for each group, and add them. If the album already has files, you choose between adding to them and replacing them, which waits for your confirmation on the Downloads page. Behind a reverse proxy, raise its upload limit (nginx: `client_max_body_size`), as it applies to each song.
+
 ## 🛠️ Development
 
 ```bash
@@ -249,7 +251,7 @@ Treat a token like a password, and use HTTPS (e.g. a reverse proxy) outside your
 - **Images** can only be picked from the ones found online, and are changed in Zuppa itself. Existing image files in your music folders are only replaced if you turned that on in Settings.
 - **Release ids** from `list_releases` stop working after a restart; list the releases again.
 
-**Only on the web pages:** applying renames, replacing or discarding upgrades, removing official artists and albums, deleting files, uploading images, and all settings, logins and tokens.
+**Only on the web pages:** applying renames, replacing or discarding upgrades, removing official artists and albums, deleting files, uploading music and images, and all settings, logins and tokens.
 
 ## 💡 Design notes
 
@@ -275,6 +277,7 @@ zuppa/
     custom.rs      # artists, albums and songs added by hand
     downloads.rs   # automatic search, download polling, import
     external.rs    # import torrents added to qBittorrent outside Zuppa
+    upload.rs      # music uploaded from the browser
     wanted.rs calendar.rs logs.rs  # their pages
     mcp.rs api.rs  # MCP server; Lidarr-like API for Prowlarr
     jobs.rs watch.rs version.rs    # job queue, file watcher, update check
@@ -306,6 +309,7 @@ Config from env vars (`DATABASE_URL`, `LIBRARY_PATH`, ...); everything else in t
 - [x] **Wanted page:** missing albums and upgrades grouped by artist, each with why it is still missing and one-click Find it, Choose and Don't want; an Incomplete tab lists albums with missing tracks.
 - [x] **Extras:** file watching (`notify`) for manual drops into the library (finished downloads are found by polling the clients every 30s), cover art and artist photos saved into library folders that have none (or always, with a setting).
 - [x] **Custom items:** artists, albums, singles and songs added by hand before MusicBrainz lists them; they can be edited and removed, a custom album becomes the official one once a refresh finds it, and a custom artist can be linked to its official entry.
+- [x] **Manual upload:** songs and album folders from the browser, grouped by their tags, each group added to the album you confirm.
 - [x] **Release calendar:** monitored albums by month, plus an iCal feed.
 - [x] **MCP server:** AI assistants can read the library, add official artists and albums, set monitoring, search for albums, pick releases, retry and import downloads, take over external torrents, settle the review queue, pick covers and artist photos, and add, edit, link and remove custom items, with tokens that can expire or be read-only.
 

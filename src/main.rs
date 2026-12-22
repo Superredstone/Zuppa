@@ -12,6 +12,7 @@ mod notify;
 mod settings;
 mod setup;
 mod sources;
+mod upload;
 mod version;
 mod wanted;
 mod calendar;
@@ -102,6 +103,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(custom::routes())
         .merge(downloads::routes())
         .merge(external::routes())
+        .merge(upload::routes())
         .merge(notify::routes())
         .merge(logs::routes())
         .merge(wanted::routes())

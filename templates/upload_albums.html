@@ -1,0 +1,5 @@
+{% for a in albums %}
+<button type="button" class="dropdown-item" hx-post="/upload/{{ batch }}/card" hx-vals='{"pick": {{ a.id }}}' hx-target="closest form" hx-swap="outerHTML">{{ a.title }}{% if a.has_files %} <span class="tag">Has files</span>{% endif %}<br><span class="is-size-7 has-text-grey">{{ a.artist }}{% if !a.year.is_empty() %} · {{ a.year }}{% endif %}</span></button>
+{% else %}
+<p class="dropdown-item has-text-grey">{% if q.is_empty() %}Type an artist or album.{% else %}No albums match “{{ q }}”.{% endif %}</p>
+{% endfor %}

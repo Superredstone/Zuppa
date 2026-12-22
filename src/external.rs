@@ -132,14 +132,14 @@ async fn pick(user: User, State(s): State<AppState>, Path((client, hash)): Path<
     render(page)
 }
 
-#[derive(sqlx::FromRow)]
-struct Album {
-    id: i64,
-    mbid: String,
-    title: String,
-    artist: String,
-    year: String,
-    has_files: bool,
+#[derive(sqlx::FromRow, Clone)]
+pub(crate) struct Album {
+    pub(crate) id: i64,
+    pub(crate) mbid: String,
+    pub(crate) title: String,
+    pub(crate) artist: String,
+    pub(crate) year: String,
+    pub(crate) has_files: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -157,7 +157,7 @@ struct AlbumList {
     albums: Vec<Album>,
 }
 
-async fn every_album(db: &PgPool) -> Result<Vec<Album>, sqlx::Error> {
+pub(crate) async fn every_album(db: &PgPool) -> Result<Vec<Album>, sqlx::Error> {
     sqlx::query_as(
         "SELECT r.id, r.mbid::text AS mbid, r.title, a.name AS artist, left(r.first_release_date, 4) AS year,
                 EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id) AS has_files
@@ -182,16 +182,22 @@ async fn albums(_: User, State(s): State<AppState>, Path((client, hash)): Path<(
             Err(e) => return render(ErrorNote { error: format!("{e:#}") }),
         }
     } else {
-        let wanted = words(&q);
-        all.into_iter()
-            .filter(|a| {
-                let text = words(&format!("{} {}", a.artist, a.title));
-                wanted.split_whitespace().all(|w| text.contains(w))
-            })
-            .take(30)
-            .collect()
+        search(&q, all)
     };
     render(AlbumList { client, hash, q, albums })
+}
+
+/// The first 30 albums whose artist and title contain every word of `q`.
+pub(crate) fn search(q: &str, albums: Vec<Album>) -> Vec<Album> {
+    let wanted = words(q);
+    albums
+        .into_iter()
+        .filter(|a| {
+            let text = words(&format!("{} {}", a.artist, a.title));
+            wanted.split_whitespace().all(|w| text.contains(w))
+        })
+        .take(30)
+        .collect()
 }
 
 /// Tags of the torrent's first files; none when Zuppa can't read them.
@@ -210,8 +216,8 @@ async fn sample_tags(content_path: String) -> anyhow::Result<Vec<Tags>> {
     .await?)
 }
 
-/// Albums the torrent looks like, best first: those its files are tagged as, then those its name mentions with their artist.
-fn suggest(name: &str, tags: &[Tags], albums: Vec<Album>) -> Vec<Album> {
+/// Albums the torrent or upload looks like, best first: those its files are tagged as, then those its name mentions with their artist.
+pub(crate) fn suggest(name: &str, tags: &[Tags], albums: Vec<Album>) -> Vec<Album> {
     let name = words(name);
     let mut found: Vec<_> = albums
         .into_iter()

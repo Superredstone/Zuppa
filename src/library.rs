@@ -2133,7 +2133,7 @@ async fn identify(db: &PgPool) -> anyhow::Result<()> {
 }
 
 /// Tags read from one file; every field is None when missing or unreadable.
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 pub(crate) struct Tags {
     pub(crate) artist: Option<String>,
     pub(crate) album_artist: Option<String>,
@@ -2193,6 +2193,7 @@ fn first_uuid(v: Option<String>) -> Option<Uuid> {
 /// Syncs the `files` table with the audio files and their tags under `root`.
 // shortcut: re-reads every file's tags on each scan; skip files whose size/mtime are unchanged once libraries get large.
 async fn scan(db: &PgPool, root: std::path::PathBuf) -> anyhow::Result<usize> {
+    let started: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT now()").fetch_one(db).await?;
     let found = tokio::task::spawn_blocking(move || {
         let mut out = Vec::new();
         walk(&root, &mut out).with_context(|| format!("reading {}", root.display()))?;
@@ -2257,8 +2258,8 @@ async fn scan(db: &PgPool, root: std::path::PathBuf) -> anyhow::Result<usize> {
     .bind(&dtotal)
     .execute(&mut *tx)
     .await?;
-    // now() is fixed for the transaction, so every file seen above has seen_at = now().
-    sqlx::query("DELETE FROM files WHERE seen_at < now()").execute(&mut *tx).await?;
+    // Every file seen above has a newer seen_at, and so do files imported while the folder was being read.
+    sqlx::query("DELETE FROM files WHERE seen_at < $1").bind(started).execute(&mut *tx).await?;
     tx.commit().await?;
     match_files(db).await?;
     Ok(n)
