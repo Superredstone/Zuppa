@@ -164,6 +164,10 @@ impl Song {
     }
 }
 
+fn lacks_tags(t: &Tags) -> bool {
+    t.title.is_none() || t.artist.is_none() || t.track.is_none()
+}
+
 /// The batch's songs in album order, or only those in `ids`. Ones imported meanwhile are left out.
 async fn songs(db: &PgPool, batch: Uuid, ids: Option<Vec<Uuid>>) -> anyhow::Result<Vec<Song>> {
     let dir = batch_dir(db, batch).await?;
@@ -218,6 +222,8 @@ struct Card {
     error: String,
     /// What the last import did: (state, message, album).
     done: Option<(&'static str, String, Album)>,
+    /// Songs just added to the library lack a title, artist or track number.
+    needs_tags: bool,
 }
 
 impl Card {
@@ -230,7 +236,7 @@ impl Card {
             s.there = s.track().is_some_and(|t| have.contains(&(s.tags.disc.unwrap_or(1), Some(t))));
             s.ticked &= !s.there;
         }
-        Ok(Self { batch, songs, album, has: have.len(), error: String::new(), done: None })
+        Ok(Self { batch, songs, album, has: have.len(), error: String::new(), done: None, needs_tags: false })
     }
 
     fn all_ticked(&self) -> bool {
@@ -326,6 +332,8 @@ async fn import(_: User, State(s): State<AppState>, Path(batch): Path<Uuid>, For
     let f = CardForm(f);
     let album = f.album(&s.db).await?;
     let ids: Vec<Uuid> = f.all("file");
+    // Read before importing, which moves the songs away.
+    let needs_tags = songs(&s.db, batch, Some(ids.clone())).await?.iter().any(|x| lacks_tags(&x.tags));
     let result = match &album {
         None => Err(anyhow::anyhow!("Pick an album first")),
         Some(_) if ids.is_empty() => Err(anyhow::anyhow!("Tick at least one song")),
@@ -337,7 +345,11 @@ async fn import(_: User, State(s): State<AppState>, Path(batch): Path<Uuid>, For
     };
     let mut card = f.card(&s.db, batch, album.clone()).await?;
     match (result, album) {
-        (Ok((state, message)), Some(a)) => card.done = Some((state, message, a)),
+        (Ok((state, message)), Some(a)) => {
+            // A staged upgrade isn't in the library yet.
+            card.needs_tags = needs_tags && state == "imported";
+            card.done = Some((state, message, a));
+        }
         (Err(e), _) => {
             tracing::warn!("importing an upload: {e:#}");
             card.error = format!("{e:#}");
@@ -399,6 +411,16 @@ mod tests {
         assert_eq!(audio_name(r"C:\Music\x.mp3"), Some("x.mp3"));
         for bad in ["cover.jpg", "mp3", ".mp3", "a.mp3/", "..", ""] {
             assert_eq!(audio_name(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn lacks_tags_without_title_artist_or_track() {
+        assert!(lacks_tags(&Tags::default()));
+        let full = Tags { title: Some("T".into()), artist: Some("A".into()), track: Some(1), ..Default::default() };
+        assert!(!lacks_tags(&full));
+        for t in [Tags { title: None, ..full.clone() }, Tags { artist: None, ..full.clone() }, Tags { track: None, ..full.clone() }] {
+            assert!(lacks_tags(&t));
         }
     }
 

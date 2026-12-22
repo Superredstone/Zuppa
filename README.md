@@ -27,6 +27,7 @@ Find music, download it through torrents (qBittorrent) or Soulseek (slskd), then
 - 🆔 **AcoustID fingerprints** identify library files with bad or missing tags
 - 🧐 **Review queue** for low-confidence matches
 - ✏️ **Rename templates** with live preview; dry-run before any file change
+- 🏷️ **Fix tags** of a song, an album or the whole library: see every change, edit it, and accept song by song
 - ⏱️ **Automatic search** for wanted albums (optional, off by default)
 - 📅 **Release calendar** for monitored albums, with an iCal feed
 - 🤖 **MCP server** so AI assistants can browse, add, download and import music and look after the library ([details](#-mcp))
@@ -145,7 +146,7 @@ Wanted albums and the review queue are not tables: they are queries over monitor
 
 ## 🖥️ UI pages (htmx partials)
 
-Home · Artists · Artist detail (album monitor toggles) · Album detail (tracklist, search) · Wanted (missing, upgrades, incomplete) · Calendar · Library · **Review queue** · Rename · Downloads (live status via `hx-trigger="every 3s"`) · Settings (paths, rename template, download clients, indexers, formats, quality profiles, notifications, media servers, MCP access) · Logs.
+Home · Artists · Artist detail (album monitor toggles) · Album detail (tracklist, search) · Wanted (missing, upgrades, incomplete) · Calendar · Library · **Review queue** · Rename · Retag · Downloads (live status via `hx-trigger="every 3s"`) · Settings (paths, rename template, download clients, indexers, formats, quality profiles, notifications, media servers, MCP access) · Logs.
 
 ## 🤖 MCP
 
@@ -312,6 +313,7 @@ Config from env vars (`DATABASE_URL`, `LIBRARY_PATH`, ...); everything else in t
 - [x] **Manual upload:** songs and album folders from the browser, grouped by their tags, each group added to the album you confirm.
 - [x] **Release calendar:** monitored albums by month, plus an iCal feed.
 - [x] **MCP server:** AI assistants can read the library, add official artists and albums, set monitoring, search for albums, pick releases, retry and import downloads, take over external torrents, settle the review queue, pick covers and artist photos, and add, edit, link and remove custom items, with tokens that can expire or be read-only.
+- [x] **Retag:** tags suggested from the album's tracklist for a song, an album or the library, written only for the songs you accept.
 
 Milestones 2–4 already make Zuppa useful as a tagger/organizer without downloading.
 

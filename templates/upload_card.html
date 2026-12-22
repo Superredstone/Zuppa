@@ -4,6 +4,7 @@
   <span class="icon"><i class="fas fa-check"></i></span>
   {% if *state == "upgrade" %}<strong>{{ a.title }}</strong> is ready. Your current files stay until you click Replace on the <a href="/downloads">Downloads page</a>.
   {% else %}Added to <a href="/albums/{{ a.id }}">{{ a.title }}</a> by {{ a.artist }}. {{ message }}{% endif %}
+  {% if needs_tags %}<br>Some songs lack tags. <a href="/library/retag?album={{ a.id }}"><span class="icon"><i class="fas fa-tags"></i></span><span>Fix tags</span></a>{% endif %}
 </div>
 {% endif %}
 {% if !songs.is_empty() %}

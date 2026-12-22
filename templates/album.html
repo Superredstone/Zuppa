@@ -26,6 +26,7 @@
       <button class="button is-small" hx-post="/albums/{{ album.id }}/find" hx-target="#search-status" hx-disabled-elt="this" hx-on::before-request="this.classList.add('is-loading')" hx-on::after-request="this.classList.remove('is-loading')"><span class="icon"><i class="fas fa-bolt"></i></span><span>Automatic search</span></button>
       <button class="button is-small" hx-get="/albums/{{ album.id }}/search" hx-target="#search-results" hx-indicator="this"><span class="icon"><i class="fas fa-magnifying-glass"></i></span><span>Interactive search</span></button>
       <button class="button is-small" hx-get="/albums/{{ album.id }}/covers" hx-target="#search-results" hx-indicator="this"><span class="icon"><i class="fas fa-image"></i></span><span>Change cover</span></button>
+      {% if album.files > 0 %}<a class="button is-small" href="/library/retag?album={{ album.id }}"><span class="icon"><i class="fas fa-tags"></i></span><span>Fix tags</span></a>{% endif %}
       <button type="button" class="button is-small" data-modal="custom-song" data-title="Add song" data-action="/albums/{{ album.id }}/songs" data-disc="1" onclick="askSong(this)"><span class="icon"><i class="fas fa-plus"></i></span><span>Add song</span></button>
       {% if !album.custom %}<a class="button is-small" href="https://musicbrainz.org/release-group/{{ album.mbid }}"><span class="icon"><i class="fas fa-up-right-from-square"></i></span><span>MusicBrainz</span></a>{% endif %}
       {% if album.files > 0 %}<button class="button is-small is-danger is-light" data-action="/albums/{{ album.id }}/delete" data-name="all {{ album.files }} files of {{ album.title }}" onclick="askDelete(this)"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete files</span></button>{% endif %}
@@ -62,7 +63,8 @@
         {% if let Some((format, path, file_id)) = t.file %}
         <td><span class="tag is-success">{{ format }}</span></td>
         <td class="is-size-7 has-text-grey">{{ path }}</td>
-        <td><div class="buttons are-small is-flex-wrap-nowrap"><button class="button is-danger is-light" aria-label="Delete {{ t.title }}" data-action="/files/{{ file_id }}/delete" data-name="{{ path }}" onclick="askDelete(this)"><span class="icon"><i class="fas fa-trash"></i></span></button>
+        <td><div class="buttons are-small is-flex-wrap-nowrap"><a class="button" href="/library/retag?file={{ file_id }}" title="Fix tags" aria-label="Fix tags of {% if t.title.is_empty() %}{{ path }}{% else %}{{ t.title }}{% endif %}"><span class="icon"><i class="fas fa-tags"></i></span></a>
+        <button class="button is-danger is-light" aria-label="Delete {{ t.title }}" data-action="/files/{{ file_id }}/delete" data-name="{{ path }}" onclick="askDelete(this)"><span class="icon"><i class="fas fa-trash"></i></span></button>
         {% else %}
         <td><span class="tag">Missing</span></td>
         <td></td><td><div class="buttons are-small is-flex-wrap-nowrap">
