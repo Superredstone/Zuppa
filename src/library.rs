@@ -1289,8 +1289,13 @@ pub(crate) struct TrackRow {
 impl TrackRow {
     /// Duration as `m:ss`, empty when unknown.
     fn length(&self) -> String {
-        self.duration.map(|d| format!("{}:{:02}", d / 60, d % 60)).unwrap_or_default()
+        self.duration.map(clock).unwrap_or_default()
     }
+}
+
+/// Seconds as `m:ss`.
+pub(crate) fn clock(secs: i32) -> String {
+    format!("{}:{:02}", secs / 60, secs % 60)
 }
 
 #[derive(Deserialize)]
@@ -1312,14 +1317,13 @@ struct AlbumPage {
     missing: usize,
     imported: usize,
     tracklist_error: bool,
-    /// (disc, position) of songs added by hand.
-    custom_songs: Vec<(i32, i32)>,
+    custom_songs: Vec<crate::custom::Song>,
     source: &'static str,
 }
 
 impl AlbumPage {
-    fn custom_song(&self, t: &TrackRow) -> Option<(i32, i32)> {
-        t.disc.zip(t.track).filter(|k| self.custom_songs.contains(k))
+    fn custom_song(&self, t: &TrackRow) -> Option<&crate::custom::Song> {
+        self.custom_songs.iter().find(|c| t.disc == Some(c.disc) && t.track == Some(c.position))
     }
 }
 
@@ -1398,7 +1402,7 @@ async fn album(
         "imported" => rows.retain(|r| r.file.is_some()),
         _ => {}
     }
-    let custom_songs = sqlx::query_as("SELECT disc, position FROM tracks WHERE release_group_id = $1 AND custom").bind(id).fetch_all(&s.db).await?;
+    let custom_songs = crate::custom::songs(&s.db, id).await?;
     render(AlbumPage { user: Some(user), artist_id, artist, album, rows, show: q.show, missing, imported, tracklist_error, custom_songs, source: metadata::source_name(&s.db).await? })
 }
 

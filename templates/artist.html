@@ -18,6 +18,7 @@
     {% if !custom %}<form method="post" action="/artists/{{ id }}/refresh"><button class="button is-small mb-0" title="Fetch new albums and updated details"><span class="icon"><i class="fas fa-rotate"></i></span><span>Refresh</span></button></form>{% endif %}
     <button class="button is-small mb-0" hx-get="/artists/{{ id }}/photos" hx-target="#photo-slot" hx-indicator="this"><span class="icon"><i class="fas fa-image"></i></span><span>Change photo</span></button>
     {% if !custom %}<a class="button is-small mb-0" href="https://musicbrainz.org/artist/{{ mbid }}"><span class="icon"><i class="fas fa-up-right-from-square"></i></span><span>MusicBrainz</span></a>{% endif %}
+    {% if custom %}<button type="button" class="button is-small mb-0" data-modal="edit-artist"><span class="icon"><i class="fas fa-pen"></i></span><span>Edit</span></button>{% endif %}
     <button class="button is-small is-danger is-light mb-0" data-action="/artists/{{ id }}/delete" data-name="{{ name }}" onclick="askDelete(this)"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete</span></button>
     </div>
   </div>
@@ -134,6 +135,24 @@ function askDelete(b) {
 }
 function closeDelete() { document.getElementById("delete-modal").classList.remove("is-active"); }
 </script>
+{% if custom %}<div class="modal" id="edit-artist">
+  <div class="modal-background"></div>
+  <form class="modal-card" hx-post="/artists/{{ id }}/edit" hx-target="#edit-artist-error" hx-disabled-elt="find button.is-primary">
+    <header class="modal-card-head"><p class="modal-card-title">Edit artist</p><button type="button" class="delete" aria-label="Close"></button></header>
+    <section class="modal-card-body">
+      <div class="field">
+        <label class="label" for="edit-artist-name">Name</label>
+        <div class="control"><input class="input" name="name" id="edit-artist-name" value="{{ name }}" required autocomplete="off"></div>
+        <p class="help">Files keep their names and tags until you apply the change on the <a href="/library/preview">Rename page</a>.</p>
+      </div>
+      <div id="edit-artist-error" aria-live="polite"></div>
+    </section>
+    <footer class="modal-card-foot buttons is-justify-content-flex-end">
+      <button type="button" class="button" data-close>Cancel</button>
+      <button class="button is-primary">Save</button>
+    </footer>
+  </form>
+</div>{% endif %}
 <div class="modal" id="custom-album">
   <div class="modal-background"></div>
   <form class="modal-card" hx-post="/artists/{{ id }}/albums" hx-target="#custom-album-error" hx-disabled-elt="find button.is-primary">
