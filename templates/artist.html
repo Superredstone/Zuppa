@@ -14,6 +14,7 @@
     <div class="buttons">
     {% if !albums.is_empty() %}<form method="post" action="/search?artist={{ id }}"><button class="button is-small mb-0"><span class="icon"><i class="fas fa-bolt"></i></span><span>Search wanted albums</span></button></form>{% endif %}
     <button class="button is-small mb-0" onclick="askMonitor(this)" data-action="/artists/{{ id }}/monitor" data-title="Monitoring" data-submit="Apply" data-name="{{ name }}" data-monitor="{{ monitor_option }}" data-monitor-new="{{ monitor_new }}" {% if own_filter %}data-types="{{ monitor_types }}" data-exclude="{{ exclude_secondary }}"{% endif %}><span class="icon"><i class="fas fa-eye"></i></span><span>Monitor…</span></button>
+    <button type="button" class="button is-small mb-0" data-modal="custom-album"><span class="icon"><i class="fas fa-plus"></i></span><span>Add custom album</span></button>
     {% if !custom %}<form method="post" action="/artists/{{ id }}/refresh"><button class="button is-small mb-0" title="Fetch new albums and updated details"><span class="icon"><i class="fas fa-rotate"></i></span><span>Refresh</span></button></form>{% endif %}
     <button class="button is-small mb-0" hx-get="/artists/{{ id }}/photos" hx-target="#photo-slot" hx-indicator="this"><span class="icon"><i class="fas fa-image"></i></span><span>Change photo</span></button>
     {% if !custom %}<a class="button is-small mb-0" href="https://musicbrainz.org/artist/{{ mbid }}"><span class="icon"><i class="fas fa-up-right-from-square"></i></span><span>MusicBrainz</span></a>{% endif %}
@@ -50,7 +51,7 @@
       </div>
       <div class="card-content p-3">
         <p class="has-text-weight-semibold is-size-6 one-line" title="{{ a.title }}"><a href="/albums/{{ a.id }}-{{ crate::library::slug(a.title) }}">{{ a.title }}</a></p>
-        <p class="is-size-7 has-text-grey mb-2 one-line">{{ a.first_release_date.get(..4).unwrap_or(a.first_release_date.as_str()) }} · {{ a.primary_type }}{% for t in a.secondary_types %} + {{ t }}{% endfor %}</p>
+        <p class="is-size-7 has-text-grey mb-2 one-line">{{ a.first_release_date.get(..4).unwrap_or(a.first_release_date.as_str()) }} · {{ a.primary_type }}{% for t in a.secondary_types %} + {{ t }}{% endfor %}{% if a.custom %} · Custom{% endif %}</p>
         <div class="tags">
           {% if a.files > 0 %}<span class="tag is-success">{{ a.files }} files</span>{% else %}<span class="tag">No files</span>{% endif %}
         </div>
@@ -77,7 +78,7 @@
         <td style="width: 48px"><figure class="image is-32x32"><img data-src="/covers/{{ a.mbid }}" alt=""></figure></td>
         <td><a href="/albums/{{ a.id }}-{{ crate::library::slug(a.title) }}">{{ a.title }}</a></td>
         <td>{{ a.first_release_date.get(..4).unwrap_or(a.first_release_date.as_str()) }}</td>
-        <td>{{ a.primary_type }}{% for t in a.secondary_types %} + {{ t }}{% endfor %}</td>
+        <td>{{ a.primary_type }}{% for t in a.secondary_types %} + {{ t }}{% endfor %}{% if a.custom %} · Custom{% endif %}</td>
         <td>{% if a.files > 0 %}<span class="tag is-success">{{ a.files }} files</span>{% else %}<span class="tag">No files</span>{% endif %}</td>
         <td>
           <form method="post" action="/albums/{{ a.id }}/monitor">
@@ -133,5 +134,34 @@ function askDelete(b) {
 }
 function closeDelete() { document.getElementById("delete-modal").classList.remove("is-active"); }
 </script>
+<div class="modal" id="custom-album">
+  <div class="modal-background"></div>
+  <form class="modal-card" hx-post="/artists/{{ id }}/albums" hx-target="#custom-album-error" hx-disabled-elt="find button.is-primary">
+    <header class="modal-card-head"><p class="modal-card-title">Add custom album</p><button type="button" class="delete" aria-label="Close"></button></header>
+    <section class="modal-card-body">
+      <p class="mb-4">{% if custom %}It starts monitored.{% else %}For a release {{ source }} doesn't list yet. It starts monitored and becomes the official album once {{ source }} lists it with the same title and type.{% endif %}</p>
+      <div class="field">
+        <label class="label" for="custom-album-title">Title</label>
+        <div class="control"><input class="input" name="title" id="custom-album-title" required autocomplete="off"></div>
+      </div>
+      <div class="field">
+        <label class="label" for="custom-album-kind">Type</label>
+        <div class="control"><div class="select is-fullwidth"><select name="kind" id="custom-album-kind">
+          {% for t in crate::library::TYPES %}<option>{{ t }}</option>{% endfor %}
+        </select></div></div>
+      </div>
+      <div class="field">
+        <label class="label" for="custom-album-date">Release date</label>
+        <div class="control"><input class="input" type="date" name="date" id="custom-album-date" required></div>
+        <p class="help">Automatic search starts on this day.</p>
+      </div>
+      <div id="custom-album-error" aria-live="polite"></div>
+    </section>
+    <footer class="modal-card-foot buttons is-justify-content-flex-end">
+      <button type="button" class="button" data-close>Cancel</button>
+      <button class="button is-primary">Add album</button>
+    </footer>
+  </form>
+</div>
 {% include "monitor_modal.html" %}
 {% endblock %}

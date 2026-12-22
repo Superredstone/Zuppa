@@ -285,7 +285,11 @@ async fn cover_modal(_: User, State(s): State<AppState>, Path(id): Path<i64>) ->
 }
 
 async fn cover_list(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
-    let mbid: String = sqlx::query_scalar("SELECT mbid::text FROM release_groups WHERE id = $1").bind(id).fetch_one(&s.db).await?;
+    let (mbid, custom): (String, bool) =
+        sqlx::query_as("SELECT mbid::text, custom FROM release_groups WHERE id = $1").bind(id).fetch_one(&s.db).await?;
+    if custom {
+        return render(CoverList { releases: Vec::new(), error: false });
+    }
     match mb::cover_releases(&mbid).await {
         Ok(releases) => render(CoverList { releases, error: false }),
         Err(e) => {
@@ -819,7 +823,7 @@ async fn refresh_due(db: &PgPool) -> anyhow::Result<()> {
 
 /// Fetches the artist and its albums and saves them: new albums come in unmonitored, known ones get the
 /// source's title, type and date (a date only when the source has one), and albums the source dropped go
-/// unless they have files or downloads. Returns (artist id, albums added, albums removed).
+/// unless they are custom or have files or downloads. Returns (artist id, albums added, albums removed).
 pub(crate) async fn refresh(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, u64, u64)> {
     let lidarr = metadata::use_lidarr(db).await?;
     let (a, groups) = if lidarr {
@@ -869,7 +873,7 @@ pub(crate) async fn refresh(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, u64
     }
     // Deleting a group cascades to its downloads, so keep any with downloads or files.
     let removed = sqlx::query(
-        "DELETE FROM release_groups r WHERE r.artist_id = $1 AND r.mbid <> ALL($2)
+        "DELETE FROM release_groups r WHERE r.artist_id = $1 AND NOT r.custom AND r.mbid <> ALL($2)
            AND NOT EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id OR f.manual_release_group_id = r.id)
            AND NOT EXISTS (SELECT 1 FROM downloads d WHERE d.release_group_id = r.id)",
     )
@@ -1084,6 +1088,7 @@ struct AlbumRow {
     secondary_types: Vec<String>,
     first_release_date: String,
     monitored: bool,
+    custom: bool,
     files: i64,
 }
 
@@ -1183,7 +1188,7 @@ async fn artist(
         return Ok(Redirect::to("/artists").into_response());
     };
     let albums: Vec<AlbumRow> = sqlx::query_as(
-        "SELECT r.id, r.mbid::text AS mbid, r.title, r.primary_type, r.secondary_types, r.first_release_date, r.monitored, count(f.id) AS files
+        "SELECT r.id, r.mbid::text AS mbid, r.title, r.primary_type, r.secondary_types, r.first_release_date, r.monitored, r.custom, count(f.id) AS files
          FROM release_groups r LEFT JOIN files f ON f.release_group_id = r.id
          WHERE r.artist_id = $1 GROUP BY r.id ORDER BY r.first_release_date, r.title",
     )
@@ -1299,7 +1304,7 @@ async fn album(
         return Ok(Redirect::to("/artists").into_response());
     };
     let album: AlbumRow = sqlx::query_as(
-        "SELECT r.id, r.mbid::text AS mbid, r.title, r.primary_type, r.secondary_types, r.first_release_date, r.monitored, count(f.id) AS files
+        "SELECT r.id, r.mbid::text AS mbid, r.title, r.primary_type, r.secondary_types, r.first_release_date, r.monitored, r.custom, count(f.id) AS files
          FROM release_groups r LEFT JOIN files f ON f.release_group_id = r.id WHERE r.id = $1 GROUP BY r.id",
     )
     .bind(id)
