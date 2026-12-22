@@ -99,7 +99,7 @@ impl Target {
 
     async fn deliver(&self, m: &Message<'_>) -> anyhow::Result<()> {
         let cfg = self.cfg();
-        match self.kind.as_str() {
+        let sent = match self.kind.as_str() {
             "ntfy" => ntfy::send(&HTTP, &cfg, m).await,
             "discord" => discord::send(&HTTP, &cfg, m).await,
             "smtp" => smtp::send(&cfg, m).await,
@@ -108,7 +108,8 @@ impl Target {
             "plex" => plex::send(&HTTP, &cfg, m).await,
             "navidrome" => navidrome::send(&HTTP, &cfg, m).await,
             other => anyhow::bail!("unknown notification type {other}"),
-        }
+        };
+        sent.map_err(hide_url)
     }
 
     async fn all(db: &PgPool) -> Result<Vec<Target>, sqlx::Error> {
@@ -358,8 +359,23 @@ async fn delete(_: User, State(s): State<AppState>, Path(id): Path<i64>, group: 
     Ok(Redirect::to(group_page(group).0).into_response())
 }
 
+/// Drops the URL from a request error: it can hold a secret (Discord webhook, Navidrome login), and errors reach the logs.
+fn hide_url(e: anyhow::Error) -> anyhow::Error {
+    match e.downcast::<reqwest::Error>() {
+        Ok(e) => e.without_url().into(),
+        Err(e) => e,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn errors_hide_the_url() {
+        let e = reqwest::Client::new().get("http://127.0.0.1:1/hook/s3cret").send().await.unwrap_err();
+        assert!(e.to_string().contains("s3cret"));
+        assert!(!format!("{:#}", super::hide_url(e.into())).contains("s3cret"));
+    }
+
     /// Each kind must have an arm in Target::deliver: with no config it fails on a missing field, not "unknown type".
     #[tokio::test]
     async fn every_kind_has_a_sender() {
