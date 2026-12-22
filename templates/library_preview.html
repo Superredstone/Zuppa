@@ -2,7 +2,15 @@
 {% block title %}Rename preview · Zuppa{% endblock %}
 {% block content %}
 <nav class="breadcrumb" aria-label="breadcrumbs">
-  <ul><li><a href="/library">Library</a></li><li class="is-active"><a href="#" aria-current="page">Rename preview</a></li></ul>
+  <ul>
+    {% if let Some(s) = scope %}
+    <li><a href="/artists">Artists</a></li>
+    <li><a href="/albums/{{ s.id }}">{{ s.artist }} · {{ s.album }}</a></li>
+    {% else %}
+    <li><a href="/library">Library</a></li>
+    {% endif %}
+    <li class="is-active"><a href="#" aria-current="page">Rename preview</a></li>
+  </ul>
 </nav>
 <div class="level">
   <div class="level-left"><div class="level-item"><div>
@@ -14,9 +22,10 @@
   {% endif %}
 </div>
 
+{% if scope.is_some() %}<p class="block has-text-grey">Only this album is shown; <a href="/library/preview">see all or edit the template</a>.</p>{% endif %}
 {% if !last_apply.is_empty() %}<div class="notification">{{ last_apply }}</div>{% endif %}
 
-<div class="box">
+{% if scope.is_none() %}<div class="box">
   <form method="post" action="/library/preview">
     <label class="label" for="template">Naming template</label>
     <div class="field has-addons mb-1">
@@ -25,7 +34,7 @@
     </div>
     <p class="help">Placeholders: <code>{artist}</code> <code>{album}</code> <code>{year}</code> <code>{disc}</code> <code>{track}</code> <code>{title}</code> <code>{medium}</code> (disc folder like <code>CD 01</code>, empty for single-disc albums); the extension is added.</p>
   </form>
-</div>
+</div>{% endif %}
 
 <div class="modal" id="apply-modal" role="dialog" aria-modal="true" aria-labelledby="apply-title">
   <div class="modal-background"></div>
@@ -38,7 +47,7 @@
       <div class="notification is-warning mb-0">Files are moved inside the library and their tags are rewritten. Existing files are never overwritten. This can't be undone automatically.</div>
     </section>
     <footer class="modal-card-foot">
-      <form method="post" action="/library/apply" class="buttons">
+      <form method="post" action="/library/apply{% if let Some(s) = scope %}?album={{ s.id }}{% endif %}" class="buttons">
         <button class="button is-primary">Apply</button>
         <button type="button" class="button" data-close>Cancel</button>
       </form>

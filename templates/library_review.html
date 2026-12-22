@@ -2,10 +2,18 @@
 {% block title %}Review matches · Zuppa{% endblock %}
 {% block content %}
 <nav class="breadcrumb" aria-label="breadcrumbs">
-  <ul><li><a href="/library">Library</a></li><li class="is-active"><a href="#" aria-current="page">Review</a></li></ul>
+  <ul>
+    {% if let Some(s) = scope %}
+    <li><a href="/artists">Artists</a></li>
+    <li><a href="/albums/{{ s.id }}">{{ s.artist }} · {{ s.album }}</a></li>
+    {% else %}
+    <li><a href="/library">Library</a></li>
+    {% endif %}
+    <li class="is-active"><a href="#" aria-current="page">Review</a></li>
+  </ul>
 </nav>
 <h1 class="title">Review matches</h1>
-<p class="subtitle is-6 has-text-grey">{{ rows.len() }} files matched by name or a weak fingerprint, or not matched at all. They stay out of <a href="/library/preview">renaming</a> until you confirm them. Decisions change no files.</p>
+<p class="subtitle is-6 has-text-grey">{{ rows.len() }} files matched by name or a weak fingerprint, or not matched at all. They stay out of <a href="/library/preview{% if let Some(s) = scope %}?album={{ s.id }}{% endif %}">renaming</a> until you confirm them. Decisions change no files.{% if scope.is_some() %} Only this album is shown; <a href="/library/review">review all</a>.{% endif %}</p>
 
 {% if rows.is_empty() %}
 <div class="notification is-success" role="status"><span class="icon"><i class="fas fa-check"></i></span> Nothing to review.</div>
