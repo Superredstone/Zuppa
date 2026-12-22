@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::{
     AppError, AppState,
     auth::User,
-    metadata::{self, acoustid, lidarr, musicbrainz as mb},
+    metadata::{self, acoustid, skyhook, musicbrainz as mb},
     render,
 };
 
@@ -184,7 +184,7 @@ async fn detached<T: Send + 'static>(work: impl Future<Output = anyhow::Result<T
 
 async fn load_photo(db: &PgPool, mbid: &Uuid) -> anyhow::Result<Option<Vec<u8>>> {
     load_image(db, format!("artist:{mbid}"), async {
-        let url = if metadata::use_lidarr(db).await? { lidarr::artist(mbid).await?.0.image } else { mb::artist_image(mbid, 500).await? };
+        let url = if metadata::use_skyhook(db).await? { skyhook::artist(mbid).await?.0.image } else { mb::artist_image(mbid, 500).await? };
         Ok(match url {
             Some(url) => mb::download(&url).await?,
             None => None,
@@ -485,7 +485,7 @@ async fn set_cover(_: User, State(s): State<AppState>, Path(id): Path<i64>, form
 
 /// Photos offered for an artist: every SkyHook image plus the Wikidata/Commons photo, each best effort.
 async fn photo_candidates(mbid: &Uuid) -> Vec<(String, String)> {
-    let mut out = lidarr::artist_images(mbid).await.unwrap_or_else(|e| {
+    let mut out = skyhook::artist_images(mbid).await.unwrap_or_else(|e| {
         tracing::warn!("listing artist images: {e:#}");
         Vec::new()
     });
@@ -894,9 +894,9 @@ async fn refresh_due(db: &PgPool) -> anyhow::Result<()> {
 /// source's title, type and date (unless it has none, or just the year or month of the one known), and albums the source dropped go
 /// unless they are custom or have files or downloads. Returns (artist id, albums added, albums removed).
 pub(crate) async fn refresh(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, u64, u64)> {
-    let lidarr = metadata::use_lidarr(db).await?;
-    let (a, mut groups) = if lidarr {
-        lidarr::artist(&mbid).await?
+    let skyhook = metadata::use_skyhook(db).await?;
+    let (a, mut groups) = if skyhook {
+        skyhook::artist(&mbid).await?
     } else {
         (mb::artist(&mbid).await?, mb::release_groups(&mbid).await?)
     };
@@ -1022,10 +1022,10 @@ pub(crate) async fn move_image(tx: &mut sqlx::PgConnection, kind: &str, from: Uu
 /// Artists with a `fill_dates` retry waiting, so refreshes don't stack up more.
 static DATE_RETRIES: std::sync::Mutex<Vec<i64>> = std::sync::Mutex::new(Vec::new());
 
-/// Lidarr's artist listing leaves some release dates out; fill them in the background from its album pages.
+/// SkyHook's artist listing leaves some release dates out; fill them in the background from its album pages.
 /// On an error it logs and tries the artist again later, backing off from 5 minutes to 6 hours, until done.
 async fn fill_dates(db: PgPool, artist_id: i64) {
-    if !metadata::use_lidarr(&db).await.unwrap_or(false) {
+    if !metadata::use_skyhook(&db).await.unwrap_or(false) {
         return;
     }
     let Err(e) = fill_dates_pass(&db, artist_id).await else { return };
@@ -1146,12 +1146,12 @@ struct PageQuery {
 const PAGE: i64 = 20;
 
 /// Metadata search for a tag name (cached): the confident pick, if any, and all results.
-async fn lookup_artist(db: &PgPool, lidarr: bool, name: &str) -> Result<(Option<mb::Artist>, Vec<mb::Artist>), sqlx::Error> {
+async fn lookup_artist(db: &PgPool, skyhook: bool, name: &str) -> Result<(Option<mb::Artist>, Vec<mb::Artist>), sqlx::Error> {
     let cached = SEARCH_CACHE.lock().unwrap().get(name).cloned();
     let found = match cached {
         Some(r) => r,
         None => {
-            let r = if lidarr { lidarr::search_artists(name).await } else { mb::search_artists(name).await };
+            let r = if skyhook { skyhook::search_artists(name).await } else { mb::search_artists(name).await };
             match r {
                 Ok(r) => {
                     SEARCH_CACHE.lock().unwrap().insert(name.to_string(), r.clone());
@@ -1171,10 +1171,10 @@ async fn lookup_artist(db: &PgPool, lidarr: bool, name: &str) -> Result<(Option<
 /// After a scan: adds every suggested artist with a confident match; the rest wait on the Library page.
 async fn add_confident_artists(db: &PgPool) -> anyhow::Result<usize> {
     let names: Vec<(String, i64)> = sqlx::query_as(suggestions_sql!()).fetch_all(db).await?;
-    let lidarr = metadata::use_lidarr(db).await?;
+    let skyhook = metadata::use_skyhook(db).await?;
     let mut added = 0;
     for (name, _) in names {
-        let Some(a) = lookup_artist(db, lidarr, &name).await?.0 else { continue };
+        let Some(a) = lookup_artist(db, skyhook, &name).await?.0 else { continue };
         let Ok(id) = Uuid::parse_str(&a.id) else { continue };
         // One failing artist must not stop the rest.
         match insert_artist(db, id).await {
@@ -1198,10 +1198,10 @@ async fn suggestions(_: User, State(s): State<AppState>, Query(q): Query<PageQue
         .await?;
     let next = (names.len() as i64 > PAGE).then_some(q.offset + PAGE);
     names.truncate(PAGE as usize);
-    let lidarr = metadata::use_lidarr(&s.db).await?;
+    let skyhook = metadata::use_skyhook(&s.db).await?;
     let mut rows = Vec::new();
     for (name, files) in names {
-        let (pick, found) = lookup_artist(&s.db, lidarr, &name).await?;
+        let (pick, found) = lookup_artist(&s.db, skyhook, &name).await?;
         let confident = pick.is_some();
         let pick_id = pick.as_ref().map(|a| a.id.clone());
         let mut choices: Vec<mb::Artist> = pick.into_iter().collect();
@@ -1260,7 +1260,7 @@ struct Refreshed {
 struct RefreshProgress {
     /// (refreshed, to refresh); None when no refresh is running.
     p: Option<(usize, usize)>,
-    lidarr: bool,
+    skyhook: bool,
 }
 
 #[derive(Deserialize)]
@@ -1275,7 +1275,7 @@ async fn refresh_progress(_: User, State(s): State<AppState>, Query(w): Query<Wa
     if p.is_none() && w.watching {
         return Ok(([("HX-Refresh", "true")], "").into_response());
     }
-    render(RefreshProgress { p, lidarr: metadata::use_lidarr(&s.db).await? })
+    render(RefreshProgress { p, skyhook: metadata::use_skyhook(&s.db).await? })
 }
 
 /// Marks every artist due, then refreshes them in the background like the hourly pass.
@@ -1287,7 +1287,7 @@ async fn refresh_all(_: User, State(s): State<AppState>) -> Result<Response, App
             tracing::warn!("Artist refresh failed: {e:#}");
         }
     });
-    render(RefreshProgress { p: Some((0, 0)), lidarr: metadata::use_lidarr(&s.db).await? })
+    render(RefreshProgress { p: Some((0, 0)), skyhook: metadata::use_skyhook(&s.db).await? })
 }
 
 async fn refresh_artist(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {

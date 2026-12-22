@@ -25,9 +25,9 @@
           <p class="label" id="source-label">Artist and album source</p>
           <div class="control">
             <label class="radio is-block mb-2">
-              <input type="radio" name="source" value="lidarr" {% if source != "musicbrainz" %}checked{% endif %}>
-              Lidarr metadata server
-              <span class="help mt-0">MusicBrainz data with artist images, much faster. Run by the Lidarr project.</span>
+              <input type="radio" name="source" value="skyhook" {% if source != "musicbrainz" %}checked{% endif %}>
+              SkyHook
+              <span class="help mt-0">MusicBrainz data with artist images, much faster. The metadata server run by the Lidarr project.</span>
             </label>
             <label class="radio is-block ml-0">
               <input type="radio" name="source" value="musicbrainz" {% if source == "musicbrainz" %}checked{% endif %}>

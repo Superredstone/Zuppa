@@ -28,7 +28,7 @@ pub struct Artist {
     #[serde(default)]
     pub disambiguation: String,
     pub country: Option<String>,
-    /// Thumbnail URL when the source has one (Lidarr); MusicBrainz falls back to `/artists/photo/{id}`.
+    /// Thumbnail URL when the source has one (SkyHook); MusicBrainz falls back to `/artists/photo/{id}`.
     #[serde(skip)]
     pub image: Option<String>,
 }

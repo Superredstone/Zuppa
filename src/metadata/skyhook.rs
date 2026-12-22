@@ -1,4 +1,4 @@
-//! Lidarr's public metadata server (SkyHook): MusicBrainz data plus cached artist images, one request each.
+//! SkyHook, Lidarr's public metadata server: MusicBrainz data plus cached artist images, one request each.
 use super::musicbrainz::{AlbumHit, Artist, ReleaseGroup};
 use anyhow::Context;
 use serde::{Deserialize, de::DeserializeOwned};
@@ -68,7 +68,7 @@ async fn get<T: DeserializeOwned>(path: &str, query: &[(&str, &str)]) -> anyhow:
         .query(query)
         .send()
         .await
-        .context("Could not reach the Lidarr metadata server")?
+        .context("Could not reach SkyHook, the metadata server")?
         .error_for_status()?
         .json()
         .await?)

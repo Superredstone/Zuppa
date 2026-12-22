@@ -57,7 +57,7 @@ struct Saved {
 }
 
 async fn page(user: User, State(s): State<AppState>, axum::extract::Query(q): axum::extract::Query<Saved>) -> Result<Response, AppError> {
-    let source = setting(&s.db, SOURCE_KEY).await?.unwrap_or_else(|| "lidarr".into());
+    let source = setting(&s.db, SOURCE_KEY).await?.unwrap_or_else(|| "skyhook".into());
     let (default_types, default_exclude) = crate::library::default_filter(&s.db).await?;
     render(SettingsPage {
         user: Some(user),
@@ -98,7 +98,7 @@ struct SettingsForm {
 
 async fn save(_: User, State(s): State<AppState>, Form(f): Form<SettingsForm>) -> Result<Response, AppError> {
     // Only known values reach the settings table.
-    let source = if f.source == "musicbrainz" { "musicbrainz" } else { "lidarr" };
+    let source = if f.source == "musicbrainz" { "musicbrainz" } else { "skyhook" };
     set_setting(&s.db, SOURCE_KEY, source).await?;
     let path = f.path.trim();
     if !path.is_empty() {

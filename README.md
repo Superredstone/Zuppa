@@ -19,7 +19,7 @@ Find music, download it through torrents (qBittorrent) or Soulseek (slskd), then
 
 ## ✨ Features
 
-- 🎤 **Artists** from Lidarr's metadata server or MusicBrainz, with per-album monitoring
+- 🎤 **Artists** from SkyHook (Lidarr's metadata server) or MusicBrainz, with per-album monitoring
 - ➕ **Custom artists, albums, singles and songs** for releases MusicBrainz doesn't list yet; an album becomes the official one once it does, and you can link an artist to its official entry
 - 🔎 **Search** any number of Torznab indexers (Prowlarr/Jackett, each Prowlarr with its own picked sources) and Soulseek via slskd
 - ⬇️ **Download** through any number of clients (qBittorrent, slskd), with a live Downloads page
@@ -97,7 +97,7 @@ Also starts Prowlarr (`:9696`), qBittorrent (`:8090`) and slskd (`:5030`); login
 | DB access | **SQLx** + migrations | Plain SQL checked at runtime (no database needed to build), no ORM |
 | Background jobs | Postgres queue (`FOR UPDATE SKIP LOCKED`) | No Redis; one jobs table |
 | Tagging | **lofty** | ID3, Vorbis, FLAC, MP4, Opus |
-| Metadata | **Lidarr's metadata server** (default) or **MusicBrainz**, + Cover Art Archive | Same data Lidarr uses |
+| Metadata | **SkyHook**, Lidarr's metadata server (default), or **MusicBrainz**, + Cover Art Archive | Same data Lidarr uses |
 | Fingerprinting | **AcoustID** via `fpcalc` (Chromaprint) | Identifies files with bad or missing tags |
 | qBittorrent | `reqwest` against Web API v2 | ~6 endpoints, no client crate needed |
 | slskd | `reqwest` against API v0 | Soulseek search, enqueue, transfer polling |
@@ -282,7 +282,7 @@ zuppa/
     mcp.rs api.rs  # MCP server; Lidarr-like API for Prowlarr
     jobs.rs watch.rs version.rs    # job queue, file watcher, update check
     sources/       # torznab, qbittorrent, slskd
-    metadata/      # lidarr, musicbrainz, acoustid
+    metadata/      # skyhook, musicbrainz, acoustid
     notify/        # ntfy, Discord, email, webhook, media servers
   templates/       # askama pages and htmx partials
   static/          # vendored htmx, Bulma, Font Awesome (no CDNs)

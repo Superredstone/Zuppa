@@ -16,7 +16,7 @@ use crate::{
     AppError, AppState,
     auth::User,
     library::{TYPES, cached_tracklist, clock, image_error, insert_artist, match_files, move_image, review_below},
-    metadata::{self, lidarr, musicbrainz as mb},
+    metadata::{self, skyhook, musicbrainz as mb},
     render,
 };
 
@@ -177,7 +177,7 @@ struct LinkResults {
 async fn link_results(_: User, State(s): State<AppState>, Path(id): Path<i64>, Query(f): Query<LinkQuery>) -> Result<Response, AppError> {
     let name = sqlx::query_scalar("SELECT name FROM artists WHERE id = $1").bind(id).fetch_one(&s.db).await?;
     let Some(q) = required(&f.q) else { return Ok(image_error("Enter a name.")) };
-    let found = if metadata::use_lidarr(&s.db).await? { lidarr::search_artists(q).await } else { mb::search_artists(q).await };
+    let found = if metadata::use_skyhook(&s.db).await? { skyhook::search_artists(q).await } else { mb::search_artists(q).await };
     match found {
         Ok(results) => render(LinkResults { id, name, q: q.to_owned(), results }),
         Err(e) => {
@@ -212,7 +212,7 @@ pub(crate) async fn link_artist(db: &PgPool, id: i64, mbid: Uuid) -> anyhow::Res
             return refuse(UNAVAILABLE);
         }
     };
-    // The year tells self-titled albums apart, and Lidarr leaves some out.
+    // The year tells self-titled albums apart, and SkyHook leaves some out.
     let undated: Vec<(i64, Uuid)> = sqlx::query_as(
         "SELECT DISTINCT o.id, o.mbid FROM release_groups c
          JOIN release_groups o ON o.primary_type = c.primary_type AND norm_name(o.title) = norm_name(c.title)
