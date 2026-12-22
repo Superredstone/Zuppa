@@ -53,6 +53,15 @@ async fn rows(db: &PgPool, from: NaiveDate) -> Result<Vec<Row>, sqlx::Error> {
     .await
 }
 
+/// Monitored albums still to come, for MCP.
+pub(crate) async fn upcoming(db: &PgPool) -> Result<serde_json::Value, sqlx::Error> {
+    Ok(rows(db, Utc::now().date_naive())
+        .await?
+        .into_iter()
+        .map(|r| serde_json::json!({ "album_id": r.id, "artist": r.artist, "title": r.title, "type": r.primary_type, "release_date": r.date }))
+        .collect())
+}
+
 fn full_date(s: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()
 }

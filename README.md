@@ -151,7 +151,8 @@ Create a token under **Settings → MCP access** and point your assistant at `ht
 
 | Tools | What they do |
 |---|---|
-| `list_artists`, `list_albums`, `list_songs`, `wanted`, `downloads` | Read the library |
+| `list_artists`, `list_albums`, `list_songs`, `list_files` | Read the library, down to file quality |
+| `wanted`, `downloads`, `calendar`, `logs` | See what is missing, downloading, coming up or failing |
 | `find_official_artist`, `find_official_album` | Search the online music database |
 | `add_official_artist`, `add_official_album` | Add an artist, or one album with its artist |
 | `monitor_artist`, `monitor_album` | Choose what is monitored |
@@ -163,7 +164,7 @@ Create a token under **Settings → MCP access** and point your assistant at `ht
 | `edit_custom_artist`, `edit_custom_album`, `edit_custom_song` | Change custom items |
 | `remove_custom_artist`, `remove_custom_album`, `remove_custom_song` | Remove custom items |
 
-A **read-only** token only gets the tools that change nothing (the `list_*` and `find_*` tools, `wanted` and `downloads`); any other token can use every tool. None can delete files, and official items can't be edited or removed. An artist that still has albums, or an album with an unfinished download, is not removed.
+A **read-only** token only gets the tools that change nothing (the `list_*` and `find_*` tools, `wanted`, `downloads`, `calendar` and `logs`); any other token can use every tool. None can delete files, and official items can't be edited or removed. An artist that still has albums, or an album with an unfinished download, is not removed.
 
 ## 💡 Design notes
 

@@ -325,6 +325,27 @@ async fn items(db: &PgPool, id: Option<i64>, tab: &'static str) -> anyhow::Resul
         .collect())
 }
 
+pub(crate) const TABS: [&str; 3] = ["missing", "upgrades", "incomplete"];
+
+/// A tab's albums for MCP. Missing leaves out albums not released yet: `calendar` has those.
+pub(crate) async fn overview(db: &PgPool, tab: &'static str) -> anyhow::Result<serde_json::Value> {
+    Ok(items(db, None, tab)
+        .await?
+        .iter()
+        .filter(|i| i.cat != "upcoming")
+        .map(|i| {
+            let mut row = serde_json::json!({ "album_id": i.id, "artist": i.artist, "title": i.title, "year": i.year, "status": i.label, "detail": i.detail });
+            if let Some(note) = &i.note {
+                row["note"] = note.as_str().into();
+            }
+            if i.unchecked {
+                row["tracklist_unchecked"] = true.into();
+            }
+            row
+        })
+        .collect())
+}
+
 #[derive(Template)]
 #[template(path = "wanted.html")]
 struct WantedPage {
