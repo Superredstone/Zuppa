@@ -225,6 +225,13 @@ fn tools() -> Value {
           "inputSchema": options(args(&[("query", "string", "Only messages containing this text"), ("before", "integer", "For older entries: the smallest id already seen")], &[]),
                                  "level", &LEVELS, "Least severe level to include; info (everything) if left out"), "annotations": { "readOnlyHint": true } },
         { "name": "list_files", "description": "An album's files on disk: path, size, quality, track, and how sure the match to the album is.", "inputSchema": args(&[ALBUM], &["album_id"]), "annotations": { "readOnlyHint": true } },
+        { "name": "list_review", "description": "Files whose album is unsure or unknown, 50 at a time: path, tags, Zuppa's guess and the artists they may belong to (list_albums has their albums; no artists means none of them is in Zuppa yet).",
+          "inputSchema": args(&[("offset", "integer", "Files to leave out from the start, for the next page")], &[]), "annotations": { "readOnlyHint": true } },
+        { "name": "decide_review", "description": "Settle one file from list_review: accept it as an album's, or skip it so Zuppa ignores the file from now on. Only accept what the path and tags clearly support, and only skip what the user wants ignored: it leaves the queue for good. Changes no files on disk; the Rename page then offers to rename accepted ones.",
+          "inputSchema": options(args(&[("file_id", "integer", "File id from list_review"), ("album_id", "integer", "The album, needed to accept")], &["file_id", "action"]), "action", &["accept", "skip"], "What to do with the file") },
+        { "name": "scan_library", "description": "Read the music folder again in the background, to pick up added, changed and removed files. Zuppa already does this by itself when files appear or go. When it is done, logs has a message starting with `library scan`.", "inputSchema": none, "annotations": { "destructiveHint": false } },
+        { "name": "refresh_artist", "description": "Fetch an official artist's album list again now. Albums the online music database no longer lists are removed from Zuppa, unless they have files or downloads.",
+          "inputSchema": args(&[ARTIST], &["artist_id"]), "annotations": { "destructiveHint": false, "idempotentHint": true } },
         { "name": "search_album", "description": "Search indexers for an album now and send the best result to a download client. Returns what happened.", "inputSchema": id("album_id", "Album id from list_albums or wanted"), "annotations": { "destructiveHint": false } },
         { "name": "search_wanted", "description": "Start searching for every wanted album in the background, sending each one's best result to a download client. Can take long and download a lot, so only when the user asked for all of them. Call it again to see the progress; wanted and downloads show the outcome.", "inputSchema": none, "annotations": { "destructiveHint": false } },
         { "name": "find_official_artist", "description": "Search the online music database for artists by name. Returns the artist_mbid that add_official_artist needs.",
@@ -390,6 +397,56 @@ async fn read_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, Stri
                 })
                 .collect())
         }
+        "list_review" => {
+            let offset = number(args, "offset")?.unwrap_or(0);
+            library::review_overview(db, usize::try_from(offset).map_err(|_| "offset can't be negative")?).await.map_err(sql)
+        }
+        _ => upkeep_tool(s, name, args).await,
+    }
+}
+
+/// Scans the library, refreshes artists and settles the review queue.
+async fn upkeep_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, String> {
+    let db = &s.db;
+    let sql = |e: sqlx::Error| e.to_string();
+    match name {
+        "scan_library" => {
+            let last = library::setting(db, "library.last_scan").await.map_err(sql)?;
+            let status = if crate::jobs::is_active(db, "library_scan").await.map_err(sql)? {
+                "A scan is already queued or running."
+            } else {
+                crate::jobs::enqueue_once(db, "library_scan", Value::Null).await.map_err(sql)?;
+                "Scan queued."
+            };
+            Ok(json!({ "status": status, "previous_result": last }))
+        }
+        "refresh_artist" => {
+            let artist = id(args, "artist_id")?;
+            let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM artists WHERE id = $1)").bind(artist).fetch_one(db).await.map_err(sql)?;
+            if !exists {
+                return Err(NO_ARTIST.into());
+            }
+            match library::refresh_one(db, artist).await.map_err(|e| format!("{e:#}"))? {
+                Some((added, removed)) => Ok(json!({ "albums_added": added, "albums_removed": removed })),
+                None => Err("This artist was added by hand, so there is no album list to fetch.".into()),
+            }
+        }
+        "decide_review" => {
+            let file = id(args, "file_id")?;
+            let album = match needed(text(args, "action")?, "action")?.as_str() {
+                "accept" => Some(id(args, "album_id")?),
+                "skip" => None,
+                _ => return Err("action must be accept or skip".into()),
+            };
+            if let Some(album) = album {
+                album_exists(db, album).await?;
+            }
+            // The user's own decisions and sure matches are not up for change here.
+            if !library::in_review(db, file).await.map_err(sql)? {
+                return Err("This file isn't waiting for review; see list_review.".into());
+            }
+            if library::record_review(db, file, album).await.map_err(sql)? { Ok(json!("Saved.")) } else { Err("The file or album is gone.".into()) }
+        }
         _ => official_tool(s, name, args).await,
     }
 }
@@ -409,6 +466,7 @@ struct FileRow {
     confirmed: bool,
 }
 
+const NO_ARTIST: &str = "No artist has this artist_id";
 const NO_ALBUM: &str = "No album has this album_id";
 
 async fn album_exists(db: &sqlx::PgPool, id: i64) -> Result<(), String> {
@@ -459,7 +517,7 @@ async fn official_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, 
         "monitor_artist" => {
             let (artist, monitor, new) = (id(args, "artist_id")?, monitor_option(args)?, flag(args, "monitor_new")?);
             let now: Option<bool> = sqlx::query_scalar("SELECT monitor_new FROM artists WHERE id = $1").bind(artist).fetch_optional(db).await.map_err(sql)?;
-            let now = now.ok_or("No artist has this artist_id")?;
+            let now = now.ok_or(NO_ARTIST)?;
             library::set_monitoring(db, artist, &monitor, new.unwrap_or(now), None).await.map_err(e)?;
             Ok(json!("Saved."))
         }
@@ -658,7 +716,7 @@ mod tests {
     fn read_only_tokens_cannot_change_anything() {
         let names: Vec<_> = allowed_tools(true).iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect();
         // A new tool must be added here on purpose before a read-only token can use it.
-        assert_eq!(names, ["list_artists", "list_albums", "list_songs", "wanted", "downloads", "calendar", "logs", "list_files", "find_official_artist", "find_official_album", "list_releases"]);
+        assert_eq!(names, ["list_artists", "list_albums", "list_songs", "wanted", "downloads", "calendar", "logs", "list_files", "list_review", "find_official_artist", "find_official_album", "list_releases"]);
         assert!(allowed(true, "wanted") && !allowed(true, "grab_release") && !allowed(true, "no_such_tool"));
         assert!(allowed(false, "grab_release"));
     }

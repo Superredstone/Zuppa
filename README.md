@@ -153,6 +153,8 @@ Create a token under **Settings → MCP access** and point your assistant at `ht
 |---|---|
 | `list_artists`, `list_albums`, `list_songs`, `list_files` | Read the library, down to file quality |
 | `wanted`, `downloads`, `calendar`, `logs` | See what is missing, downloading, coming up or failing |
+| `list_review`, `decide_review` | Settle files whose album is unsure |
+| `scan_library`, `refresh_artist` | Read the music folder or an artist's album list again |
 | `find_official_artist`, `find_official_album` | Search the online music database |
 | `add_official_artist`, `add_official_album` | Add an artist, or one album with its artist |
 | `monitor_artist`, `monitor_album` | Choose what is monitored |
