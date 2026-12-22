@@ -2154,20 +2154,21 @@ pub(crate) struct Tags {
 }
 
 pub(crate) fn read_tags(path: &std::path::Path) -> Tags {
+    try_read_tags(path).unwrap_or_else(|e| {
+        tracing::warn!("reading tags of {}: {e}", path.display());
+        Tags::default()
+    })
+}
+
+pub(crate) fn try_read_tags(path: &std::path::Path) -> anyhow::Result<Tags> {
     use lofty::prelude::*;
-    let file = match lofty::read_from_path(path) {
-        Ok(f) => f,
-        Err(e) => {
-            tracing::warn!("reading tags of {}: {e}", path.display());
-            return Tags::default();
-        }
-    };
+    let file = lofty::read_from_path(path)?;
     let props = file.properties();
     let bitrate = props.audio_bitrate().map(|b| b as i32);
     let bit_depth = props.bit_depth().map(i32::from);
-    let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) else { return Tags { bitrate, bit_depth, ..Tags::default() } };
+    let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) else { return Ok(Tags { bitrate, bit_depth, ..Tags::default() }) };
     let s = |k| tag.get_string(k).map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned);
-    Tags {
+    Ok(Tags {
         artist: s(ItemKey::TrackArtist),
         album_artist: s(ItemKey::AlbumArtist),
         album: s(ItemKey::AlbumTitle),
@@ -2182,7 +2183,7 @@ pub(crate) fn read_tags(path: &std::path::Path) -> Tags {
         mb_artist_id: first_uuid(s(ItemKey::MusicBrainzReleaseArtistId)).or_else(|| first_uuid(s(ItemKey::MusicBrainzArtistId))),
         bitrate,
         bit_depth,
-    }
+    })
 }
 
 /// The first ID of a tag that may hold several ("id1; id2", "id1/id2").
@@ -2791,7 +2792,7 @@ async fn save_template(_: User, State(s): State<AppState>, Form(f): Form<Templat
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[tokio::test]
     async fn detached_work_outlives_its_caller() {
         let (go, wait) = tokio::sync::oneshot::channel::<()>();
@@ -3110,7 +3111,7 @@ mod tests {
         assert_eq!((tag.genre().as_deref(), tag.comment().as_deref()), (Some("Pop"), Some("hello")));
     }
 
-    fn write_wav(p: &std::path::Path) {
+    pub(crate) fn write_wav(p: &std::path::Path) {
         let data = [0u8; 8];
         let mut wav = b"RIFF".to_vec();
         wav.extend((36 + data.len() as u32).to_le_bytes());
@@ -3129,7 +3130,7 @@ mod tests {
     }
 
     /// Tagless FLAC: magic + a lone STREAMINFO block (44.1 kHz, mono, 16-bit, no frames).
-    fn write_flac(p: &std::path::Path) {
+    pub(crate) fn write_flac(p: &std::path::Path) {
         let mut f = b"fLaC".to_vec();
         f.extend([0x80, 0, 0, 34]); // last block, type STREAMINFO, 34 bytes
         f.extend(4096u16.to_be_bytes());
@@ -3141,7 +3142,7 @@ mod tests {
     }
 
     /// Tagless MP3: silent MPEG-1 Layer III frames (128 kbps, 44.1 kHz, 417 bytes); lofty needs consecutive frames to sync.
-    fn write_mp3(p: &std::path::Path) {
+    pub(crate) fn write_mp3(p: &std::path::Path) {
         let mut frame = vec![0xFF, 0xFB, 0x90, 0x00];
         frame.resize(417, 0);
         std::fs::write(p, frame.repeat(4)).unwrap();

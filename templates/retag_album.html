@@ -1,0 +1,17 @@
+{% if let Some(c) = card %}
+<div class="box">
+  <p class="title is-4 mb-1"><a href="/albums/{{ c.album.id }}">{{ c.album.title }}</a></p>
+  <p class="has-text-grey mb-4">{{ c.album.artist }} · {{ c.changed }} of {{ c.files }} need changes</p>
+  {% if let Some(source) = c.failed %}
+  <div class="notification is-warning" role="alert">Could not load the tracklist from {{ source }}; only album details are suggested.</div>
+  {% else if c.rows.is_empty() %}
+  <div class="notification is-success" role="status"><span class="icon"><i class="fas fa-check"></i></span> These tags are already correct.</div>
+  {% endif %}
+  <div aria-live="polite">{% for r in c.rows %}{{ r|safe }}{% endfor %}</div>
+</div>
+{% endif %}
+{% if let Some(n) = next %}
+<p class="has-text-grey" hx-get="/library/retag/next?n={{ n }}" hx-trigger="intersect once" hx-swap="outerHTML"><span class="icon"><i class="fas fa-spinner fa-spin"></i></span> Checking album {{ n + 1 }}…</p>
+{% else if card.is_none() %}
+<p class="has-text-grey">That was the last album.</p>
+{% endif %}

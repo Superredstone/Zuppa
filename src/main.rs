@@ -101,6 +101,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(setup::routes())
         .merge(settings::routes())
         .merge(library::routes())
+        .merge(retag::routes())
         .merge(custom::routes())
         .merge(downloads::routes())
         .merge(external::routes())

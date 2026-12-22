@@ -1,6 +1,33 @@
-//! Suggests correct tags for library files.
+//! The Retag page: suggests correct tags for library files and writes them for each song the user accepts.
+use anyhow::Context;
+use askama::Template;
+use axum::{
+    Form, Router,
+    extract::{Path, Query, State},
+    http::StatusCode,
+    response::{IntoResponse, Redirect, Response},
+    routing::get,
+};
+use serde::Deserialize;
+use sqlx::PgPool;
 
-use crate::{downloads::leading_number, library::Tags, metadata::musicbrainz::Track, sources::torznab::words};
+use crate::{
+    AppError, AppState,
+    auth::User,
+    custom,
+    downloads::leading_number,
+    library::{self, Tags},
+    metadata::{self, musicbrainz::Track},
+    render,
+    sources::torznab::words,
+};
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/library/retag", get(page))
+        .route("/library/retag/next", get(next))
+        .route("/library/retag/files/{id}", get(song).post(accept))
+}
 
 /// The track a file is, as an index into `tracks`, and whether that is a guess from its name.
 fn pair(t: &Tags, stem: &str, tracks: &[Track]) -> Option<(usize, bool)> {
@@ -68,6 +95,7 @@ fn length_off(track: &Track, duration: Option<i32>) -> Option<i32> {
     (off > 10).then_some(off)
 }
 
+#[derive(sqlx::FromRow)]
 struct Album {
     id: i64,
     mbid: String,
@@ -97,12 +125,30 @@ fn plain(s: &str) -> String {
     s.replace(['’', '‘'], "'").replace(['“', '”'], "\"").replace(['‐', '‑', '–', '—'], "-").replace('…', "...")
 }
 
+/// The file's value of the tag `suggest` lists as `label`.
+fn value(t: &Tags, label: &str) -> String {
+    let number = |n: Option<i32>| n.map(|n| n.to_string());
+    match label {
+        "Title" => t.title.clone(),
+        "Artist" => t.artist.clone(),
+        "Album artist" => t.album_artist.clone(),
+        "Album" => t.album.clone(),
+        "Track" => number(t.track),
+        "Disc" => number(t.disc),
+        "Year" => t.year.clone(),
+        "Recording ID" => t.mb_recording_id.clone(),
+        "Release group ID" => t.mb_release_group_id.clone(),
+        _ => None,
+    }
+    .unwrap_or_default()
+}
+
 /// All nine tags in the order Title, Artist, Album artist, Album, Track, Disc, Year, Recording ID, Release group ID.
 /// `typed` = the track was typed by hand, so its recording ID isn't MusicBrainz's.
 fn suggest(t: &Tags, stem: &str, album: &Album, track: Option<&Track>, typed: bool) -> Vec<Field> {
     // Without a `name` the field is only shown.
-    let field = |label, name: &'static str, now: Option<String>, new: Option<String>| {
-        let now = now.unwrap_or_default();
+    let field = |label, name: &'static str, new: Option<String>| {
+        let now = value(t, label);
         let new = new.filter(|n| !n.is_empty()).unwrap_or_else(|| now.clone());
         Field { label, name, now, new, editable: !name.is_empty() }
     };
@@ -112,21 +158,390 @@ fn suggest(t: &Tags, stem: &str, album: &Album, track: Option<&Track>, typed: bo
     let recording = track.filter(|_| !album.custom && !typed).map(|x| x.recording_id.clone());
     let group = (!album.custom).then(|| album.mbid.clone());
     vec![
-        field("Title", "title", t.title.clone(), title),
-        field("Artist", "artist", t.artist.clone(), artist),
-        field("Album artist", "album_artist", t.album_artist.clone(), Some(album.artist.clone())),
-        field("Album", "album", t.album.clone(), Some(album.title.clone())),
-        field("Track", "track", t.track.map(|n| n.to_string()), number.map(|n| n.to_string())),
-        field("Disc", "disc", t.disc.map(|n| n.to_string()), track.map(|x| x.disc.to_string())),
-        field("Year", "year", t.year.clone(), Some(album.year.clone())),
-        field("Recording ID", "", t.mb_recording_id.clone(), recording),
-        field("Release group ID", "", t.mb_release_group_id.clone(), group),
+        field("Title", "title", title),
+        field("Artist", "artist", artist),
+        field("Album artist", "album_artist", Some(album.artist.clone())),
+        field("Album", "album", Some(album.title.clone())),
+        field("Track", "track", number.map(|n| n.to_string())),
+        field("Disc", "disc", track.map(|x| x.disc.to_string())),
+        field("Year", "year", Some(album.year.clone())),
+        field("Recording ID", "", recording),
+        field("Release group ID", "", group),
     ]
+}
+
+/// A library file whose album is certain enough to retag it.
+#[derive(sqlx::FromRow)]
+struct File {
+    id: i64,
+    path: String,
+    duration: Option<i32>,
+    album_id: i64,
+}
+
+/// This file, or this album's files. Those in the review queue are left out.
+async fn files(db: &PgPool, id: Option<i64>, album: Option<i64>) -> Result<Vec<File>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT id, path, duration, release_group_id AS album_id FROM files
+         WHERE (id = $1 OR release_group_id = $2) AND release_group_id IS NOT NULL AND match_confidence >= $3
+         ORDER BY disc, track, path",
+    )
+    .bind(id)
+    .bind(album)
+    .bind(library::review_below(db).await?)
+    .fetch_all(db)
+    .await
+}
+
+/// An album and the songs its files can be.
+struct Tracklist {
+    album: Album,
+    tracks: Vec<Track>,
+    /// (disc, position) of the songs typed by hand.
+    typed: Vec<(i32, i32)>,
+    /// The source couldn't be reached, so `tracks` is empty.
+    failed: bool,
+}
+
+impl Tracklist {
+    async fn load(db: &PgPool, album: i64) -> anyhow::Result<Self> {
+        let album: Album = sqlx::query_as(
+            "SELECT r.id, r.mbid::text AS mbid, r.title, a.name AS artist, left(r.first_release_date, 4) AS year, r.custom
+             FROM release_groups r JOIN artists a ON a.id = r.artist_id WHERE r.id = $1",
+        )
+        .bind(album)
+        .fetch_one(db)
+        .await?;
+        let (tracks, failed) = match library::cached_tracklist(db, album.id, &album.mbid).await {
+            Ok(t) => (t, false),
+            Err(e) => {
+                tracing::warn!("tracklist for {}: {e:#}", album.mbid);
+                (Vec::new(), true)
+            }
+        };
+        let typed = custom::songs(db, album.id).await?.iter().map(|s| (s.disc, s.position)).collect();
+        Ok(Self { album, tracks, typed, failed })
+    }
+
+    /// Reads the file and suggests its tags. `song` is the picked track ("" = none); None finds it.
+    fn row(&self, file: &File, song: Option<&str>) -> SongRow {
+        let path = std::path::Path::new(&file.path);
+        let mut row = SongRow {
+            id: file.id,
+            path: file.path.clone(),
+            album_id: self.album.id,
+            songs: self.tracks.iter().map(|t| (key(t), format!("{}-{:02} {}", t.disc, t.position, t.title))).collect(),
+            song: String::new(),
+            guessed: false,
+            length_off: None,
+            fields: Vec::new(),
+            seen: String::new(),
+            error: String::new(),
+            saved: false,
+        };
+        // The stamp first: a change while the tags are read then makes it out of date.
+        let (seen, tags) = match stamp(path).map_err(anyhow::Error::from).and_then(|s| Ok((s, library::try_read_tags(path)?))) {
+            Ok(read) => read,
+            Err(e) => {
+                row.error = format!("{e:#}");
+                return row;
+            }
+        };
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+        let found = match song {
+            Some(song) => self.tracks.iter().position(|t| key(t) == song).map(|i| (i, false)),
+            None => pair(&tags, stem, &self.tracks),
+        };
+        let track = found.map(|(i, _)| &self.tracks[i]);
+        row.seen = seen;
+        row.song = track.map(key).unwrap_or_default();
+        row.guessed = found.is_some_and(|(_, guessed)| guessed);
+        row.length_off = track.and_then(|t| length_off(t, file.duration));
+        row.fields = suggest(&tags, stem, &self.album, track, track.is_some_and(|t| self.typed.contains(&(t.disc, t.position))));
+        row
+    }
+
+    /// Writes the accepted values. The tags are None when nothing was saved; the row then says why.
+    fn accept(&self, file: &File, f: &Accept) -> (SongRow, Option<Tags>) {
+        let same_album = f.album_id == self.album.id;
+        // Another album's song number means nothing here.
+        let fresh = || self.row(file, same_album.then_some(f.song.as_str()));
+        let mut row = fresh();
+        if row.fields.is_empty() {
+            return (row, None);
+        }
+        let result = (|| {
+            anyhow::ensure!(same_album, CHANGED);
+            check(f).map_err(anyhow::Error::msg)?;
+            fill(&mut row.fields, f);
+            write(&file.path, &f.seen, &row.fields)
+        })();
+        match result {
+            Ok(tags) => {
+                row.saved = true;
+                (row, Some(tags))
+            }
+            Err(e) => {
+                tracing::warn!("retagging {}: {e:#}", file.path);
+                let mut row = fresh();
+                if !row.fields.is_empty() {
+                    row.error = format!("{e:#}");
+                }
+                (row, None)
+            }
+        }
+    }
+}
+
+/// A track in the song select and in `?song=`.
+fn key(t: &Track) -> String {
+    format!("{}-{}", t.disc, t.position)
+}
+
+const CHANGED: &str = "This file changed since you opened the page; check the new values";
+
+/// Size and modification time (ns) as "size-mtime", to notice a file that changed after the preview.
+fn stamp(path: &std::path::Path) -> std::io::Result<String> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path)?;
+    Ok(format!("{}-{}{:09}", m.len(), m.mtime(), m.mtime_nsec()))
+}
+
+#[derive(Deserialize)]
+struct Accept {
+    /// What the row was made from: the file's stamp, its album and the track.
+    seen: String,
+    album_id: i64,
+    song: String,
+    title: String,
+    artist: String,
+    album_artist: String,
+    album: String,
+    track: String,
+    disc: String,
+    year: String,
+}
+
+/// Trimmed values checked, else a message for the row.
+fn check(f: &Accept) -> Result<(), &'static str> {
+    for n in [f.track.trim(), f.disc.trim()] {
+        if !n.is_empty() && !n.parse().is_ok_and(|n: u32| (1..=999).contains(&n)) {
+            return Err("Track and disc must be numbers from 1 to 999");
+        }
+    }
+    let year = f.year.trim();
+    if !year.is_empty() && !(year.len() == 4 && year.bytes().all(|b| b.is_ascii_digit())) {
+        return Err("The year must have four digits");
+    }
+    Ok(())
+}
+
+/// Puts the form's values in the editable fields; an emptied one keeps the tag.
+fn fill(fields: &mut [Field], f: &Accept) {
+    for field in fields.iter_mut().filter(|x| x.editable) {
+        let typed = match field.name {
+            "title" => &f.title,
+            "artist" => &f.artist,
+            "album_artist" => &f.album_artist,
+            "album" => &f.album,
+            "track" => &f.track,
+            "disc" => &f.disc,
+            _ => &f.year,
+        }
+        .trim();
+        let typed = match field.name {
+            "track" | "disc" => typed.trim_start_matches(['+', '0']),
+            _ => typed,
+        };
+        // Browsers drop line breaks from a text input, which is no edit.
+        let kept = typed.is_empty() || typed == field.now.replace(['\r', '\n'], "");
+        field.new = if kept { field.now.clone() } else { typed.to_owned() };
+    }
+}
+
+/// Refuses when `seen` is out of date, writes the changed fields, then reads them back.
+fn write(path: &str, seen: &str, fields: &[Field]) -> anyhow::Result<Tags> {
+    // One at a time, so the second of two clicks sees what the first one wrote.
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let file = std::path::Path::new(path);
+    anyhow::ensure!(stamp(file).context("reading file")? == seen, CHANGED);
+    let changed: Vec<&Field> = fields.iter().filter(|f| f.changed()).collect();
+    let tags = changed.iter().map(|f| (f.label, f.now.clone(), f.new.clone())).collect();
+    library::apply_one(&library::PreviewRow { from: path.into(), to: None, tags, confidence: 1.0 })?;
+    let now = library::try_read_tags(file).context("reading the saved tags")?;
+    let lost: Vec<&str> = changed.iter().filter(|f| value(&now, f.label) != f.new).map(|f| f.label).collect();
+    anyhow::ensure!(lost.is_empty(), "This file's format can't store: {}", lost.join(", "));
+    Ok(now)
+}
+
+/// One song: its form, that it was saved, or (without fields) why it can't be read.
+#[derive(Template)]
+#[template(path = "retag_song.html")]
+struct SongRow {
+    id: i64,
+    path: String,
+    album_id: i64,
+    /// (key, label) of the album's tracks.
+    songs: Vec<(String, String)>,
+    /// Key of the track the values are from, or "".
+    song: String,
+    guessed: bool,
+    length_off: Option<i32>,
+    fields: Vec<Field>,
+    seen: String,
+    error: String,
+    saved: bool,
+}
+
+impl SongRow {
+    fn file_name(&self) -> &str {
+        self.path.rsplit('/').next().unwrap_or_default()
+    }
+
+    fn changed(&self) -> bool {
+        self.fields.iter().any(Field::changed)
+    }
+}
+
+struct Card {
+    album: Album,
+    rows: Vec<SongRow>,
+    /// Songs that need changes, of all `files`.
+    changed: usize,
+    files: usize,
+    /// Where the tracklist couldn't be loaded from.
+    failed: Option<&'static str>,
+}
+
+/// The files' album with those that need changes, or with `all` of them. None without files.
+async fn card(db: &PgPool, files: Vec<File>, all: bool) -> anyhow::Result<Option<Card>> {
+    let Some(first) = files.first() else { return Ok(None) };
+    let list = Tracklist::load(db, first.album_id).await?;
+    let failed = if list.failed { Some(metadata::source_name(db).await?) } else { None };
+    let card = tokio::task::spawn_blocking(move || {
+        let mut rows: Vec<SongRow> = files.iter().map(|f| list.row(f, None)).collect();
+        let changed = rows.iter().filter(|r| r.changed()).count();
+        rows.retain(|r| all || r.changed() || !r.error.is_empty());
+        Card { album: list.album, rows, changed, files: files.len(), failed }
+    });
+    Ok(Some(card.await?))
+}
+
+/// An album's card, then the loader of the n-th album. With neither, the library's end.
+#[derive(Template)]
+#[template(path = "retag_album.html")]
+struct Albums {
+    card: Option<Card>,
+    next: Option<u32>,
+}
+
+#[derive(Template)]
+#[template(path = "retag.html")]
+struct RetagPage {
+    user: Option<User>,
+    albums: Albums,
+}
+
+#[derive(Deserialize)]
+struct PageQuery {
+    album: Option<i64>,
+    file: Option<i64>,
+}
+
+async fn page(user: User, State(s): State<AppState>, Query(q): Query<PageQuery>) -> Result<Response, AppError> {
+    let albums = if q.album.is_none() && q.file.is_none() {
+        Albums { card: None, next: Some(0) }
+    } else {
+        let files = files(&s.db, q.file, q.album.filter(|_| q.file.is_none())).await?;
+        let Some(card) = card(&s.db, files, q.file.is_some()).await? else {
+            return Ok(Redirect::to("/library/review").into_response());
+        };
+        Albums { card: Some(card), next: None }
+    };
+    render(RetagPage { user: Some(user), albums })
+}
+
+#[derive(Deserialize)]
+struct NextQuery {
+    n: u32,
+}
+
+/// htmx fragment: the n-th album, unless its tags are fine, and the loader of the one after it.
+async fn next(_: User, State(s): State<AppState>, Query(q): Query<NextQuery>) -> Result<Response, AppError> {
+    let album: Option<i64> = sqlx::query_scalar(
+        "SELECT r.id FROM release_groups r JOIN artists a ON a.id = r.artist_id
+         WHERE EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id AND f.match_confidence >= $1)
+         ORDER BY a.sort_name, r.first_release_date, r.id LIMIT 1 OFFSET $2",
+    )
+    .bind(library::review_below(&s.db).await?)
+    .bind(i64::from(q.n))
+    .fetch_optional(&s.db)
+    .await?;
+    if album.is_none() {
+        return render(Albums { card: None, next: None });
+    }
+    let card = card(&s.db, files(&s.db, None, album).await?, false).await?;
+    render(Albums { card: card.filter(|c| !c.rows.is_empty() || c.failed.is_some()), next: Some(q.n + 1) })
+}
+
+fn gone() -> Response {
+    (StatusCode::NOT_FOUND, "This song is no longer in a confirmed album. Reload the page.").into_response()
+}
+
+#[derive(Deserialize)]
+struct SongQuery {
+    #[serde(default)]
+    song: String,
+}
+
+/// htmx fragment: the song's row with the values of another track.
+async fn song(_: User, State(s): State<AppState>, Path(id): Path<i64>, Query(q): Query<SongQuery>) -> Result<Response, AppError> {
+    let Some(file) = files(&s.db, Some(id), None).await?.pop() else { return Ok(gone()) };
+    let list = Tracklist::load(&s.db, file.album_id).await?;
+    render(tokio::task::spawn_blocking(move || list.row(&file, Some(&q.song))).await?)
+}
+
+/// Writes one song's tags; its row comes back saved or with an error.
+async fn accept(_: User, State(s): State<AppState>, Path(id): Path<i64>, Form(f): Form<Accept>) -> Result<Response, AppError> {
+    let Some(file) = files(&s.db, Some(id), None).await?.pop() else { return Ok(gone()) };
+    // Spawned so that leaving the page can't stop it between the file and the database.
+    render(tokio::spawn(async move { save(&s.db, file, f).await }).await??)
+}
+
+async fn save(db: &PgPool, file: File, f: Accept) -> anyhow::Result<SongRow> {
+    let list = Tracklist::load(db, file.album_id).await?;
+    let (row, tags) = tokio::task::spawn_blocking(move || list.accept(&file, &f)).await?;
+    if let Some(t) = tags {
+        // Pinned to its album, so an edited album name can't unmatch it at the next scan.
+        sqlx::query(
+            "UPDATE files SET title = $2, artist = $3, album_artist = $4, album = $5, track = $6, disc = $7, year = $8,
+                    mb_recording_id = $9, mb_release_group_id = $10,
+                    release_group_id = $11, manual_release_group_id = $11, match_confidence = 1.0
+             WHERE id = $1",
+        )
+        .bind(row.id)
+        .bind(t.title)
+        .bind(t.artist)
+        .bind(t.album_artist)
+        .bind(t.album)
+        .bind(t.track)
+        .bind(t.disc)
+        .bind(t.year)
+        .bind(t.mb_recording_id)
+        .bind(t.mb_release_group_id)
+        .bind(row.album_id)
+        .execute(db)
+        .await?;
+        crate::notify::library_changed(db);
+    }
+    Ok(row)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::library::tests::write_wav;
 
     fn track(disc: i32, position: i32, title: &str) -> Track {
         Track { disc, position, title: title.into(), recording_id: format!("{disc}-{position}"), length_ms: Some(231_000), format: None }
@@ -246,5 +661,88 @@ mod tests {
         assert!(!typed.contains(&"Recording ID") && typed.contains(&"Release group ID"));
         let undated = album("Daft Punk", "", false);
         assert!(!changed(&suggest(&Tags::default(), "zzz", &undated, Some(&one), false)).contains(&"Year"));
+    }
+
+    fn form(track: &str, disc: &str, year: &str) -> Accept {
+        let [track, disc, year] = [track, disc, year].map(String::from);
+        let empty = String::new;
+        Accept { seen: empty(), song: empty(), title: empty(), artist: empty(), album_artist: empty(), album: empty(), track, disc, year, album_id: 1 }
+    }
+
+    #[test]
+    fn check_numbers_and_year() {
+        for bad in ["0", "1000", "x"] {
+            assert_eq!(check(&form(bad, "", "")), Err("Track and disc must be numbers from 1 to 999"));
+            assert_eq!(check(&form("", bad, "")), Err("Track and disc must be numbers from 1 to 999"));
+        }
+        assert_eq!(check(&form("", "", "01")), Err("The year must have four digits"));
+        assert_eq!(check(&form("", "", "")), Ok(()));
+        assert_eq!(check(&form(" 3 ", "1", "2001")), Ok(()));
+    }
+
+    #[test]
+    fn fills_in_the_typed_values() {
+        let now = Tags { title: Some("Old\nname".into()), track: Some(3), ..Tags::default() };
+        let mut fields = suggest(&now, "zzz", &album("Daft Punk", "2013", false), Some(&track(1, 4, "New")), false);
+        // An emptied field, a line break the input dropped and a leading zero are no edits.
+        fill(&mut fields, &Accept { title: "Oldname".into(), artist: " Me ".into(), ..form("03", "", "2001") });
+        let new: Vec<_> = fields.iter().filter(|f| f.changed()).map(|f| (f.label, f.new.as_str())).collect();
+        assert_eq!(new, [("Artist", "Me"), ("Year", "2001"), ("Recording ID", "1-4"), ("Release group ID", "rg")]);
+    }
+
+    fn temp_wav(name: &str) -> (std::path::PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!("zuppa-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("x.wav");
+        write_wav(&p);
+        (dir, p.to_str().unwrap().into())
+    }
+
+    fn title(new: &str) -> Vec<Field> {
+        vec![Field { label: "Title", name: "title", now: String::new(), new: new.into(), editable: true }]
+    }
+
+    #[test]
+    fn write_saves_only_unchanged_files() {
+        let (dir, p) = temp_wav("write");
+        let seen = stamp(p.as_ref()).unwrap();
+        let first = write(&p, &seen, &title("X"));
+        let second = write(&p, &seen, &title("Y"));
+        let after = library::read_tags(p.as_ref());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(first.unwrap().title.as_deref(), Some("X"));
+        assert!(second.unwrap_err().to_string().contains("changed since"));
+        assert_eq!(after.title.as_deref(), Some("X"));
+    }
+
+    #[test]
+    fn write_leaves_the_torrents_copy() {
+        let (dir, p) = temp_wav("torrent");
+        let torrent = dir.join("torrent.wav");
+        std::fs::hard_link(&p, &torrent).unwrap();
+        let before = std::fs::read(&torrent).unwrap();
+        let res = write(&p, &stamp(p.as_ref()).unwrap(), &title("X"));
+        let after = std::fs::read(&torrent).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(res.unwrap().title.as_deref(), Some("X"));
+        assert_eq!(before, after);
+    }
+
+    /// The song was moved to another album after the page was opened: that album's ID was never shown.
+    #[test]
+    fn accept_refuses_a_song_moved_to_another_album() {
+        let (dir, p) = temp_wav("moved");
+        let list = Tracklist { album: album("Daft Punk", "2001", false), tracks: vec![], typed: vec![], failed: false };
+        let file = File { id: 1, path: p.clone(), duration: None, album_id: 1 };
+        let f = |album_id| Accept { seen: stamp(p.as_ref()).unwrap(), title: "X".into(), album_id, ..form("", "", "") };
+        let before = std::fs::read(&p).unwrap();
+        let (refused, none) = list.accept(&file, &f(2));
+        let after = std::fs::read(&p).unwrap();
+        let (saved, tags) = list.accept(&file, &f(1));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(none.is_none() && !refused.saved && refused.error.contains("changed since"));
+        assert_eq!(before, after);
+        assert!(saved.saved);
+        assert_eq!(tags.unwrap().mb_release_group_id.as_deref(), Some("rg"));
     }
 }

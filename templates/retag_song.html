@@ -1,0 +1,45 @@
+{% if saved %}
+<div class="notification is-success" role="status"><span class="icon"><i class="fas fa-check"></i></span> Saved {{ file_name() }}</div>
+{% else if fields.is_empty() %}
+<div class="notification is-danger" role="alert"><p class="text-break">{{ path }}</p>Could not read this file: {{ error }}</div>
+{% else %}
+<form class="mb-6" autocomplete="off" hx-post="/library/retag/files/{{ id }}" hx-target="this" hx-swap="outerHTML" hx-sync="this:drop" hx-disabled-elt="find button.is-primary" hx-disinherit="hx-disabled-elt">
+  <input type="hidden" name="seen" value="{{ seen }}">
+  <input type="hidden" name="album_id" value="{{ album_id }}">
+  <input type="hidden" name="song" value="{{ song }}">
+  {% if !error.is_empty() %}<div class="notification is-danger" role="alert">{{ error }}</div>{% endif %}
+  <p class="is-family-monospace is-size-7 text-break mb-2">{{ path }}</p>
+  {% if guessed || length_off.is_some() %}
+  <div class="tags mb-2">
+    {% if guessed %}<span class="tag is-warning">Guessed from file name</span>{% endif %}
+    {% if let Some(off) = length_off %}<span class="tag is-warning"><span class="icon"><i class="fas fa-triangle-exclamation"></i></span><span>Length differs by {{ off }}s, check the song</span></span>{% endif %}
+  </div>
+  {% endif %}
+  <div class="field">
+    <label class="label is-small" for="song-{{ id }}">Song</label>
+    <div class="control"><div class="select is-small">
+      {# form="": not posted, so a pick whose values failed to load can't be accepted; the hidden song is what the values are from #}
+      <select id="song-{{ id }}" name="song" form="" hx-get="/library/retag/files/{{ id }}">
+        <option value="">Not on the tracklist</option>
+        {% for (key, label) in songs %}<option value="{{ key }}"{% if *key == *song %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+    </div></div>
+  </div>
+  <div class="columns is-multiline mb-0">
+    {% for f in fields %}{% if f.editable %}
+    <div class="column is-half-tablet is-one-third-desktop py-2">
+      <label class="label is-small" for="{{ f.name }}-{{ id }}">{{ f.label }}</label>
+      <input class="input is-small" id="{{ f.name }}-{{ id }}" name="{{ f.name }}" value="{{ f.new }}"{% if f.name == "track" || f.name == "disc" %} type="number" min="1" max="999"{% else if f.name == "year" %} pattern="[0-9]{4}" title="Four digits"{% endif %}>
+      {% if f.changed() %}<p class="help">Now: {% if f.now.is_empty() %}(none){% else %}<del>{{ f.now }}</del>{% endif %}</p>{% endif %}
+    </div>
+    {% endif %}{% endfor %}
+  </div>
+  {% for f in fields %}{% if !f.editable && f.changed() %}
+  <p class="is-size-7 text-break"><strong>{{ f.label }}</strong>: {% if f.now.is_empty() %}(none){% else %}<del class="has-text-grey">{{ f.now }}</del>{% endif %} → {{ f.new }}</p>
+  {% endif %}{% endfor %}
+  <div class="buttons mt-3">
+    <button type="button" class="button is-small" onclick="this.closest('form').remove()">Skip</button>
+    <button class="button is-small is-primary"><span class="icon"><i class="fas fa-check"></i></span><span>Accept</span></button>
+  </div>
+</form>
+{% endif %}
