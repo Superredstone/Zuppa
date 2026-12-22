@@ -248,9 +248,12 @@ fn folder_item(files: &[Transfer], id: i64, folder: &str, content_path: String) 
         state: state.into(),
         dlspeed: speed,
         eta: if speed > 0 { (size - got) / speed } else { 8_640_000 },
-        tags: format!("zuppa:{id}"),
+        tags: String::new(),
         content_path,
         hash: String::new(),
+        infohash_v1: String::new(),
+        infohash_v2: String::new(),
+        download_id: Some(id),
         client: String::new(),
     }
 }

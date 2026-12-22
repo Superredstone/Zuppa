@@ -1714,16 +1714,22 @@ pub(crate) async fn send(db: &PgPool, album_id: i64, title: &str, link: &str) ->
         }
     };
     anyhow::ensure!(!clients.is_empty(), "No enabled download client takes this; check Download clients.");
+    // Resolved once, as indexers can limit downloads; its hash is how the torrent is found again.
+    let torrent = match clients[0].takes_torrents() {
+        true => Some(crate::sources::torrent_file::resolve(link).await?),
+        false => None,
+    };
     let mut errors = Vec::new();
     for c in clients {
-        let id: i64 = sqlx::query_scalar("INSERT INTO downloads (release_group_id, title, client_id, link) VALUES ($1, $2, $3, $4) RETURNING id")
+        let id: i64 = sqlx::query_scalar("INSERT INTO downloads (release_group_id, title, client_id, link, hash) VALUES ($1, $2, $3, $4, $5) RETURNING id")
             .bind(album_id)
             .bind(title)
             .bind(c.id)
             .bind(link)
+            .bind(torrent.as_ref().map_or("", |t| t.hash.as_str()))
             .fetch_one(db)
             .await?;
-        match async { c.connect().await?.add(link, id).await }.await {
+        match async { c.connect().await?.add(link, torrent.as_ref()).await }.await {
             Ok(()) => {
                 let (artist, album) = album_names(db, album_id).await?;
                 crate::notify::send(db, "grabbed", format!("Grabbed: {artist} – {album}"), format!("{title}\nSent to {}.", c.name));

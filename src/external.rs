@@ -267,14 +267,15 @@ pub(crate) async fn track(db: &PgPool, client: i64, hash: &str, album: i64) -> a
     let (q, t) = find(db, client, hash).await?;
     // A finished one starts as 'review' so the regular check doesn't import it at the same time.
     let state = if t.done() { "review" } else { "downloading" };
-    let id: i64 = sqlx::query_scalar("INSERT INTO downloads (release_group_id, title, client_id, state) VALUES ($1, $2, $3, $4) RETURNING id")
+    let id: i64 = sqlx::query_scalar("INSERT INTO downloads (release_group_id, title, client_id, state, hash) VALUES ($1, $2, $3, $4, $5) RETURNING id")
         .bind(album)
         .bind(&t.name)
         .bind(client)
         .bind(state)
+        .bind(t.info_hash())
         .fetch_one(db)
         .await?;
-    if let Err(e) = q.adopt(&t, id).await {
+    if let Err(e) = q.adopt(&t).await {
         sqlx::query("DELETE FROM downloads WHERE id = $1").bind(id).execute(db).await?;
         return Err(e.context("Could not tag the torrent in qBittorrent"));
     }

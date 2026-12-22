@@ -1,12 +1,14 @@
 pub mod qbittorrent;
 pub mod slskd;
+pub mod torrent_file;
 pub mod torznab;
 
-use anyhow::bail;
-use qbittorrent::{Qbit, Torrent};
+use anyhow::{Context, bail};
+use qbittorrent::{Qbit, Torrent, link_rows, unneeded_tags};
 use slskd::Slskd;
 use std::collections::HashMap;
 use sqlx::PgPool;
+use torrent_file::Resolved;
 
 /// A `download_clients` row. To add a kind (e.g. slskd): extend the migration's CHECK, `KINDS`, and the matches below.
 #[derive(sqlx::FromRow, Clone)]
@@ -63,7 +65,12 @@ impl Client {
     /// Items Zuppa added, newest first.
     pub async fn items(&self, db: &PgPool, client_id: i64) -> anyhow::Result<Vec<Torrent>> {
         match self {
-            Client::Qbit(q) => q.torrents().await,
+            Client::Qbit(q) => {
+                // Torrents first: a grab saves its row before the torrent is added.
+                let mut torrents = q.torrents().await?;
+                link_rows(&mut torrents, &torrent_rows(db, client_id).await?);
+                Ok(torrents)
+            }
             Client::Slskd(c) => {
                 let rows: Vec<(i64, String)> =
                     sqlx::query_as("SELECT id, link FROM downloads WHERE client_id = $1 AND link LIKE 'slskd:%'")
@@ -79,26 +86,65 @@ impl Client {
         }
     }
 
-    pub async fn add(&self, link: &str, download_id: i64) -> anyhow::Result<()> {
+    /// Sends `link`; `torrent` is what a torrent link resolved to.
+    pub async fn add(&self, link: &str, torrent: Option<&Resolved>) -> anyhow::Result<()> {
         match self {
-            Client::Qbit(q) => q.add(link, download_id).await,
+            Client::Qbit(q) => q.add(torrent.context("Not a torrent")?).await,
             Client::Slskd(c) => c.add(link).await,
         }
     }
 
     /// Forgets download `id` but leaves it on the client; slskd items carry no mark to take off.
-    pub async fn release(&self, id: i64) -> anyhow::Result<()> {
+    pub async fn release(&self, db: &PgPool, client_id: i64, id: i64) -> anyhow::Result<()> {
         match self {
-            Client::Qbit(q) => q.release(id).await,
+            Client::Qbit(q) => match self.item(db, client_id, id).await? {
+                Some(t) => q.untag(&t).await,
+                None => Ok(()),
+            },
             Client::Slskd(_) => Ok(()),
         }
     }
 
     /// Takes download `id` (sent as `link`) off the client; `delete_files` only applies to qBittorrent.
-    pub async fn remove(&self, id: i64, link: &str, delete_files: bool) -> anyhow::Result<()> {
+    pub async fn remove(&self, db: &PgPool, client_id: i64, id: i64, link: &str, delete_files: bool) -> anyhow::Result<()> {
         match self {
-            Client::Qbit(q) => q.remove(id, delete_files).await,
+            Client::Qbit(q) => match self.item(db, client_id, id).await? {
+                Some(t) => q.remove(&t, delete_files).await,
+                None => Ok(()),
+            },
             Client::Slskd(c) => c.remove(link).await,
         }
     }
+
+    /// Download `id` as the client holds it.
+    pub async fn item(&self, db: &PgPool, client_id: i64, id: i64) -> anyhow::Result<Option<Torrent>> {
+        Ok(self.items(db, client_id).await?.into_iter().find(|t| t.download_id == Some(id)))
+    }
+
+    /// Saves the hash of torrents still known by a `zuppa:<id>` tag, then deletes those tags.
+    pub async fn drop_old_tags(&self, db: &PgPool, client_id: i64) -> anyhow::Result<()> {
+        let Client::Qbit(q) = self else { return Ok(()) };
+        let tags = q.tags().await?;
+        let mut torrents = q.all().await?;
+        link_rows(&mut torrents, &torrent_rows(db, client_id).await?);
+        for t in &torrents {
+            if let Some(id) = t.download_id {
+                sqlx::query("UPDATE downloads SET hash = $2 WHERE id = $1 AND hash = ''").bind(id).bind(t.info_hash()).execute(db).await?;
+            }
+        }
+        let old = unneeded_tags(tags, &torrents);
+        if !old.is_empty() {
+            q.delete_tags(&old).await?;
+            tracing::info!("deleted {} old zuppa:<id> tags from qBittorrent", old.len());
+        }
+        Ok(())
+    }
+}
+
+/// (id, hash) of the torrents sent to this client, or to one since removed from Zuppa (it may be this one, added again).
+async fn torrent_rows(db: &PgPool, client_id: i64) -> sqlx::Result<Vec<(i64, String)>> {
+    sqlx::query_as("SELECT id, hash FROM downloads WHERE (client_id = $1 OR client_id IS NULL) AND link NOT LIKE 'slskd:%'")
+        .bind(client_id)
+        .fetch_all(db)
+        .await
 }
