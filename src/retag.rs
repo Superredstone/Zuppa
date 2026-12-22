@@ -4,24 +4,28 @@ use crate::{downloads::leading_number, library::Tags, metadata::musicbrainz::Tra
 
 /// The track a file is, as an index into `tracks`, and whether that is a guess from its name.
 fn pair(t: &Tags, stem: &str, tracks: &[Track]) -> Option<(usize, bool)> {
-    if let Some(i) = tracks.iter().position(|x| t.mb_recording_id.as_ref() == Some(&x.recording_id)) {
-        return Some((i, false));
-    }
     // The only track with this number on the file's disc, or on any disc without a disc tag.
     let by_number = |among: &[usize], n: Option<i32>| {
         let mut hits = among.iter().filter(|&&i| Some(tracks[i].position) == n && t.disc.is_none_or(|d| d == tracks[i].disc));
         hits.next().copied().filter(|_| hits.next().is_none())
     };
     let all: Vec<usize> = (0..tracks.len()).collect();
+    let same_id: Vec<usize> = all.iter().copied().filter(|&i| t.mb_recording_id.as_ref() == Some(&tracks[i].recording_id)).collect();
+    if let Some(i) = if same_id.len() == 1 { Some(same_id[0]) } else { by_number(&same_id, t.track) } {
+        return Some((i, false));
+    }
     let titles: Vec<String> = tracks.iter().map(|x| words(&x.title)).collect();
 
+    let mut equal_titles = false;
     if let Some(title) = t.title.as_deref().map(words) {
         let same: Vec<usize> = all.iter().copied().filter(|&i| !title.trim().is_empty() && titles[i] == title).collect();
         if let Some(i) = if same.len() == 1 { Some(same[0]) } else { by_number(&same, t.track) } {
             return Some((i, false));
         }
+        equal_titles = same.len() > 1;
     }
-    if let Some(i) = by_number(&all, t.track) {
+    // Between equal titles, a number alone must not pick a differently titled track.
+    if let Some(i) = by_number(&all, t.track).filter(|_| !equal_titles) {
         return Some((i, false));
     }
 
@@ -44,11 +48,17 @@ fn pair(t: &Tags, stem: &str, tracks: &[Track]) -> Option<(usize, bool)> {
 
 /// "Artist - Album - 00 - Artist - Album - 03 - Numb" → 3
 fn number_in_name(stem: &str) -> Option<i32> {
+    // "1-03" is disc 1, track 3.
+    let without_disc = |s| match str::split_once(s, '-') {
+        Some((d, n)) if matches!(d.len(), 1 | 2) && d.bytes().all(|b| b.is_ascii_digit()) && n.starts_with(|c: char| c.is_ascii_digit()) => n,
+        _ => s,
+    };
     stem.rsplit(" - ")
+        .map(without_disc)
         .filter(|p| p.len() <= 3 && p.bytes().all(|b| b.is_ascii_digit()))
         .filter_map(|p| p.parse().ok().filter(|&n| n > 0))
         .next()
-        .or_else(|| leading_number(stem))
+        .or_else(|| leading_number(without_disc(stem)))
 }
 
 /// Seconds the file's length is off the track's, when over 10. None when either is unknown or 0.
@@ -139,6 +149,13 @@ mod tests {
         assert_eq!(p(&Tags::default(), "zzz"), None);
         let single = [track(1, 1, "Papaoutai")];
         assert_eq!(pair(&Tags::default(), "Stromae - Papaoutai - 00 - Stromae - Papaoutai", &single), Some((0, true)));
+
+        // One recording twice on a release: the disc and number say which, else the ID doesn't.
+        let twice = [track(1, 4, "Song"), track(2, 7, "Song")].map(|x| Track { recording_id: "x".into(), ..x });
+        let id = Tags { mb_recording_id: Some("x".into()), ..Tags::default() };
+        assert_eq!(pair(&Tags { disc: Some(2), track: Some(7), ..id }, "zzz", &twice), Some((1, false)));
+        let id = Tags { mb_recording_id: Some("x".into()), ..Tags::default() };
+        assert_eq!(pair(&id, "zzz", &twice), None);
     }
 
     #[test]
@@ -152,6 +169,9 @@ mod tests {
         assert_eq!(pair(&tags("Intro", None), "Intro", &intros), None);
         assert_eq!(pair(&tags("Intro", Some(9)), "zzz", &intros), Some((1, false)));
         assert_eq!(pair(&Tags::default(), "09 - Intro", &intros), Some((1, true)));
+        // A number that fits none of the equal titles doesn't hand the file to another title.
+        let between = [track(1, 1, "Intro"), track(1, 5, "Other"), track(1, 9, "Intro")];
+        assert_eq!(pair(&tags("Intro", Some(5)), "zzz", &between), None);
 
         let longest = [track(1, 1, "You"), track(1, 2, "Lying From You")];
         assert_eq!(pair(&Tags::default(), "04 - Lying From You", &longest), Some((1, true)));
@@ -166,6 +186,8 @@ mod tests {
         assert_eq!(number_in_name("Linkin Park - Live in Texas - 00 - Linkin Park - Live in Texas - 01 - Linkin Park"), Some(1));
         assert_eq!(number_in_name("05 - 99 Problems"), Some(5));
         assert_eq!(number_in_name("03 Numb"), Some(3));
+        assert_eq!(number_in_name("1-03 Numb"), Some(3));
+        assert_eq!(number_in_name("Daft Punk - Discovery - 1-03 - Digital Love"), Some(3));
         assert_eq!(number_in_name("Stromae - Papaoutai - 00 - Stromae - Papaoutai"), None);
     }
 
