@@ -3,7 +3,7 @@
 {% block content %}
 <nav class="breadcrumb"><ul><li><a href="/settings">Settings</a></li><li class="is-active"><a aria-current="page">MCP access</a></li></ul></nav>
 <h1 class="title">MCP access</h1>
-<p class="subtitle is-6 has-text-grey">Let AI assistants use Zuppa through the MCP server at <code>{{ url }}</code>. Send a token as <code>Authorization: Bearer &lt;token&gt;</code>. Every token can add artists and albums, choose what is monitored, search for, download and retry albums, and add, edit and remove custom artists, albums and songs; none can delete files. Removing a token cuts off access at once.</p>
+<p class="subtitle is-6 has-text-grey">Let AI assistants use Zuppa through the MCP server at <code>{{ url }}</code>. Send a token as <code>Authorization: Bearer &lt;token&gt;</code>. A read-only token can only look things up. Any other token can add artists and albums, choose what is monitored, search for, download and retry albums, and add, edit and remove custom artists, albums and songs; none can delete files. Removing a token cuts off access at once.</p>
 {% if let Some(t) = created %}
 <div class="notification is-success" role="status">Token created. Copy it now, it is not shown again:<br><code class="text-break">{{ t }}</code></div>
 {% endif %}
@@ -15,7 +15,7 @@
     <tbody>
       {% for t in tokens %}
       <tr>
-        <td>{{ t.name }}</td>
+        <td>{{ t.name }}{% if t.read_only %} <span class="tag">Read-only</span>{% endif %}</td>
         <td class="is-size-7 has-text-grey">{{ t.created }}</td>
         <td>{% if t.expired %}<span class="tag is-danger">Expired {{ t.expires }}</span>{% else %}{{ t.expires }}{% endif %}</td>
         <td class="is-size-7 has-text-grey">{{ t.last_used }}</td>
@@ -37,6 +37,10 @@
     <label class="label" for="expires">Expires on</label>
     <div class="control"><input class="input" id="expires" name="expires" type="date" min="{{ today }}"></div>
     <p class="help">Leave blank for a token that never expires. It stops working at the start of that day (UTC).</p>
+  </div>
+  <div class="field">
+    <div class="control"><label class="checkbox"><input type="checkbox" name="read_only" value="true"> Read-only</label></div>
+    <p class="help">It can browse and search, but not add, change or download anything.</p>
   </div>
   <div class="buttons is-right"><button class="button is-primary"><span class="icon"><i class="fas fa-plus"></i></span><span>Create token</span></button></div>
 </form>
