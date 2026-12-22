@@ -1,5 +1,6 @@
 //! Watches the library folder and queues one library scan 30s after the last change, so files
-//! dropped in by hand show up without a manual scan. The scan only reads files, so it can't loop.
+//! dropped in by hand show up without a manual scan. Images written after a scan trigger one more scan,
+//! which finds them in place, so it can't loop.
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 use sqlx::PgPool;
 use std::path::Path;

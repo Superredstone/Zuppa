@@ -15,7 +15,7 @@ use crate::{
     AppError, AppState,
     auth::User,
     downloads::{CHECK_SECS, SEARCH_HOURS},
-    library::{REVIEW_BELOW, library_path, review_below, set_setting, setting, setting_num},
+    library::{OVERRIDE_IMAGES, REVIEW_BELOW, library_path, review_below, set_setting, setting, setting_num},
     metadata::SOURCE_KEY,
     render,
 };
@@ -40,6 +40,7 @@ struct SettingsPage {
     path: String,
     acoustid_key: bool,
     auto_search: bool,
+    override_images: bool,
     update_check: bool,
     search_hours: u64,
     check_secs: u64,
@@ -64,6 +65,7 @@ async fn page(user: User, State(s): State<AppState>, axum::extract::Query(q): ax
         path: library_path(&s.db).await?,
         acoustid_key: setting(&s.db, "acoustid.key").await?.is_some_and(|k| !k.is_empty()),
         auto_search: setting(&s.db, crate::downloads::AUTO_SEARCH).await?.as_deref() == Some("on"),
+        override_images: setting(&s.db, OVERRIDE_IMAGES).await?.as_deref() == Some("on"),
         search_hours: setting_num(&s.db, SEARCH_HOURS, 6).await?,
         update_check: setting(&s.db, crate::version::CHECK).await?.as_deref() != Some("off"),
         check_secs: setting_num(&s.db, CHECK_SECS, 30).await?,
@@ -82,6 +84,7 @@ struct SettingsForm {
     acoustid_key: String,
     /// Checkbox: present only when ticked.
     auto_search: Option<String>,
+    override_images: Option<String>,
     update_check: Option<String>,
     search_hours: u64,
     check_secs: u64,
@@ -117,6 +120,11 @@ async fn save(_: User, State(s): State<AppState>, Form(f): Form<SettingsForm>) -
     use crate::library::{DEFAULT_EXCLUDE, DEFAULT_TYPES, SECONDARY_TYPES, TYPES, known};
     set_setting(&s.db, DEFAULT_TYPES, &known(&f.types, TYPES).join(",")).await?;
     set_setting(&s.db, DEFAULT_EXCLUDE, &known(&f.exclude, SECONDARY_TYPES).join(",")).await?;
+    let overriding = setting(&s.db, OVERRIDE_IMAGES).await?.as_deref() == Some("on");
+    set_setting(&s.db, OVERRIDE_IMAGES, if f.override_images.is_some() { "on" } else { "off" }).await?;
+    if f.override_images.is_some() && !overriding {
+        crate::library::write_images(s.db.clone());
+    }
     // Only on switching it on: other saves wait for the interval.
     if f.auto_search.is_some() && !was_on {
         let db = s.db.clone();

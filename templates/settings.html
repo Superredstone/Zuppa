@@ -36,6 +36,10 @@
         <p class="help">Get one at acoustid.org/new-application to match untagged files by fingerprint.</p>
       </div>
       <div class="field">
+        <label class="checkbox"><input type="checkbox" name="override_images" {% if override_images %}checked{% endif %}> Always replace local images</label>
+        <p class="help">Zuppa adds a cover to album folders and a photo to artist folders that have none. With this on, it also replaces existing cover and artist files with the images it shows, starting when you save. Replaced files can't be recovered.</p>
+      </div>
+      <div class="field">
         <label class="checkbox"><input type="checkbox" name="auto_search" {% if auto_search %}checked{% endif %}> Search for wanted albums automatically</label>
         <p class="help">When turned on and then on the interval below, monitored, released albums with no files and no download get their best result allowed by the active quality profile sent to a download client.</p>
       </div>

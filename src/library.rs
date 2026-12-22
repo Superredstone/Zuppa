@@ -172,9 +172,16 @@ struct AddForm {
 /// Name and albums come from MusicBrainz, not the form.
 /// Artist photo, fetched once and kept in `images`; 404 so the `<img>` hides itself.
 async fn artist_image(_: User, headers: axum::http::HeaderMap, State(s): State<AppState>, Path(mbid): Path<Uuid>) -> Result<Response, AppError> {
-    let lidarr = metadata::use_lidarr(&s.db).await?;
-    cached_image(&headers, &s.db, format!("artist:{mbid}"), async {
-        let url = if lidarr { lidarr::artist(&mbid).await?.0.image } else { mb::artist_image(&mbid, 128).await? };
+    cached_image(&headers, load_photo(&s.db, &mbid).await?)
+}
+
+async fn album_cover(_: User, headers: axum::http::HeaderMap, State(s): State<AppState>, Path(mbid): Path<Uuid>) -> Result<Response, AppError> {
+    cached_image(&headers, load_cover(&s.db, &mbid).await?)
+}
+
+async fn load_photo(db: &PgPool, mbid: &Uuid) -> anyhow::Result<Option<Vec<u8>>> {
+    load_image(db, format!("artist:{mbid}"), async {
+        let url = if metadata::use_lidarr(db).await? { lidarr::artist(mbid).await?.0.image } else { mb::artist_image(mbid, 500).await? };
         Ok(match url {
             Some(url) => mb::download(&url).await?,
             None => None,
@@ -183,34 +190,35 @@ async fn artist_image(_: User, headers: axum::http::HeaderMap, State(s): State<A
     .await
 }
 
-async fn album_cover(_: User, headers: axum::http::HeaderMap, State(s): State<AppState>, Path(mbid): Path<Uuid>) -> Result<Response, AppError> {
-    let url = format!("https://coverartarchive.org/release-group/{mbid}/front-250");
-    cached_image(&headers, &s.db, format!("cover:{mbid}"), mb::download(&url)).await
+async fn load_cover(db: &PgPool, mbid: &Uuid) -> anyhow::Result<Option<Vec<u8>>> {
+    let url = format!("https://coverartarchive.org/release-group/{mbid}/front-500");
+    load_image(db, format!("cover:{mbid}"), mb::download(&url)).await
 }
 
-async fn cached_image(
-    headers: &axum::http::HeaderMap,
+/// The image kept in `images` under `key`, fetched the first time; `None` when the source has none.
+async fn load_image(
     db: &PgPool,
     key: String,
     fetch: impl Future<Output = anyhow::Result<Option<(Vec<u8>, String)>>>,
-) -> Result<Response, AppError> {
+) -> anyhow::Result<Option<Vec<u8>>> {
+    let q = "SELECT data FROM images WHERE key = $1";
+    if let Some(data) = sqlx::query_scalar(q).bind(&key).fetch_optional(db).await? {
+        return Ok(data);
+    }
+    // Network errors are not cached, so the next try fetches again.
+    let (data, ct) = fetch.await?.map_or((None, String::new()), |(d, c)| (Some(d), c));
+    sqlx::query("INSERT INTO images (key, data, content_type) VALUES ($1, $2, $3) ON CONFLICT (key) DO NOTHING")
+        .bind(&key)
+        .bind(data)
+        .bind(ct)
+        .execute(db)
+        .await?;
+    // Read back: an image the user picked during the fetch wins.
+    Ok(sqlx::query_scalar(q).bind(&key).fetch_one(db).await?)
+}
+
+fn cached_image(headers: &axum::http::HeaderMap, data: Option<Vec<u8>>) -> Result<Response, AppError> {
     use axum::http::{StatusCode, header};
-    let row: Option<(Option<Vec<u8>>, String)> =
-        sqlx::query_as("SELECT data, content_type FROM images WHERE key = $1").bind(&key).fetch_optional(db).await?;
-    let (data, _) = match row {
-        Some(r) => r,
-        None => {
-            // Network errors are not cached, so the next view retries.
-            let (data, ct) = fetch.await?.map_or((None, String::new()), |(d, c)| (Some(d), c));
-            sqlx::query("INSERT INTO images (key, data, content_type) VALUES ($1, $2, $3) ON CONFLICT (key) DO NOTHING")
-                .bind(&key)
-                .bind(&data)
-                .bind(&ct)
-                .execute(db)
-                .await?;
-            (data, ct)
-        }
-    };
     let Some(d) = data else { return Ok(StatusCode::NOT_FOUND.into_response()) };
     // Revalidated on every view (a picked cover must show at once); unchanged images answer 304 without a body.
     let etag = format!("\"{:x}\"", {
@@ -339,6 +347,102 @@ fn replace_image(dirs: &[std::path::PathBuf], stem: &str, ct: &str, data: &[u8])
         std::fs::write(d.join(&name), data).with_context(|| format!("writing {}", d.join(&name).display()))?;
     }
     Ok(())
+}
+
+/// "on" replaces album and artist images in the library with Zuppa's own; otherwise only missing ones are written.
+pub(crate) const OVERRIDE_IMAGES: &str = "library.override_images";
+
+/// Folders that get an image, from (path, album, artist) per matched file: `(folder, false)` holds one
+/// album's files, `(folder, true)` is a top-level folder with one artist's album folders. The library root
+/// and folders shared by several albums or artists are left out: no single image fits them.
+fn image_dirs(root: &std::path::Path, files: &[(String, Uuid, Uuid)]) -> Vec<(std::path::PathBuf, bool, Uuid)> {
+    let mut dirs: std::collections::BTreeMap<(std::path::PathBuf, bool), Option<Uuid>> = Default::default();
+    let mut add = |dir, is_artist, id| {
+        dirs.entry((dir, is_artist)).and_modify(|e| *e = e.filter(|&x| x == id)).or_insert(Some(id));
+    };
+    for (path, album, artist) in files {
+        let Some(dir) = std::path::Path::new(path).parent() else { continue };
+        let Ok(rel) = dir.strip_prefix(root) else { continue };
+        let mut parts = rel.components();
+        let Some(top) = parts.next() else { continue };
+        add(dir.to_path_buf(), false, *album);
+        if parts.next().is_some() {
+            add(root.join(top), true, *artist);
+        }
+    }
+    dirs.into_iter().filter_map(|((d, is_artist), id)| Some((d, is_artist, id?))).collect()
+}
+
+/// The folder already has an image (jpg, jpeg or png) with one of these names.
+fn has_image(dir: &std::path::Path, stems: &[&str]) -> std::io::Result<bool> {
+    for e in std::fs::read_dir(dir)? {
+        let n = e?.file_name().to_string_lossy().to_lowercase();
+        let (stem, ext) = n.rsplit_once('.').unwrap_or((&n, ""));
+        if stems.contains(&stem) && ["jpg", "jpeg", "png"].contains(&ext) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// In the background, writes `cover` and `artist` images into the folders of surely matched files.
+/// Runs at startup, after each library scan (so after imports too) and when overriding is switched on.
+pub(crate) fn write_images(db: PgPool) {
+    // Runs wait for each other, so files found during a long run are not missed.
+    static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    tokio::spawn(async move {
+        let _running = RUNNING.lock().await;
+        match write_all_images(&db).await {
+            Ok(0) => {}
+            Ok(n) => {
+                tracing::info!("wrote {n} album and artist images to the library");
+                crate::notify::library_changed(&db);
+            }
+            Err(e) => tracing::warn!("writing library images: {e:#}"),
+        }
+    });
+}
+
+async fn write_all_images(db: &PgPool) -> anyhow::Result<usize> {
+    let root = library_path(db).await?;
+    let files: Vec<(String, Uuid, Uuid)> = sqlx::query_as(
+        "SELECT f.path, r.mbid, a.mbid FROM files f
+         JOIN release_groups r ON r.id = coalesce(f.manual_release_group_id, f.release_group_id)
+         JOIN artists a ON a.id = r.artist_id
+         WHERE f.manual_release_group_id IS NOT NULL OR f.match_confidence >= $1",
+    )
+    .bind(review_below(db).await?)
+    .fetch_all(db)
+    .await?;
+    let mut written = 0;
+    for (dir, is_artist, id) in image_dirs(std::path::Path::new(&root), &files) {
+        // One failing image must not stop the rest; it is retried after the next scan.
+        match write_image(db, &dir, is_artist, &id).await {
+            Ok(w) => written += usize::from(w),
+            Err(e) => tracing::warn!("image for {}: {e:#}", dir.display()),
+        }
+    }
+    Ok(written)
+}
+
+/// Writes the folder's image if it has none, or if overriding is on and it differs. True if written.
+async fn write_image(db: &PgPool, dir: &std::path::Path, is_artist: bool, id: &Uuid) -> anyhow::Result<bool> {
+    let (stem, stems): (_, &[&str]) = if is_artist { ("artist", &["artist"]) } else { ("cover", &["cover", "folder", "front"]) };
+    // Read per folder, so switching it off stops a run in progress.
+    let keep = async || anyhow::Ok(setting(db, OVERRIDE_IMAGES).await?.as_deref() != Some("on") && has_image(dir, stems)?);
+    if keep().await? {
+        return Ok(false);
+    }
+    let data = if is_artist { load_photo(db, id).await? } else { load_cover(db, id).await? };
+    let Some(data) = data else { return Ok(false) };
+    let Some(ct) = image_type(&data) else { return Ok(false) };
+    let file = dir.join(format!("{stem}.{}", if ct == "image/png" { "png" } else { "jpg" }));
+    // Checked again: the fetch can take a while and the user may have added an image meanwhile.
+    if std::fs::read(&file).is_ok_and(|old| old == data) || keep().await? {
+        return Ok(false);
+    }
+    replace_image(&[dir.to_path_buf()], stem, ct, &data)?;
+    Ok(true)
 }
 
 /// Sets the album cover from a picked release (`choice`) or an uploaded `file`; with `write`, also replaces
@@ -1615,6 +1719,7 @@ pub(crate) async fn run_scan(db: &PgPool) -> anyhow::Result<()> {
     tracing::info!("library scan: {msg}");
     set_setting(db, "library.last_scan", &msg).await?;
     fill_tracklists(db.clone());
+    write_images(db.clone());
     result
 }
 
@@ -2687,6 +2792,39 @@ fn slug_id(seg: &str) -> Option<i64> {
 #[cfg(test)]
 mod slug_tests {
     use super::*;
+
+    #[test]
+    fn image_dirs_skips_root_and_shared_folders() {
+        let id = uuid::Uuid::from_u128;
+        let f = |p: &str, album, artist| (format!("/m/{p}"), id(album), id(artist));
+        let files = [
+            f("loose.flac", 1, 10),
+            f("A/One/1.flac", 1, 10),
+            f("A/One/2.flac", 1, 10),
+            f("A/Two/CD 01/1.flac", 2, 10),
+            f("Mixed/1.flac", 3, 11),
+            f("Mixed/2.flac", 4, 11),
+            f("Mixed/3.flac", 3, 11),
+            f("Genre/X/1.flac", 5, 12),
+            f("Genre/Y/1.flac", 6, 13),
+        ];
+        let got: Vec<_> = super::image_dirs("/m/".as_ref(), &files).into_iter().map(|(d, a, i)| (d.display().to_string(), a, i)).collect();
+        let want = [("/m/A", true, 10), ("/m/A/One", false, 1), ("/m/A/Two/CD 01", false, 2), ("/m/Genre/X", false, 5), ("/m/Genre/Y", false, 6)];
+        assert_eq!(got, want.map(|(d, a, i)| (d.to_string(), a, id(i))));
+    }
+
+    #[test]
+    fn has_image_finds_existing_images() {
+        let d = std::env::temp_dir().join(format!("zuppa-cover-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("01 Song.flac"), b"x").unwrap();
+        assert!(!super::has_image(&d, &["cover", "folder"]).unwrap());
+        std::fs::write(d.join("Folder.JPG"), b"x").unwrap();
+        assert!(super::has_image(&d, &["cover", "folder"]).unwrap());
+        assert!(!super::has_image(&d, &["artist"]).unwrap());
+        std::fs::remove_dir_all(&d).unwrap();
+        assert!(super::has_image(&d, &["cover"]).is_err());
+    }
 
     #[test]
     fn image_type_checks_magic_bytes() {
