@@ -31,7 +31,7 @@ Add a release by hand so it can be searched, downloaded and imported before Musi
 
 - Editing official items, or moving an album to another artist.
 - MCP token permission levels, or deleting files through MCP.
-- Linking a custom artist to its official entry: names alone are too ambiguous.
+- Linking a custom artist to its official entry automatically: names alone are too ambiguous, so the user picks the entry.
 
 ## Known limit
 
