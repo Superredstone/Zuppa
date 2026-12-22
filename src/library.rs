@@ -849,6 +849,7 @@ pub(crate) async fn refresh(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, u64
     for g in groups {
         let gid = Uuid::parse_str(&g.id)?;
         keep.push(gid);
+        adopt_custom(&mut tx, id, gid, &g.title, g.primary_type.as_deref().unwrap_or_default()).await?;
         // xmax = 0 only on a fresh insert. A group already held by another artist is left alone.
         // A new album comes in monitored when the artist has monitor_new on and the album passes its type filter.
         let inserted: Option<bool> = sqlx::query_scalar(concat!(
@@ -884,6 +885,42 @@ pub(crate) async fn refresh(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, u64
     .rows_affected();
     tx.commit().await?;
     Ok((id, added, removed))
+}
+
+/// Turns the artist's custom album of the same type and title into the official album `gid`, unless that one is
+/// already here. The row stays, so files, downloads and monitoring do too; the official tracklist replaces the typed one.
+async fn adopt_custom(tx: &mut sqlx::PgConnection, artist: i64, gid: Uuid, title: &str, kind: &str) -> Result<(), sqlx::Error> {
+    let Some((id, old)) = sqlx::query_as::<_, (i64, Uuid)>(
+        "SELECT id, mbid FROM release_groups
+         WHERE artist_id = $1 AND custom AND primary_type = $4 AND norm_name(title) = norm_name($3) AND norm_name($3) <> ''
+           AND NOT EXISTS (SELECT 1 FROM release_groups WHERE mbid = $2)
+         ORDER BY id LIMIT 1",
+    )
+    .bind(artist)
+    .bind(gid)
+    .bind(title)
+    .bind(kind)
+    .fetch_optional(&mut *tx)
+    .await?
+    else {
+        return Ok(());
+    };
+    sqlx::query("UPDATE release_groups SET mbid = $2, custom = false, tracks_fetched = false WHERE id = $1")
+        .bind(id)
+        .bind(gid)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM tracks WHERE release_group_id = $1").bind(id).execute(&mut *tx).await?;
+    // An uploaded cover moves along, over one cached from a search; the "no cover" marker goes, so the official one loads.
+    let (from, to) = (format!("cover:{old}"), format!("cover:{gid}"));
+    sqlx::query("DELETE FROM images WHERE (key = $1 AND NOT manual) OR (key = $2 AND EXISTS (SELECT 1 FROM images WHERE key = $1 AND manual))")
+        .bind(&from)
+        .bind(&to)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE images SET key = $2 WHERE key = $1").bind(&from).bind(&to).execute(&mut *tx).await?;
+    tracing::info!("Custom album {title} is now listed by the metadata source");
+    Ok(())
 }
 
 /// Artists with a `fill_dates` retry waiting, so refreshes don't stack up more.
