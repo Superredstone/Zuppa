@@ -1038,7 +1038,7 @@ fn link_all(files: &[Planned]) -> anyhow::Result<()> {
                 std::fs::copy(&f.from, &f.to).with_context(|| format!("copying {} to {}", f.from, f.to.display()))?;
             }
             made.push(&f.to);
-            // Fix album and album artist to the MusicBrainz names; apply_one unlinks first, so the torrent's copy stays as it was.
+            // Fix album and album artist to the MusicBrainz names; apply_one writes to a copy, so the torrent's stays as it was.
             if !f.tags.is_empty() {
                 let row = library::PreviewRow { from: f.to.to_string_lossy().into_owned(), to: None, tags: f.tags.clone(), confidence: 1.0 };
                 library::apply_one(&row).with_context(|| format!("tagging {}", f.to.display()))?;

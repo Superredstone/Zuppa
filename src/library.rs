@@ -2682,7 +2682,10 @@ async fn apply(_: User, State(s): State<AppState>) -> Result<Response, AppError>
 }
 
 pub(crate) fn apply_one(r: &PreviewRow) -> anyhow::Result<()> {
-    use lofty::{config::WriteOptions, prelude::*, tag::Tag};
+    use lofty::{prelude::*, tag::Tag};
+    // One at a time, so two writes of the same song can't share its temporary file.
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let from = std::path::Path::new(&r.from);
     if let Some(to) = &r.to {
         anyhow::ensure!(!std::path::Path::new(to).exists(), "{to} already exists");
@@ -2709,10 +2712,6 @@ pub(crate) fn apply_one(r: &PreviewRow) -> anyhow::Result<()> {
             };
             tf.insert_tag(tag);
         }
-        break_hardlink(from)?;
-        if tf.file_type() == lofty::file::FileType::Mpeg {
-            strip_leading_padding(from)?;
-        }
         let tag = tf.primary_tag_mut().context("no tag")?;
         for (key, new) in tags {
             // APE and Vorbis can hold a year beside the date; drop it so the two can't disagree.
@@ -2729,7 +2728,7 @@ pub(crate) fn apply_one(r: &PreviewRow) -> anyhow::Result<()> {
             i.set_lang(lofty::tag::items::UNKNOWN_LANGUAGE);
             tag.push(i);
         }
-        tf.save_to_path(from, WriteOptions::default()).context("writing tags")?;
+        save_swapped(&tf, from)?;
     }
     if let Some(to) = &r.to {
         let to = std::path::Path::new(to);
@@ -2757,20 +2756,43 @@ fn tag_key(name: &str) -> anyhow::Result<lofty::tag::ItemKey> {
     })
 }
 
-/// Gives `path` its own copy of the data when it is hardlinked (e.g. imported from a seeding torrent),
-/// so writing tags doesn't change the torrent's files.
-fn break_hardlink(path: &std::path::Path) -> anyhow::Result<()> {
-    use std::os::unix::fs::MetadataExt;
-    if std::fs::metadata(path)?.nlink() > 1 {
-        let tmp = path.with_extension("zuppa-tmp");
-        std::fs::copy(path, &tmp).context("copying hardlinked file")?;
-        std::fs::rename(&tmp, path).context("replacing hardlinked file")?;
+/// Saves the tags to a copy beside `path` and swaps it in once it is on disk and reads back whole. So a failure or
+/// a crash leaves the song as it was, and a hardlinked copy (e.g. a seeding torrent's) never changes.
+fn save_swapped(tf: &lofty::file::TaggedFile, path: &std::path::Path) -> anyhow::Result<()> {
+    use lofty::{config::WriteOptions, prelude::*, probe::Probe};
+    use std::os::unix::fs::{MetadataExt, chown};
+    // After the whole name, so that x.flac and x.mp3 differ and scans, which go by extension, skip it.
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".zuppa-tmp");
+    let tmp = std::path::Path::new(&tmp);
+    let res = (|| {
+        std::fs::copy(path, tmp).context("copying the song")?;
+        // The mode came along. Owner and group are best effort: only root may set any.
+        let old = std::fs::metadata(path)?;
+        let _ = chown(tmp, None, Some(old.gid()));
+        let _ = chown(tmp, Some(old.uid()), None);
+        if tf.file_type() == lofty::file::FileType::Mpeg {
+            strip_leading_padding(tmp)?;
+        }
+        tf.save_to_path(tmp, WriteOptions::default()).context("writing tags")?;
+        std::fs::File::open(tmp)?.sync_all().context("writing to disk")?;
+        // lofty's Ogg writer silently drops everything after a page it can't parse.
+        let saved = Probe::open(tmp)
+            .and_then(|p| p.set_file_type(tf.file_type()).read())
+            .context("The song was left as it was: it can't be read with the new tags")?;
+        anyhow::ensure!(
+            saved.properties().duration() + std::time::Duration::from_secs(1) >= tf.properties().duration(),
+            "The song was left as it was: saving its tags would cut off part of the audio"
+        );
+        std::fs::rename(tmp, path).context("replacing the song")
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(tmp);
     }
-    Ok(())
+    res
 }
 
 /// Drops NUL bytes before an MP3's first frame: lofty sniffs the content when writing and can't tell the format otherwise.
-/// Call only after break_hardlink, so the torrent's copy is untouched.
 fn strip_leading_padding(path: &std::path::Path) -> anyhow::Result<()> {
     let data = std::fs::read(path).context("reading file")?;
     let n = data.iter().take_while(|b| **b == 0).count();
@@ -3109,6 +3131,59 @@ pub(crate) mod tests {
         assert_eq!((t.track, t.year.as_deref()), (Some(3), Some("2001")));
         let tag = f.primary_tag().unwrap();
         assert_eq!((tag.genre().as_deref(), tag.comment().as_deref()), (Some("Pop"), Some("hello")));
+    }
+
+    /// Opus with five one-second audio pages and `junk` before the third; lofty's writer drops all that follows junk.
+    fn write_opus(p: &std::path::Path, junk: &[u8]) {
+        let page = |flag: u8, seconds: u64, seq: u32, content: &[u8]| {
+            let mut b = b"OggS\0".to_vec();
+            b.push(flag);
+            b.extend((seconds * 48000).to_le_bytes());
+            b.extend(1u32.to_le_bytes()); // stream
+            b.extend(seq.to_le_bytes());
+            b.extend([0; 4]); // checksum, not verified
+            b.extend([1, content.len() as u8]);
+            b.extend(content);
+            b
+        };
+        let mut f = page(2, 0, 0, b"OpusHead\x01\x01\0\0\x80\xBB\0\0\0\0\0");
+        f.extend(page(0, 0, 1, b"OpusTags\0\0\0\0\0\0\0\0"));
+        for i in 1..=5 {
+            if i == 3 {
+                f.extend(junk);
+            }
+            f.extend(page(0, i, i as u32 + 1, &[0; 100]));
+        }
+        std::fs::write(p, f).unwrap();
+    }
+
+    #[test]
+    fn apply_one_swaps_in_a_checked_copy() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("zuppa-swap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (p, torrent) = (dir.join("x.opus"), dir.join("torrent.opus"));
+        let run = |junk: &[u8]| {
+            let _ = std::fs::remove_file(&torrent);
+            write_opus(&p, junk);
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o640)).unwrap();
+            std::fs::hard_link(&p, &torrent).unwrap();
+            let before = std::fs::read(&p).unwrap();
+            let tags = vec![("Title", String::new(), "New".into())];
+            let res = super::apply_one(&super::PreviewRow { from: p.to_str().unwrap().into(), to: None, tags, confidence: 1.0 });
+            assert_eq!(std::fs::read(&torrent).unwrap(), before);
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "temporary file left behind");
+            assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o640);
+            (res, std::fs::read(&p).unwrap() == before)
+        };
+        let (saved, _) = run(b"");
+        let title = super::read_tags(&p).title;
+        let (refused, unchanged) = run(b"junk");
+        std::fs::remove_dir_all(&dir).unwrap();
+        saved.unwrap();
+        assert_eq!(title.as_deref(), Some("New"));
+        assert!(refused.expect_err("lost audio").to_string().contains("left as it was"));
+        assert!(unchanged);
     }
 
     pub(crate) fn write_wav(p: &std::path::Path) {
