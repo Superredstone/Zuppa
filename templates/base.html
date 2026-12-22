@@ -18,8 +18,10 @@
   <style>
     html { scrollbar-gutter: stable; } /* no sideways jump when a page gains a scrollbar */
     .image img { object-fit: cover; height: 100%; } /* covers fill their square without stretching */
+    img[data-src]:not([src]) { visibility: hidden; } /* waiting to load: no empty-image outline */
     .text-break { word-break: break-all; }
     .card.is-equal { height: 100%; display: flex; flex-direction: column; } .card.is-equal .card-content { flex-grow: 1; } /* same-size cards in a grid row */
+    .skip-offscreen { content-visibility: auto; contain-intrinsic-size: auto 22rem; } /* long card grids: the browser skips cards far from view; 22rem is a guess until a card is first shown */
     .one-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .combo .dropdown-menu { width: 100%; } .combo .dropdown-content { max-height: 18rem; overflow: hidden auto; } .combo .dropdown-item { white-space: normal; } .combo .dropdown-item[data-id] { cursor: pointer; } /* review album picker */
     .table-fixed { table-layout: fixed; }
