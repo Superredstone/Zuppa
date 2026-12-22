@@ -1254,7 +1254,15 @@ struct AlbumPage {
     missing: usize,
     imported: usize,
     tracklist_error: bool,
+    /// (disc, position) of songs added by hand.
+    custom_songs: Vec<(i32, i32)>,
     source: &'static str,
+}
+
+impl AlbumPage {
+    fn custom_song(&self, t: &TrackRow) -> Option<(i32, i32)> {
+        t.disc.zip(t.track).filter(|k| self.custom_songs.contains(k))
+    }
 }
 
 /// Pairs tracks with files by MusicBrainz recording ID, else by disc and track number.
@@ -1332,7 +1340,8 @@ async fn album(
         "imported" => rows.retain(|r| r.file.is_some()),
         _ => {}
     }
-    render(AlbumPage { user: Some(user), artist_id, artist, album, rows, show: q.show, missing, imported, tracklist_error , source: metadata::source_name(&s.db).await? })
+    let custom_songs = sqlx::query_as("SELECT disc, position FROM tracks WHERE release_group_id = $1 AND custom").bind(id).fetch_all(&s.db).await?;
+    render(AlbumPage { user: Some(user), artist_id, artist, album, rows, show: q.show, missing, imported, tracklist_error, custom_songs, source: metadata::source_name(&s.db).await? })
 }
 
 #[derive(Template)]
