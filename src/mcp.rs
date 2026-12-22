@@ -36,6 +36,7 @@ struct TokenView {
     created: String,
     expires: String,
     expired: bool,
+    read_only: bool,
     last_used: String,
 }
 
@@ -51,20 +52,21 @@ struct Page {
 }
 
 async fn show(user: User, s: &AppState, headers: &HeaderMap, created: Option<String>, error: Option<&'static str>) -> Result<Response, AppError> {
-    type Row = (i64, String, chrono::DateTime<chrono::Utc>, Option<chrono::DateTime<chrono::Utc>>, Option<chrono::DateTime<chrono::Utc>>);
-    let rows: Vec<Row> = sqlx::query_as("SELECT id, name, created_at, expires_at, last_used_at FROM mcp_tokens ORDER BY id")
+    type Row = (i64, String, chrono::DateTime<chrono::Utc>, Option<chrono::DateTime<chrono::Utc>>, Option<chrono::DateTime<chrono::Utc>>, bool);
+    let rows: Vec<Row> = sqlx::query_as("SELECT id, name, created_at, expires_at, last_used_at, read_only FROM mcp_tokens ORDER BY id")
         .fetch_all(&s.db)
         .await?;
     let now = chrono::Utc::now();
     let day = |t: chrono::DateTime<chrono::Utc>| t.format("%Y-%m-%d").to_string();
     let tokens = rows
         .into_iter()
-        .map(|(id, name, created, expires, used)| TokenView {
+        .map(|(id, name, created, expires, used, read_only)| TokenView {
             id,
             name,
             created: day(created),
             expires: expires.map(day).unwrap_or_else(|| "Never".into()),
             expired: expires.is_some_and(|e| e <= now),
+            read_only,
             last_used: used.map(|u| u.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_else(|| "Never".into()),
         })
         .collect();
@@ -81,6 +83,8 @@ struct NewToken {
     name: String,
     #[serde(default)]
     expires: String,
+    /// Checkbox: present only when ticked.
+    read_only: Option<String>,
 }
 
 async fn create(user: User, State(s): State<AppState>, headers: HeaderMap, Form(f): Form<NewToken>) -> Result<Response, AppError> {
@@ -97,10 +101,11 @@ async fn create(user: User, State(s): State<AppState>, headers: HeaderMap, Form(
     }
     // Two v4 UUIDs: 244 random bits.
     let token = format!("zuppa_{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
-    sqlx::query("INSERT INTO mcp_tokens (name, token, expires_at) VALUES ($1, $2, $3)")
+    sqlx::query("INSERT INTO mcp_tokens (name, token, expires_at, read_only) VALUES ($1, $2, $3, $4)")
         .bind(name)
         .bind(&token)
         .bind(expires)
+        .bind(f.read_only.is_some())
         .execute(&s.db)
         .await?;
     tracing::info!("MCP token {name} created");
@@ -114,29 +119,28 @@ async fn remove(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Resu
 
 // ---- JSON-RPC endpoint ----
 
-/// True if the bearer token exists and has not expired; records its use.
-async fn authorized(s: &AppState, headers: &HeaderMap) -> sqlx::Result<bool> {
+/// Whether the bearer token is read-only, or None if it doesn't exist or has expired; records its use.
+async fn authorized(s: &AppState, headers: &HeaderMap) -> sqlx::Result<Option<bool>> {
     let Some(token) = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .filter(|t| !t.is_empty())
     else {
-        return Ok(false);
+        return Ok(None);
     };
-    let hit = sqlx::query(
-        "UPDATE mcp_tokens SET last_used_at = now() WHERE token = $1 AND (expires_at IS NULL OR expires_at > now())",
+    sqlx::query_scalar(
+        "UPDATE mcp_tokens SET last_used_at = now() WHERE token = $1 AND (expires_at IS NULL OR expires_at > now()) RETURNING read_only",
     )
     .bind(token.trim())
-    .execute(&s.db)
-    .await?;
-    Ok(hit.rows_affected() == 1)
+    .fetch_optional(&s.db)
+    .await
 }
 
 async fn rpc(State(s): State<AppState>, headers: HeaderMap, Json(req): Json<Value>) -> Result<Response, AppError> {
-    if !authorized(&s, &headers).await? {
+    let Some(read_only) = authorized(&s, &headers).await? else {
         return Ok((StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Bearer")], "Invalid or expired token").into_response());
-    }
+    };
     let Some(id) = req.get("id").cloned() else {
         // Notifications (e.g. notifications/initialized) get no reply body.
         return Ok(StatusCode::ACCEPTED.into_response());
@@ -153,7 +157,10 @@ async fn rpc(State(s): State<AppState>, headers: HeaderMap, Json(req): Json<Valu
             }))
         }
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tools() })),
+        "tools/list" => Ok(json!({ "tools": allowed_tools(read_only) })),
+        "tools/call" if !allowed(read_only, params["name"].as_str().unwrap_or_default()) => {
+            Ok(json!({ "content": [{ "type": "text", "text": "This token is read-only, so it can't use this tool." }], "isError": true }))
+        }
         "tools/call" => Ok(call(&s, params["name"].as_str().unwrap_or_default(), &params["arguments"]).await),
         m => Err(json!({ "code": -32601, "message": format!("Method not found: {m}") })),
     };
@@ -162,6 +169,17 @@ async fn rpc(State(s): State<AppState>, headers: HeaderMap, Json(req): Json<Valu
         Err(e) => json!({ "jsonrpc": "2.0", "id": id, "error": e }),
     };
     Ok(Json(body).into_response())
+}
+
+/// The tools a token can use: all, or only those marked `readOnlyHint`.
+fn allowed_tools(read_only: bool) -> Vec<Value> {
+    let Value::Array(mut all) = tools() else { unreachable!("tools() is an array") };
+    all.retain(|t| !read_only || t["annotations"]["readOnlyHint"] == true);
+    all
+}
+
+fn allowed(read_only: bool, name: &str) -> bool {
+    !read_only || allowed_tools(true).iter().any(|t| t["name"] == name)
 }
 
 fn tools() -> Value {
@@ -550,6 +568,15 @@ mod tests {
                 assert!(schema["properties"].get(r.as_str().unwrap()).is_some(), "{} requires unknown {r}", t["name"]);
             }
         }
+    }
+
+    #[test]
+    fn read_only_tokens_cannot_change_anything() {
+        let names: Vec<_> = allowed_tools(true).iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect();
+        // A new tool must be added here on purpose before a read-only token can use it.
+        assert_eq!(names, ["list_artists", "list_albums", "list_songs", "wanted", "downloads", "find_official_artist", "find_official_album", "list_releases"]);
+        assert!(allowed(true, "wanted") && !allowed(true, "grab_release") && !allowed(true, "no_such_tool"));
+        assert!(allowed(false, "grab_release"));
     }
 
     #[test]

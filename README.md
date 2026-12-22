@@ -162,7 +162,7 @@ Create a token under **Settings → MCP access** and point your assistant at `ht
 | `edit_custom_artist`, `edit_custom_album`, `edit_custom_song` | Change custom items |
 | `remove_custom_artist`, `remove_custom_album`, `remove_custom_song` | Remove custom items |
 
-Every token can use every tool. None can delete files, and official items can't be edited or removed. An artist that still has albums, or an album with an unfinished download, is not removed.
+A **read-only** token only gets the tools that change nothing (the `list_*` and `find_*` tools, `wanted` and `downloads`); any other token can use every tool. None can delete files, and official items can't be edited or removed. An artist that still has albums, or an album with an unfinished download, is not removed.
 
 ## 💡 Design notes
 
@@ -220,7 +220,7 @@ Config from env vars (`DATABASE_URL`, `LIBRARY_PATH`, ...); everything else in t
 - [x] **Extras:** file watching (`notify`) for manual drops into the library (finished downloads are found by polling the clients every 30s), cover art and artist photos saved into library folders that have none (or always, with a setting).
 - [x] **Custom items:** artists, albums, singles and songs added by hand before MusicBrainz lists them; they can be edited and removed, a custom album becomes the official one once a refresh finds it, and a custom artist can be linked to its official entry.
 - [x] **Release calendar:** monitored albums by month, plus an iCal feed.
-- [x] **MCP server:** AI assistants can read the library, add official artists and albums, set monitoring, search for albums, pick releases, retry downloads, and add, edit and remove custom items, with tokens that can expire.
+- [x] **MCP server:** AI assistants can read the library, add official artists and albums, set monitoring, search for albums, pick releases, retry downloads, and add, edit and remove custom items, with tokens that can expire or be read-only.
 
 Milestones 2–4 already make Zuppa useful as a tagger/organizer without downloading.
 
