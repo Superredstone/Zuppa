@@ -175,8 +175,10 @@ struct DownloadRow {
     album: String,
     artist_id: i64,
     artist: String,
+    title: String,
     state: String,
     message: String,
+    added_at: chrono::DateTime<chrono::Utc>,
 }
 
 #[derive(Template)]
@@ -193,26 +195,65 @@ struct DownloadsList {
     errors: Vec<String>,
 }
 
-/// htmx fragment, polled every 3s by the page.
-async fn list(_: User, State(s): State<AppState>, axum::extract::Query(lq): axum::extract::Query<ListQuery>) -> Result<Response, AppError> {
-    let (torrents, mut errors) = all_items(&s.db).await?;
-    if errors.is_empty() && ClientRow::enabled(&s.db).await?.is_empty() {
+/// What the clients hold with its `downloads` row, the rows no client holds any more, and problems to show.
+async fn tracked(db: &PgPool) -> anyhow::Result<(Vec<(Torrent, Option<DownloadRow>)>, Vec<DownloadRow>, Vec<String>)> {
+    let (torrents, mut errors) = all_items(db).await?;
+    if errors.is_empty() && ClientRow::enabled(db).await?.is_empty() {
         errors.push("No download client is set up; add one under Download clients.".into());
     }
     let rows: Vec<DownloadRow> = sqlx::query_as(
-        "SELECT d.id, r.id AS album_id, r.title AS album, a.id AS artist_id, a.name AS artist, d.state, d.message
+        "SELECT d.id, r.id AS album_id, r.title AS album, a.id AS artist_id, a.name AS artist, d.title, d.state, d.message, d.added_at
          FROM downloads d JOIN release_groups r ON r.id = d.release_group_id JOIN artists a ON a.id = r.artist_id",
     )
-    .fetch_all(&s.db)
+    .fetch_all(db)
     .await?;
     let mut rows: HashMap<i64, DownloadRow> = rows.into_iter().map(|r| (r.id, r)).collect();
-    let all: Vec<_> = torrents
+    let all = torrents
         .into_iter()
         .map(|(_, t)| {
             let row = t.download_id().and_then(|id| rows.remove(&id));
             (t, row)
         })
         .collect();
+    Ok((all, rows.into_values().collect(), errors))
+}
+
+/// The 50 newest downloads for MCP, with live progress from the clients. A filter (the page's syntax)
+/// needs that live state, so it leaves out downloads no client holds any more.
+pub(crate) async fn overview(db: &PgPool, filter: &str) -> anyhow::Result<serde_json::Value> {
+    const MAX: usize = 50;
+    let (held, gone, errors) = tracked(db).await?;
+    let mut all: Vec<(Option<Torrent>, Option<DownloadRow>)> = if filter.trim().is_empty() {
+        held.into_iter().map(|(t, d)| (Some(t), d)).chain(gone.into_iter().map(|d| (None, Some(d)))).collect()
+    } else {
+        let f = Filter::parse(filter);
+        held.into_iter().filter(|(t, d)| f.matches(t, d.as_ref())).map(|(t, d)| (Some(t), d)).collect()
+    };
+    all.sort_by_key(|(_, d)| std::cmp::Reverse(d.as_ref().map(|d| d.id)));
+    let found = all.len();
+    let downloads: Vec<_> = all.iter().take(MAX).map(|(t, d)| describe(t.as_ref(), d.as_ref())).collect();
+    Ok(serde_json::json!({ "found": found, "downloads": downloads, "errors": errors }))
+}
+
+fn describe(t: Option<&Torrent>, d: Option<&DownloadRow>) -> serde_json::Value {
+    let mut out = serde_json::json!({});
+    if let Some(d) = d {
+        out = serde_json::json!({ "download_id": d.id, "album_id": d.album_id, "artist": d.artist, "album": d.album, "title": d.title,
+                                  "state": d.state, "message": d.message, "added_at": d.added_at.to_rfc3339() });
+    }
+    if let Some(t) = t {
+        out["client"] = serde_json::json!({ "name": t.client, "item": t.name, "status": t.status(), "progress_percent": t.percent(),
+                                            "size": human_bytes(t.size), "speed": format!("{}/s", human_bytes(t.dlspeed)) });
+        if !t.done() {
+            out["client"]["time_left"] = human_eta(t.eta).into();
+        }
+    }
+    out
+}
+
+/// htmx fragment, polled every 3s by the page.
+async fn list(_: User, State(s): State<AppState>, axum::extract::Query(lq): axum::extract::Query<ListQuery>) -> Result<Response, AppError> {
+    let (all, _, errors) = tracked(&s.db).await?;
     let count = |q: &str| {
         let f = Filter::parse(q);
         all.iter().filter(|(t, d)| f.matches(t, d.as_ref())).count()
@@ -1146,7 +1187,7 @@ mod tests {
             name: name.into(), progress, size, state: state.into(), dlspeed: 0, eta: 0,
             tags: String::new(), content_path: String::new(), hash: String::new(), client: "qBittorrent".into(),
         };
-        let d = |state: &str| DownloadRow { id: 1, album_id: 1, album: "The Wall".into(), artist_id: 1, artist: "Pink Floyd".into(), state: state.into(), message: String::new() };
+        let d = |state: &str| DownloadRow { title: String::new(), added_at: chrono::DateTime::UNIX_EPOCH, id: 1, album_id: 1, album: "The Wall".into(), artist_id: 1, artist: "Pink Floyd".into(), state: state.into(), message: String::new() };
         let a = t("PF - The Wall [FLAC]", "downloading", 600 << 20, 0.5);
         let b = t("Other", "error", 2 << 30, 0.1);
         let m = |q: &str, t: &Torrent, d: Option<&DownloadRow>| Filter::parse(q).matches(t, d);

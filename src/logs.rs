@@ -190,6 +190,15 @@ async fn rows(db: &PgPool, f: &Filter) -> Result<Vec<Row>, sqlx::Error> {
     .await
 }
 
+/// A page of log entries for MCP, newest first.
+pub(crate) async fn entries(db: &PgPool, level: String, q: String, before: Option<i64>) -> Result<serde_json::Value, sqlx::Error> {
+    Ok(rows(db, &Filter { level, q, before })
+        .await?
+        .iter()
+        .map(|r| serde_json::json!({ "id": r.id, "time": r.time(), "level": r.level, "source": r.target, "message": r.message }))
+        .collect())
+}
+
 #[derive(Template)]
 #[template(path = "logs.html")]
 struct LogsPage {

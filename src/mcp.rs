@@ -14,8 +14,9 @@ use serde_json::{Value, json};
 use crate::{
     AppError, AppState,
     auth::User,
+    calendar,
     custom::{self, AlbumForm, ArtistForm, SongForm},
-    downloads, library, metadata, render,
+    downloads, library, logs, metadata, render, wanted,
 };
 
 const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -193,6 +194,11 @@ fn tools() -> Value {
             props.iter().map(|(n, t, d)| (n.to_string(), json!({ "type": t, "description": d }))).collect();
         json!({ "type": "object", "properties": props, "required": required })
     };
+    // `schema` plus an argument with fixed options.
+    let options = |mut schema: Value, key: &str, options: &[&str], what: &str| {
+        schema["properties"][key] = json!({ "type": "string", "enum": options, "description": what });
+        schema
+    };
     // `args` plus the two monitoring arguments.
     let monitoring = |props: &[(&str, &str, &str)], required: &[&str], new: &str| {
         let mut schema = args(props, required);
@@ -210,8 +216,15 @@ fn tools() -> Value {
         { "name": "list_artists", "description": "Artists in Zuppa with album, monitored and wanted counts. `custom` ones were added by hand.", "inputSchema": none, "annotations": { "readOnlyHint": true } },
         { "name": "list_albums", "description": "An artist's albums: id, title, type, release date, monitored, file count. `custom` ones were added by hand.", "inputSchema": id("artist_id", "Artist id from list_artists"), "annotations": { "readOnlyHint": true } },
         { "name": "list_songs", "description": "An album's tracklist: disc, number, title, length. `custom` ones were added by hand.", "inputSchema": args(&[ALBUM], &["album_id"]), "annotations": { "readOnlyHint": true } },
-        { "name": "wanted", "description": "Monitored, released albums with no files yet.", "inputSchema": none, "annotations": { "readOnlyHint": true } },
-        { "name": "downloads", "description": "The 50 most recent downloads with their state and message.", "inputSchema": none, "annotations": { "readOnlyHint": true } },
+        { "name": "wanted", "description": "Monitored albums that need something, with their status and why: missing (released, no files yet), upgrades (files below the quality target) or incomplete (some tracks missing).",
+          "inputSchema": options(args(&[], &[]), "tab", &wanted::TABS, "missing if left out"), "annotations": { "readOnlyHint": true } },
+        { "name": "downloads", "description": "The 50 most recent downloads with their import state and message, and live progress under `client` while a download client still has them.",
+          "inputSchema": args(&[("filter", "string", "Only downloads a client still has that match every term, e.g. `artist:\"pink floyd\" status:stalled -import:imported size:>1gb`. Keys: name, artist, album, client, status (active, done, attention, error, stalled...), import (waiting, review, upgrade, imported, failed, none), size, progress, speed. Plain words match any name, - excludes, a repeated key means or.")], &[]), "annotations": { "readOnlyHint": true } },
+        { "name": "calendar", "description": "Monitored albums released today or later, by date. A year or month alone means the exact date isn't announced.", "inputSchema": none, "annotations": { "readOnlyHint": true } },
+        { "name": "logs", "description": "Zuppa's log, newest first, up to 100 entries. Use it to find out why something failed.",
+          "inputSchema": options(args(&[("query", "string", "Only messages containing this text"), ("before", "integer", "For older entries: the smallest id already seen")], &[]),
+                                 "level", &LEVELS, "Least severe level to include; info (everything) if left out"), "annotations": { "readOnlyHint": true } },
+        { "name": "list_files", "description": "An album's files on disk: path, size, quality, track, and how sure the match to the album is.", "inputSchema": args(&[ALBUM], &["album_id"]), "annotations": { "readOnlyHint": true } },
         { "name": "search_album", "description": "Search indexers for an album now and send the best result to a download client. Returns what happened.", "inputSchema": id("album_id", "Album id from list_albums or wanted"), "annotations": { "destructiveHint": false } },
         { "name": "search_wanted", "description": "Start searching for every wanted album in the background, sending each one's best result to a download client. Can take long and download a lot, so only when the user asked for all of them. Call it again to see the progress; wanted and downloads show the outcome.", "inputSchema": none, "annotations": { "destructiveHint": false } },
         { "name": "find_official_artist", "description": "Search the online music database for artists by name. Returns the artist_mbid that add_official_artist needs.",
@@ -333,6 +346,67 @@ fn remember(r: Listed) {
 /// Title and link of a release listed for this album.
 fn listed(album: i64, id: uuid::Uuid) -> Option<(String, String)> {
     LISTED.lock().unwrap().iter().find(|r| r.id == id && r.album == album).map(|r| (r.title.clone(), r.link.clone()))
+}
+
+/// An optional argument that must be one of `options`, the first one if left out.
+fn choice(args: &Value, key: &str, options: &[&'static str]) -> Result<&'static str, String> {
+    let Some(v) = text(args, key)? else { return Ok(options[0]) };
+    options.iter().copied().find(|o| *o == v).ok_or_else(|| format!("{key} must be one of: {}", options.join(", ")))
+}
+
+const LEVELS: [&str; 3] = ["info", "warn", "error"];
+
+/// Shows what the Wanted, Downloads, Calendar, Logs and album pages show.
+async fn read_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, String> {
+    let db = &s.db;
+    let e = |e: anyhow::Error| format!("{e:#}");
+    let sql = |e: sqlx::Error| e.to_string();
+    match name {
+        "wanted" => wanted::overview(db, choice(args, "tab", &wanted::TABS)?).await.map_err(e),
+        "downloads" => downloads::overview(db, &text(args, "filter")?.unwrap_or_default()).await.map_err(e),
+        "calendar" => calendar::upcoming(db).await.map_err(sql),
+        "logs" => {
+            let before = if args["before"].is_null() { None } else { Some(id(args, "before")?) };
+            logs::entries(db, choice(args, "level", &LEVELS)?.into(), text(args, "query")?.unwrap_or_default(), before).await.map_err(sql)
+        }
+        "list_files" => {
+            let album = id(args, "album_id")?;
+            album_exists(db, album).await?;
+            let quality = crate::settings::active_quality(db).await.map_err(sql)?;
+            let files: Vec<FileRow> = sqlx::query_as(
+                "SELECT path, size, format, bitrate, bit_depth, disc, track, title, match_confidence, manual_release_group_id IS NOT NULL AS confirmed
+                 FROM files WHERE release_group_id = $1 ORDER BY disc, track, path",
+            )
+            .bind(album)
+            .fetch_all(db)
+            .await
+            .map_err(sql)?;
+            Ok(files
+                .iter()
+                .map(|f| {
+                    json!({ "path": f.path, "size_mb": f.size / 1_048_576, "type": f.format, "bitrate_kbps": f.bitrate, "bit_depth": f.bit_depth,
+                            "quality": quality.file_format(&f.format, f.bitrate, f.bit_depth).map(|q| &q.name), "disc": f.disc, "number": f.track,
+                            "title": f.title, "match_percent": f.match_confidence.map(|c| (c * 100.0).round() as i32), "match_confirmed": f.confirmed })
+                })
+                .collect())
+        }
+        _ => official_tool(s, name, args).await,
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct FileRow {
+    path: String,
+    size: i64,
+    format: String,
+    bitrate: Option<i32>,
+    bit_depth: Option<i32>,
+    disc: Option<i32>,
+    track: Option<i32>,
+    title: Option<String>,
+    match_confidence: Option<f32>,
+    /// Pinned to the album by the user or an import, not guessed.
+    confirmed: bool,
 }
 
 const NO_ALBUM: &str = "No album has this album_id";
@@ -539,14 +613,6 @@ async fn call(s: &AppState, name: &str, args: &Value) -> Value {
                      FROM release_groups r WHERE r.artist_id = $1 ORDER BY r.first_release_date", Some(a)).await,
             None => Err("artist_id is required".into()),
         },
-        "wanted" => rows(s, "SELECT r.id, a.name AS artist, r.title, r.first_release_date, r.last_search_note
-                 FROM release_groups r JOIN artists a ON a.id = r.artist_id
-                 WHERE r.monitored AND r.first_release_date <> '' AND r.first_release_date <= to_char(now(), 'YYYY-MM-DD')
-                   AND NOT EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id)
-                 ORDER BY a.sort_name, r.first_release_date", None).await,
-        "downloads" => rows(s, "SELECT d.id, a.name AS artist, r.title AS album, d.title, d.state, d.message, d.added_at::text
-                 FROM downloads d JOIN release_groups r ON r.id = d.release_group_id JOIN artists a ON a.id = r.artist_id
-                 ORDER BY d.id DESC LIMIT 50", None).await,
         "search_album" => match args["album_id"].as_i64() {
             Some(album) => match album_exists(&s.db, album).await {
                 Ok(()) => downloads::search_album_now(&s.db, album).await.map(|note| json!(note)).map_err(|e| format!("{e:#}")),
@@ -554,7 +620,7 @@ async fn call(s: &AppState, name: &str, args: &Value) -> Value {
             },
             None => Err("album_id is required".into()),
         },
-        _ => official_tool(s, name, args).await,
+        _ => read_tool(s, name, args).await,
     };
     match out {
         Ok(v) => json!({ "content": [{ "type": "text", "text": v.to_string() }] }),
@@ -592,9 +658,16 @@ mod tests {
     fn read_only_tokens_cannot_change_anything() {
         let names: Vec<_> = allowed_tools(true).iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect();
         // A new tool must be added here on purpose before a read-only token can use it.
-        assert_eq!(names, ["list_artists", "list_albums", "list_songs", "wanted", "downloads", "find_official_artist", "find_official_album", "list_releases"]);
+        assert_eq!(names, ["list_artists", "list_albums", "list_songs", "wanted", "downloads", "calendar", "logs", "list_files", "find_official_artist", "find_official_album", "list_releases"]);
         assert!(allowed(true, "wanted") && !allowed(true, "grab_release") && !allowed(true, "no_such_tool"));
         assert!(allowed(false, "grab_release"));
+    }
+
+    #[test]
+    fn choices_default_to_the_first() {
+        assert_eq!(choice(&json!({}), "tab", &wanted::TABS), Ok("missing"));
+        assert_eq!(choice(&json!({ "tab": "upgrades" }), "tab", &wanted::TABS), Ok("upgrades"));
+        assert_eq!(choice(&json!({ "tab": "x" }), "tab", &wanted::TABS), Err("tab must be one of: missing, upgrades, incomplete".into()));
     }
 
     #[test]
