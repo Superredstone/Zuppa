@@ -143,12 +143,10 @@ async fn artists(user: User, State(s): State<AppState>, Query(sq): Query<SearchQ
     let album_search = sq.kind == "album";
     let (mut results, mut albums, mut error) = (Vec::new(), Vec::new(), None);
     if !q.is_empty() {
-        let lidarr = metadata::use_lidarr(&s.db).await?;
-        let found = match (album_search, lidarr) {
-            (true, true) => lidarr::search_albums(&q).await.map(|r| albums = r),
-            (true, false) => mb::search_albums(&q).await.map(|r| albums = r),
-            (false, true) => lidarr::search_artists(&q).await.map(|r| results = r),
-            (false, false) => mb::search_artists(&q).await.map(|r| results = r),
+        let found = if album_search {
+            metadata::search_albums(&s.db, &q).await.map(|r| albums = r)
+        } else {
+            metadata::search_artists(&s.db, &q).await.map(|r| results = r)
         };
         if let Err(e) = found {
             error = Some(format!("{e:#}"));
@@ -563,13 +561,19 @@ async fn set_photo(_: User, State(s): State<AppState>, Path(id): Path<i64>, form
 }
 
 async fn add_artist(_: User, State(s): State<AppState>, Form(f): Form<AddForm>) -> Result<Response, AppError> {
-    let (id, new) = insert_artist(&s.db, f.mbid).await?;
-    match_files(&s.db).await?;
+    let (id, _) = add_official_artist(&s.db, f.mbid, &f.monitor, f.monitor_new.is_some(), f.filter.parse()).await?;
+    Ok(Redirect::to(&format!("/artists/{id}")).into_response())
+}
+
+/// Adds an artist from the metadata source; true if it wasn't there yet.
+pub(crate) async fn add_official_artist(db: &PgPool, mbid: Uuid, monitor: &str, monitor_new: bool, filter: Filter) -> anyhow::Result<(i64, bool)> {
+    let (id, new) = insert_artist(db, mbid).await?;
+    match_files(db).await?;
     // Re-adding an artist already there keeps the monitoring chosen before.
     if new {
-        set_monitoring(&s.db, id, &f.monitor, f.monitor_new.is_some(), f.filter.parse()).await?;
+        set_monitoring(db, id, monitor, monitor_new, filter).await?;
     }
-    Ok(Redirect::to(&format!("/artists/{id}")).into_response())
+    Ok((id, new))
 }
 
 #[derive(Deserialize)]
@@ -581,19 +585,25 @@ struct AddAlbumForm {
 
 /// Adds the album's artist (if needed) and monitors just that album.
 async fn add_album(_: User, State(s): State<AppState>, Form(f): Form<AddAlbumForm>) -> Result<Response, AppError> {
-    let (artist, new) = insert_artist(&s.db, f.artist).await?;
-    if new && f.monitor_new.is_some() {
-        sqlx::query("UPDATE artists SET monitor_new = true WHERE id = $1").bind(artist).execute(&s.db).await?;
+    let (artist, album) = add_official_album(&s.db, f.artist, f.mbid, f.monitor_new.is_some()).await?;
+    // The album search and the artist's album list can disagree (e.g. a group credited to another artist): fall back to the artist.
+    Ok(Redirect::to(&album.map_or(format!("/artists/{artist}"), |id| format!("/albums/{id}"))).into_response())
+}
+
+/// Monitors an album from the metadata source, adding its artist first if needed. No album id: the artist's list lacks it.
+pub(crate) async fn add_official_album(db: &PgPool, artist: Uuid, mbid: Uuid, monitor_new: bool) -> anyhow::Result<(i64, Option<i64>)> {
+    let (artist, new) = insert_artist(db, artist).await?;
+    if new && monitor_new {
+        sqlx::query("UPDATE artists SET monitor_new = true WHERE id = $1").bind(artist).execute(db).await?;
     }
     let album: Option<i64> =
         sqlx::query_scalar("UPDATE release_groups SET monitored = true WHERE mbid = $1 AND artist_id = $2 RETURNING id")
-            .bind(f.mbid)
+            .bind(mbid)
             .bind(artist)
-            .fetch_optional(&s.db)
+            .fetch_optional(db)
             .await?;
-    match_files(&s.db).await?;
-    // The album search and the artist's album list can disagree (e.g. a group credited to another artist): fall back to the artist.
-    Ok(Redirect::to(&album.map_or(format!("/artists/{artist}"), |id| format!("/albums/{id}"))).into_response())
+    match_files(db).await?;
+    Ok((artist, album))
 }
 
 /// Adds the artist and its albums unless already added; returns its id and whether it was new.
@@ -629,7 +639,7 @@ struct FilterForm {
 }
 
 /// None keeps the artist's filter, Some(None) follows the default, Some(Some(..)) sets its own.
-type Filter = Option<Option<(Vec<String>, Vec<String>)>>;
+pub(crate) type Filter = Option<Option<(Vec<String>, Vec<String>)>>;
 
 impl FilterForm {
     fn parse(&self) -> Filter {
@@ -678,7 +688,7 @@ async fn monitor_artist(_: User, State(s): State<AppState>, Path(id): Path<i64>,
 /// Monitors the artist's albums picked by `option` (see `pick_monitored`), unmonitors the rest
 /// (an empty or unknown option leaves albums as they are), and sets `monitor_new` and the type filter
 /// (`None` keeps the saved one). Albums failing the type filter are never picked.
-async fn set_monitoring(
+pub(crate) async fn set_monitoring(
     db: &PgPool,
     artist: i64,
     option: &str,

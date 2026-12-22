@@ -29,7 +29,7 @@ Find music, download it through torrents (qBittorrent) or Soulseek (slskd), then
 - ✏️ **Rename templates** with live preview; dry-run before any file change
 - ⏱️ **Automatic search** for wanted albums (optional, off by default)
 - 📅 **Release calendar** for monitored albums, with an iCal feed
-- 🤖 **MCP server** so AI assistants can browse, search and manage custom items
+- 🤖 **MCP server** so AI assistants can browse, add, monitor, search and download music
 - 📚 **Scan and fix** an existing library; files dropped into it are picked up automatically
 
 ## 🚀 Quick start
@@ -152,7 +152,12 @@ Create a token under **Settings → MCP access** and point your assistant at `ht
 | Tools | What they do |
 |---|---|
 | `list_artists`, `list_albums`, `list_songs`, `wanted`, `downloads` | Read the library |
+| `find_official_artist`, `find_official_album` | Search the online music database |
+| `add_official_artist`, `add_official_album` | Add an artist, or one album with its artist |
+| `monitor_artist`, `monitor_album` | Choose what is monitored |
 | `search_album` | Search for an album now and download the best result |
+| `list_releases`, `grab_release` | See an album's search results and download a specific one |
+| `retry_download` | Give up on a download and search for another release |
 | `add_custom_artist`, `add_custom_album`, `add_custom_song` | Add what MusicBrainz doesn't list yet |
 | `edit_custom_artist`, `edit_custom_album`, `edit_custom_song` | Change custom items |
 | `remove_custom_artist`, `remove_custom_album`, `remove_custom_song` | Remove custom items |
@@ -215,7 +220,7 @@ Config from env vars (`DATABASE_URL`, `LIBRARY_PATH`, ...); everything else in t
 - [x] **Extras:** file watching (`notify`) for manual drops into the library (finished downloads are found by polling the clients every 30s), cover art and artist photos saved into library folders that have none (or always, with a setting).
 - [x] **Custom items:** artists, albums, singles and songs added by hand before MusicBrainz lists them; they can be edited and removed, a custom album becomes the official one once a refresh finds it, and a custom artist can be linked to its official entry.
 - [x] **Release calendar:** monitored albums by month, plus an iCal feed.
-- [x] **MCP server:** AI assistants can read the library, search for albums, and add, edit and remove custom items, with tokens that can expire.
+- [x] **MCP server:** AI assistants can read the library, add official artists and albums, set monitoring, search for albums, pick releases, retry downloads, and add, edit and remove custom items, with tokens that can expire.
 
 Milestones 2–4 already make Zuppa useful as a tagger/organizer without downloading.
 
