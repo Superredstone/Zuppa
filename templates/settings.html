@@ -2,80 +2,95 @@
 {% block title %}Settings · Zuppa{% endblock %}
 {% block content %}
 <h1 class="title">Settings</h1>
-<p class="subtitle is-6 has-text-grey">Metadata source, library folder, AcoustID and automatic search. Press Save to apply.</p>
-<div class="columns">
-  <div class="column is-two-thirds-tablet is-half-desktop">
-    {% if saved %}<template data-toast="success">Settings saved.</template>{% endif %}
-    <form method="post" action="/settings" class="box">
-      <p class="heading mb-3">Metadata</p>
-      <div class="field">
-        <label class="label">Artist and album source</label>
-        <div class="control">
-          <label class="radio is-block mb-2">
-            <input type="radio" name="source" value="musicbrainz" {% if source == "musicbrainz" %}checked{% endif %}>
-            <strong>MusicBrainz</strong>
-            <span class="help mt-0">Official API. Limited to one request per second; images come from Wikidata.</span>
-          </label>
-          <label class="radio is-block ml-0">
-            <input type="radio" name="source" value="lidarr" {% if source != "musicbrainz" %}checked{% endif %}>
-            <strong>Lidarr metadata server</strong>
-            <span class="help mt-0">api.lidarr.audio: MusicBrainz data with cached artist images, much faster. Run by the Lidarr project.</span>
-          </label>
+<p class="subtitle is-6 has-text-grey">Press Save to apply your changes.</p>
+{% if saved %}<template data-toast="success">Settings saved.</template>{% endif %}
+<form method="post" action="/settings">
+  <div class="columns is-desktop">
+    <div class="column">
+      <section class="box">
+        <h2 class="title is-5"><span class="icon-text"><span class="icon has-text-primary"><i class="fas fa-folder-open"></i></span><span>Library</span></span></h2>
+        <div class="field">
+          <label class="label" for="lib-path">Library folder</label>
+          <div class="control has-icons-left"><input class="input" id="lib-path" name="path" value="{{ path }}" required><span class="icon is-left"><i class="fas fa-folder"></i></span></div>
+          <p class="help">Scan it from the <a href="/library">Library</a> page.</p>
         </div>
-      </div>
-      <p class="heading mb-3 mt-5">Library</p>
-      <div class="field">
-        <label class="label" for="lib-path">Library folder</label>
-        <div class="control has-icons-left"><input class="input" id="lib-path" name="path" value="{{ path }}" required><span class="icon is-left"><i class="fas fa-folder"></i></span></div>
-        <p class="help">Scan it from the <a href="/library">Library</a> page.</p>
-      </div>
-      <div class="field">
-        <label class="label" for="acoustid">AcoustID API key</label>
-        <div class="control has-icons-left"><input class="input" id="acoustid" name="acoustid_key" type="password" autocomplete="off"
-               placeholder="{% if acoustid_key %}Saved; enter a new one to replace it{% else %}Optional{% endif %}"><span class="icon is-left"><i class="fas fa-fingerprint"></i></span></div>
-        <p class="help">Get one at acoustid.org/new-application to match untagged files by fingerprint.</p>
-      </div>
-      <div class="field">
-        <label class="checkbox"><input type="checkbox" name="override_images" {% if override_images %}checked{% endif %}> Always replace local images</label>
-        <p class="help">Zuppa adds a cover to album folders and a photo to artist folders that have none. With this on, it also replaces existing cover and artist files with the images it shows, starting when you save. Replaced files can't be recovered.</p>
-      </div>
-      <div class="field">
-        <label class="checkbox"><input type="checkbox" name="auto_search" {% if auto_search %}checked{% endif %}> Search for wanted albums automatically</label>
-        <p class="help">When turned on and then on the interval below, monitored, released albums with no files and no download get their best result allowed by the active quality profile sent to a download client.</p>
-      </div>
-      <div class="field">
-        <label class="label" for="search-hours">Automatic search interval (hours)</label>
-        <div class="control"><input class="input" id="search-hours" name="search_hours" type="number" min="1" value="{{ search_hours }}" required></div>
-      </div>
-      <div class="field">
-        <p class="help"><a href="/settings/quality"><span class="icon"><i class="fas fa-sliders"></i></span>Quality profiles</a> decide which formats searches pick and in what order.</p>
-      </div>
-      <p class="heading mb-3 mt-5">Release types</p>
-      <div class="field" id="default-types">
-        {% include "type_filter.html" %}
-        <p class="help">Which albums artists monitor, unless an artist has its own in its Monitor dialog. Applies on the next Monitor apply and to albums later refreshes find.</p>
-      </div>
-      <script>setTypeFilter(document.getElementById("default-types"), "{{ default_types }}", "{{ default_exclude }}");</script>
-      <p class="heading mb-3 mt-5">Downloads and matching</p>
-      <div class="field">
-        <label class="label" for="check-secs">Check download clients every (seconds)</label>
-        <div class="control"><input class="input" id="check-secs" name="check_secs" type="number" min="5" value="{{ check_secs }}" required></div>
+        <div class="field">
+          <label class="checkbox"><input type="checkbox" name="override_images" aria-describedby="override-help" {% if override_images %}checked{% endif %}> Always replace local images</label>
+          <p class="help" id="override-help">Zuppa always adds missing covers and artist photos. With this on, it also replaces existing ones, starting when you save. Replaced files can't be recovered.</p>
+        </div>
+      </section>
+      <section class="box">
+        <h2 class="title is-5"><span class="icon-text"><span class="icon has-text-primary"><i class="fas fa-fingerprint"></i></span><span>Metadata and matching</span></span></h2>
+        <div class="field" role="radiogroup" aria-labelledby="source-label">
+          <p class="label" id="source-label">Artist and album source</p>
+          <div class="control">
+            <label class="radio is-block mb-2">
+              <input type="radio" name="source" value="lidarr" {% if source != "musicbrainz" %}checked{% endif %}>
+              Lidarr metadata server
+              <span class="help mt-0">MusicBrainz data with artist images, much faster. Run by the Lidarr project.</span>
+            </label>
+            <label class="radio is-block ml-0">
+              <input type="radio" name="source" value="musicbrainz" {% if source == "musicbrainz" %}checked{% endif %}>
+              MusicBrainz
+              <span class="help mt-0">Official API, limited to one request per second. Images come from Wikidata.</span>
+            </label>
+          </div>
+        </div>
+        <div class="field">
+          <label class="label" for="acoustid">AcoustID API key</label>
+          <div class="control has-icons-left"><input class="input" id="acoustid" name="acoustid_key" type="password" autocomplete="off"
+                 placeholder="{% if acoustid_key %}Saved; enter a new one to replace it{% else %}Optional{% endif %}"><span class="icon is-left"><i class="fas fa-key"></i></span></div>
+          <p class="help">Matches untagged files by their sound. Get a key at acoustid.org/new-application.</p>
+        </div>
+        <div class="field">
+          <label class="label" for="review-below">Review matches below confidence</label>
+          <div class="control"><input class="input" style="width: 6rem" id="review-below" name="review_below" type="number" min="0" max="1" step="0.05" value="{{ review_below }}" required></div>
+          <p class="help">0 to 1. Weaker matches wait in the review queue and are left out of renaming.</p>
+        </div>
+      </section>
+      <section class="box">
+        <h2 class="title is-5"><span class="icon-text"><span class="icon has-text-primary"><i class="fas fa-circle-down"></i></span><span>Downloads</span></span></h2>
+        <label class="label" for="check-secs">Check download clients every</label>
+        <div class="field has-addons mb-0">
+          <div class="control"><input class="input" style="width: 6rem" id="check-secs" name="check_secs" type="number" min="5" value="{{ check_secs }}" required></div>
+          <div class="control"><span class="button is-static">seconds</span></div>
+        </div>
         <p class="help">Finished downloads are imported on the next check.</p>
-      </div>
-      <div class="field">
-        <label class="label" for="review-below">Review matches below confidence</label>
-        <div class="control"><input class="input" id="review-below" name="review_below" type="number" min="0" max="1" step="0.05" value="{{ review_below }}" required></div>
-        <p class="help">0 to 1. Weaker matches wait in the review queue and are left out of renaming.</p>
-      </div>
-      <p class="heading mb-3 mt-5">Updates</p>
-      <div class="field">
-        <label class="checkbox"><input type="checkbox" name="update_check" {% if update_check %}checked{% endif %}> Check GitHub for updates</label>
-        <p class="help">Every 6 hours, asks GitHub whether newer commits exist and shows a tag in the top bar. Builds made outside Docker never check.</p>
-      </div>
-      <div class="buttons is-right">
-        <button class="button is-primary"><span class="icon"><i class="fas fa-floppy-disk"></i></span><span>Save</span></button>
-      </div>
-    </form>
+      </section>
+    </div>
+    <div class="column">
+      <section class="box">
+        <h2 class="title is-5"><span class="icon-text"><span class="icon has-text-primary"><i class="fas fa-magnifying-glass"></i></span><span>Automatic search</span></span></h2>
+        <div class="field">
+          <label class="checkbox"><input type="checkbox" name="auto_search" aria-describedby="auto-help" {% if auto_search %}checked{% endif %}> Search for wanted albums automatically</label>
+          <p class="help" id="auto-help">Downloads the best result for each monitored, released album that has no files. Starts when you turn it on, then repeats.</p>
+        </div>
+        <label class="label" for="search-hours">Search every</label>
+        <div class="field has-addons mb-0">
+          <div class="control"><input class="input" style="width: 6rem" id="search-hours" name="search_hours" type="number" min="1" value="{{ search_hours }}" required></div>
+          <div class="control"><span class="button is-static">hours</span></div>
+        </div>
+        <p class="help"><a href="/settings/quality">Quality profiles</a> decide which formats searches pick.</p>
+      </section>
+      <section class="box">
+        <h2 class="title is-5"><span class="icon-text"><span class="icon has-text-primary"><i class="fas fa-compact-disc"></i></span><span>Release types</span></span></h2>
+        <div class="field" id="default-types">
+          {% include "type_filter.html" %}
+          <p class="help mt-3">Which albums to monitor, unless an artist has its own choice. Applies on the next Monitor apply and to albums found later.</p>
+        </div>
+        <script>setTypeFilter(document.getElementById("default-types"), "{{ default_types }}", "{{ default_exclude }}");</script>
+      </section>
+      <section class="box">
+        <h2 class="title is-5"><span class="icon-text"><span class="icon has-text-primary"><i class="fas fa-rotate"></i></span><span>Updates</span></span></h2>
+        <div class="field">
+          <label class="checkbox"><input type="checkbox" name="update_check" aria-describedby="update-help" {% if update_check %}checked{% endif %}> Check GitHub for updates</label>
+          <p class="help" id="update-help">Every 6 hours; shows a tag in the top bar when there is one. Builds made outside Docker never check.</p>
+        </div>
+      </section>
+    </div>
   </div>
-</div>
+  <div class="save-bar buttons is-right py-3">
+    <button class="button is-primary mb-0"><span class="icon"><i class="fas fa-floppy-disk"></i></span><span>Save</span></button>
+  </div>
+</form>
 {% endblock %}
