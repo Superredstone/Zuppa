@@ -99,9 +99,9 @@ async fn add_album(_: User, State(s): State<AppState>, Path(artist): Path<i64>, 
         return Ok(image_error("Pick a type."));
     }
     let Some(date) = release_date(&f.date) else { return Ok(image_error("Enter the release date.")) };
-    // The year keeps a second self-titled album possible.
+    // The year keeps a second self-titled album possible; an undated one may be the same album.
     let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM release_groups WHERE artist_id = $1 AND primary_type = $3 AND left(first_release_date, 4) = left($4, 4)
+        "SELECT EXISTS (SELECT 1 FROM release_groups WHERE artist_id = $1 AND primary_type = $3 AND left(first_release_date, 4) IN (left($4, 4), '')
              AND norm_name(title) = norm_name($2) AND norm_name($2) <> '')",
     )
     .bind(artist)
