@@ -822,15 +822,34 @@ async fn refresh_due(db: &PgPool) -> anyhow::Result<()> {
 }
 
 /// Fetches the artist and its albums and saves them: new albums come in unmonitored, known ones get the
-/// source's title, type and date (a date only when the source has one), and albums the source dropped go
+/// source's title, type and date (unless it has none, or just the year or month of the one known), and albums the source dropped go
 /// unless they are custom or have files or downloads. Returns (artist id, albums added, albums removed).
 pub(crate) async fn refresh(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, u64, u64)> {
     let lidarr = metadata::use_lidarr(db).await?;
-    let (a, groups) = if lidarr {
+    let (a, mut groups) = if lidarr {
         lidarr::artist(&mbid).await?
     } else {
         (mb::artist(&mbid).await?, mb::release_groups(&mbid).await?)
     };
+
+    // New albums that several custom ones could become (self-titled ones): `adopt_custom` needs the year to tell them apart.
+    let undated: Vec<&mb::ReleaseGroup> = groups.iter().filter(|g| g.first_release_date.is_empty()).collect();
+    let ambiguous: Vec<String> = sqlx::query_scalar(
+        "SELECT g.id FROM UNNEST($2::text[], $3::text[], $4::text[]) g(id, title, kind)
+         JOIN release_groups r ON r.custom AND r.primary_type = g.kind AND norm_name(r.title) = norm_name(g.title) AND norm_name(g.title) <> ''
+         JOIN artists a ON a.id = r.artist_id AND a.mbid = $1
+         WHERE NOT EXISTS (SELECT 1 FROM release_groups o WHERE o.mbid::text = g.id)
+         GROUP BY g.id HAVING count(*) > 1",
+    )
+    .bind(mbid)
+    .bind(undated.iter().map(|g| g.id.as_str()).collect::<Vec<_>>())
+    .bind(undated.iter().map(|g| g.title.as_str()).collect::<Vec<_>>())
+    .bind(undated.iter().map(|g| g.primary_type.as_deref().unwrap_or_default()).collect::<Vec<_>>())
+    .fetch_all(db)
+    .await?;
+    for g in groups.iter_mut().filter(|g| ambiguous.contains(&g.id)) {
+        g.first_release_date = metadata::release_group_date(db, &Uuid::parse_str(&g.id)?).await?;
+    }
 
     let mut tx = db.begin().await?;
     let id: i64 = sqlx::query_scalar(
@@ -849,7 +868,7 @@ pub(crate) async fn refresh(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, u64
     for g in groups {
         let gid = Uuid::parse_str(&g.id)?;
         keep.push(gid);
-        adopt_custom(&mut tx, id, gid, &g.title, g.primary_type.as_deref().unwrap_or_default()).await?;
+        adopt_custom(&mut tx, id, gid, &g.title, g.primary_type.as_deref().unwrap_or_default(), &g.first_release_date).await?;
         // xmax = 0 only on a fresh insert. A group already held by another artist is left alone.
         // A new album comes in monitored when the artist has monitor_new on and the album passes its type filter.
         let inserted: Option<bool> = sqlx::query_scalar(concat!(
@@ -858,7 +877,8 @@ pub(crate) async fn refresh(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, u64
             type_ok!("$4", "$6"),
             " FROM artists a WHERE a.id = $2))
              ON CONFLICT (mbid) DO UPDATE SET title = EXCLUDED.title, primary_type = EXCLUDED.primary_type, secondary_types = EXCLUDED.secondary_types,
-                 first_release_date = COALESCE(NULLIF(EXCLUDED.first_release_date, ''), release_groups.first_release_date)
+                 first_release_date = CASE WHEN starts_with(release_groups.first_release_date, EXCLUDED.first_release_date)
+                     THEN release_groups.first_release_date ELSE EXCLUDED.first_release_date END
              WHERE release_groups.artist_id = EXCLUDED.artist_id
              RETURNING xmax = 0"
         ))
@@ -888,18 +908,20 @@ pub(crate) async fn refresh(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, u64
 }
 
 /// Turns the artist's custom album of the same type and title into the official album `gid`, unless that one is
-/// already here. The row stays, so files, downloads and monitoring do too; the official tracklist replaces the typed one.
-async fn adopt_custom(tx: &mut sqlx::PgConnection, artist: i64, gid: Uuid, title: &str, kind: &str) -> Result<(), sqlx::Error> {
+/// already here. The row stays, so files, downloads and monitoring do too; `cached_tracklist` replaces the typed songs
+/// once the source has a tracklist. Of several (self-titled albums), the one from the official year wins.
+async fn adopt_custom(tx: &mut sqlx::PgConnection, artist: i64, gid: Uuid, title: &str, kind: &str, date: &str) -> Result<(), sqlx::Error> {
     let Some((id, old)) = sqlx::query_as::<_, (i64, Uuid)>(
         "SELECT id, mbid FROM release_groups
          WHERE artist_id = $1 AND custom AND primary_type = $4 AND norm_name(title) = norm_name($3) AND norm_name($3) <> ''
            AND NOT EXISTS (SELECT 1 FROM release_groups WHERE mbid = $2)
-         ORDER BY id LIMIT 1",
+         ORDER BY left(first_release_date, 4) = left($5, 4) DESC, id LIMIT 1",
     )
     .bind(artist)
     .bind(gid)
     .bind(title)
     .bind(kind)
+    .bind(date)
     .fetch_optional(&mut *tx)
     .await?
     else {
@@ -910,7 +932,6 @@ async fn adopt_custom(tx: &mut sqlx::PgConnection, artist: i64, gid: Uuid, title
         .bind(gid)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("DELETE FROM tracks WHERE release_group_id = $1").bind(id).execute(&mut *tx).await?;
     // An uploaded cover moves along, over one cached from a search; the "no cover" marker goes, so the official one loads.
     let (from, to) = (format!("cover:{old}"), format!("cover:{gid}"));
     sqlx::query("DELETE FROM images WHERE (key = $1 AND NOT manual) OR (key = $2 AND EXISTS (SELECT 1 FROM images WHERE key = $1 AND manual))")
@@ -1640,7 +1661,15 @@ pub(crate) async fn cached_tracklist(db: &PgPool, id: i64, mbid: &str) -> anyhow
         return Ok(sqlx::query_as(q).bind(id).fetch_all(db).await?);
     }
     let tracks = metadata::tracklist(db, mbid).await?;
+    if tracks.is_empty() {
+        // Songs typed before the album became official stay until the source has its own; asked again next time.
+        let typed: Vec<mb::Track> = sqlx::query_as(q).bind(id).fetch_all(db).await?;
+        if !typed.is_empty() {
+            return Ok(typed);
+        }
+    }
     let mut tx = db.begin().await?;
+    sqlx::query("DELETE FROM tracks WHERE release_group_id = $1").bind(id).execute(&mut *tx).await?;
     for t in &tracks {
         sqlx::query("INSERT INTO tracks VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING")
             .bind(id)
