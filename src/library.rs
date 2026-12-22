@@ -2690,7 +2690,23 @@ pub(crate) fn apply_one(r: &PreviewRow) -> anyhow::Result<()> {
         let tags: Vec<_> = r.tags.iter().map(|(name, _, new)| Ok((tag_key(name)?, new))).collect::<anyhow::Result<_>>()?;
         let mut tf = lofty::read_from_path(from).context("reading tags")?;
         if tf.primary_tag().is_none() {
-            tf.insert_tag(Tag::new(tf.primary_tag_type()));
+            let kind = tf.primary_tag_type();
+            // Start from what the file already has (e.g. only ID3v1), as the new primary tag hides it.
+            let tag = match tf.first_tag() {
+                Some(old) => {
+                    // ID3v1 has only a bare year, which re_map drops for ID3v2: carry it over as the date.
+                    let date_missing = old.get_string(ItemKey::RecordingDate).is_none();
+                    let year = old.get_string(ItemKey::Year).filter(|_| date_missing).map(str::to_owned);
+                    let mut tag = old.clone();
+                    tag.re_map(kind);
+                    if let Some(year) = year {
+                        tag.insert_text(ItemKey::RecordingDate, year);
+                    }
+                    tag
+                }
+                None => Tag::new(kind),
+            };
+            tf.insert_tag(tag);
         }
         break_hardlink(from)?;
         if tf.file_type() == lofty::file::FileType::Mpeg {
@@ -3059,6 +3075,39 @@ mod tests {
         std::fs::remove_file(&p).unwrap();
         assert!(res.is_err());
         assert_eq!(before, after);
+    }
+
+    /// A file tagged only in a secondary format keeps what it had once the primary tag is created.
+    #[test]
+    fn apply_one_keeps_tags_of_id3v1_only_mp3() {
+        use lofty::{file::TaggedFileExt, prelude::*};
+        let p = std::env::temp_dir().join(format!("zuppa-v1-{}.mp3", std::process::id()));
+        write_mp3(&p);
+        let field = |v: &str, len: usize| {
+            let mut b = v.as_bytes().to_vec();
+            b.resize(len, 0);
+            b
+        };
+        let mut data = std::fs::read(&p).unwrap();
+        data.extend(b"TAG");
+        data.extend(field("Old title", 30));
+        data.extend(field("Daft Punk", 30));
+        data.extend(field("Discovery", 30));
+        data.extend(b"2001");
+        data.extend(field("hello", 28));
+        data.extend([0, 3, 13]); // ID3v1.1 track marker, track, genre Pop
+        std::fs::write(&p, data).unwrap();
+
+        let tags = vec![("Title", String::new(), "Digital Love".into())];
+        super::apply_one(&super::PreviewRow { from: p.to_str().unwrap().into(), to: None, tags, confidence: 1.0 }).unwrap();
+
+        let t = super::read_tags(&p);
+        let f = lofty::read_from_path(&p).unwrap();
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!((t.title.as_deref(), t.artist.as_deref(), t.album.as_deref()), (Some("Digital Love"), Some("Daft Punk"), Some("Discovery")));
+        assert_eq!((t.track, t.year.as_deref()), (Some(3), Some("2001")));
+        let tag = f.primary_tag().unwrap();
+        assert_eq!((tag.genre().as_deref(), tag.comment().as_deref()), (Some("Pop"), Some("hello")));
     }
 
     fn write_wav(p: &std::path::Path) {
