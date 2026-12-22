@@ -77,6 +77,27 @@ struct ArtistRow {
     disambiguation: String,
     albums: i64,
     monitored: i64,
+    /// Monitored, released albums without files.
+    missing: i64,
+}
+
+impl ArtistRow {
+    /// The filter chips this artist falls under, for `list_filter.html`.
+    fn cats(&self) -> &'static str {
+        match (self.monitored > 0, self.missing > 0) {
+            (true, true) => "monitored|missing",
+            (true, false) => "monitored",
+            (false, _) => "unmonitored",
+        }
+    }
+}
+
+/// A filter chip of `list_filter.html`: key, label, number of rows.
+type Chip = (&'static str, &'static str, usize);
+
+/// Counts the rows under each chip; `cats` has each row's "|"-separated keys.
+fn chips<'a>(kinds: &[(&'static str, &'static str)], cats: impl Iterator<Item = &'a str> + Clone) -> Vec<Chip> {
+    kinds.iter().map(|&(key, label)| (key, label, cats.clone().filter(|c| c.split('|').any(|k| k == key)).count())).collect()
 }
 
 #[derive(Template)]
@@ -85,6 +106,9 @@ struct ArtistsPage {
     user: Option<User>,
     q: String,
     artists: Vec<ArtistRow>,
+    chips: Vec<Chip>,
+    /// Only albums have types.
+    types: Vec<String>,
     results: Vec<mb::Artist>,
     albums: Vec<mb::AlbumHit>,
     album_search: bool,
@@ -132,8 +156,11 @@ struct SearchQuery {
 }
 
 async fn artists(user: User, State(s): State<AppState>, Query(sq): Query<SearchQuery>) -> Result<Response, AppError> {
-    let artists = sqlx::query_as(
-        "SELECT a.id, a.mbid::text AS mbid, a.name, a.disambiguation, count(r.id) AS albums, count(r.id) FILTER (WHERE r.monitored) AS monitored
+    // Missing: same rule as `AlbumRow::missing`.
+    let artists: Vec<ArtistRow> = sqlx::query_as(
+        "SELECT a.id, a.mbid::text AS mbid, a.name, a.disambiguation, count(r.id) AS albums, count(r.id) FILTER (WHERE r.monitored) AS monitored,
+                count(r.id) FILTER (WHERE r.monitored AND r.first_release_date <> '' AND r.first_release_date <= to_char(now(), 'YYYY-MM-DD')
+                    AND NOT EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id)) AS missing
          FROM artists a LEFT JOIN release_groups r ON r.artist_id = a.id
          GROUP BY a.id ORDER BY a.sort_name",
     )
@@ -153,7 +180,8 @@ async fn artists(user: User, State(s): State<AppState>, Query(sq): Query<SearchQ
         }
     }
     let (default_types, default_exclude) = default_filter(&s.db).await?;
-    render(ArtistsPage { user: Some(user), q, artists, results, albums, album_search, error, source: metadata::source_name(&s.db).await?, default_types, default_exclude })
+    let chips = chips(&[("monitored", "Monitored"), ("unmonitored", "Not monitored"), ("missing", "Missing albums")], artists.iter().map(ArtistRow::cats));
+    render(ArtistsPage { user: Some(user), q, artists, chips, types: Vec::new(), results, albums, album_search, error, source: metadata::source_name(&s.db).await?, default_types, default_exclude })
 }
 
 #[derive(Deserialize)]
@@ -1225,6 +1253,25 @@ struct AlbumRow {
     files: i64,
 }
 
+impl AlbumRow {
+    /// Monitored, released and without files; `today` as YYYY-MM-DD (shorter dates compare fine).
+    fn missing(&self, today: &str) -> bool {
+        self.monitored && self.files == 0 && !self.first_release_date.is_empty() && self.first_release_date.as_str() <= today
+    }
+
+    /// The filter chips this album falls under, for `list_filter.html`.
+    fn cats(&self, today: &str) -> String {
+        let mut cats = vec![if self.monitored { "monitored" } else { "unmonitored" }];
+        if self.files > 0 {
+            cats.push("files");
+        }
+        if self.missing(today) {
+            cats.push("missing");
+        }
+        cats.join("|")
+    }
+}
+
 #[derive(Template)]
 #[template(path = "artist.html")]
 struct ArtistPage {
@@ -1235,6 +1282,10 @@ struct ArtistPage {
     custom: bool,
     disambiguation: String,
     albums: Vec<AlbumRow>,
+    chips: Vec<Chip>,
+    /// Primary and secondary types of these albums.
+    types: Vec<String>,
+    today: String,
     refreshed: Refreshed,
     monitor_new: bool,
     /// Option the monitor dialog opens on (see `current_option`).
@@ -1338,7 +1389,14 @@ async fn artist(
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let monitor_option = current_option(&monitored, &pickable_albums(&s.db, id).await?, &today);
     let (default_types, default_exclude) = default_filter(&s.db).await?;
-    render(ArtistPage { user: Some(user), id, mbid, name, custom, disambiguation, albums, refreshed, monitor_new, monitor_option, own_filter, monitor_types, exclude_secondary, default_types, default_exclude, monitored: monitored.len(), source: metadata::source_name(&s.db).await? })
+    let cats: Vec<String> = albums.iter().map(|a| a.cats(&today)).collect();
+    let chips = chips(
+        &[("monitored", "Monitored"), ("unmonitored", "Not monitored"), ("files", "Have files"), ("missing", "Missing")],
+        cats.iter().map(String::as_str),
+    );
+    let types: std::collections::BTreeSet<&String> = albums.iter().flat_map(|a| std::iter::once(&a.primary_type).chain(&a.secondary_types)).filter(|t| !t.is_empty()).collect();
+    let types = types.into_iter().cloned().collect();
+    render(ArtistPage { user: Some(user), id, mbid, name, custom, disambiguation, albums, chips, types, today, refreshed, monitor_new, monitor_option, own_filter, monitor_types, exclude_secondary, default_types, default_exclude, monitored: monitored.len(), source: metadata::source_name(&s.db).await? })
 }
 
 #[derive(sqlx::FromRow)]
@@ -2769,6 +2827,34 @@ mod tests {
         assert!(tokio::time::timeout(std::time::Duration::from_millis(20), work).await.is_err());
         go.send(()).expect("work was cancelled");
         finished.await.expect("work did not finish");
+    }
+
+    #[test]
+    fn album_filter_chips() {
+        let cats = |monitored, files, date: &str| {
+            let a = super::AlbumRow {
+                id: 1,
+                mbid: String::new(),
+                title: String::new(),
+                primary_type: "Album".into(),
+                secondary_types: Vec::new(),
+                first_release_date: date.into(),
+                monitored,
+                custom: false,
+                files,
+            };
+            a.cats("2026-12-22")
+        };
+        assert_eq!(cats(true, 0, "2026-12-22"), "monitored|missing");
+        assert_eq!(cats(true, 0, "2026"), "monitored|missing");
+        assert_eq!(cats(true, 0, "2026-12-23"), "monitored");
+        assert_eq!(cats(true, 0, "2027"), "monitored");
+        assert_eq!(cats(true, 0, ""), "monitored");
+        assert_eq!(cats(true, 3, "2020"), "monitored|files");
+        assert_eq!(cats(false, 0, "2020"), "unmonitored");
+        // "unmonitored" must not count as "monitored".
+        let kinds = [("monitored", "M"), ("missing", "X")];
+        assert_eq!(super::chips(&kinds, ["monitored|missing", "unmonitored"].into_iter()), [("monitored", "M", 1), ("missing", "X", 1)]);
     }
 
     #[test]

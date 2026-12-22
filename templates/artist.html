@@ -29,10 +29,7 @@
 {% endif %}
 
 <div class="level mb-4">
-  <div class="level-left">{% if !albums.is_empty() %}<div class="control has-icons-left">
-    <input class="input is-small" type="search" id="album-filter" placeholder="Filter albums" aria-label="Filter albums">
-    <span class="icon is-left"><i class="fas fa-filter"></i></span>
-  </div>{% endif %}</div>
+  <div class="level-left is-flex-shrink-1">{% if !albums.is_empty() %}{% let noun = "albums" %}{% let total = albums.len() %}{% include "list_filter.html" %}{% endif %}</div>
   {% if !albums.is_empty() %}<div class="level-right"><div class="buttons has-addons mb-0">
   <button class="button is-small mb-0 view-btn" data-view="cards" aria-label="Card view"><span class="icon"><i class="fas fa-grip"></i></span></button>
   <button class="button is-small mb-0 view-btn" data-view="list" aria-label="List view"><span class="icon"><i class="fas fa-list"></i></span></button>
@@ -43,7 +40,7 @@
 {% else %}
 <div class="columns is-multiline is-mobile album-view" data-view="cards">
   {% for a in albums %}
-  <div class="album-item skip-offscreen column is-half-mobile is-one-third-tablet is-one-quarter-desktop is-2-widescreen" data-text="{{ a.title|lower }} {{ a.first_release_date.get(..4).unwrap_or(a.first_release_date.as_str()) }} {{ a.primary_type|lower }} {{ a.secondary_types.join(" ")|lower }}">
+  <div class="filter-item skip-offscreen column is-half-mobile is-one-third-tablet is-one-quarter-desktop is-2-widescreen" data-text="{{ a.title|lower }} {{ a.first_release_date.get(..4).unwrap_or(a.first_release_date.as_str()) }} {{ a.primary_type|lower }} {{ a.secondary_types.join(" ")|lower }}" data-cats="{{ a.cats(today) }}" data-types="{{ a.primary_type }}|{{ a.secondary_types.join("|") }}">
     <div class="card is-equal">
       <div class="card-image">
         <a href="/albums/{{ a.id }}-{{ crate::library::slug(a.title) }}"><figure class="image is-square">
@@ -75,7 +72,7 @@
     <thead><tr><th></th><th>Title</th><th>Year</th><th>Type</th><th>Files</th><th>Monitored</th></tr></thead>
     <tbody>
       {% for a in albums %}
-      <tr class="album-item" data-text="{{ a.title|lower }} {{ a.first_release_date.get(..4).unwrap_or(a.first_release_date.as_str()) }} {{ a.primary_type|lower }} {{ a.secondary_types.join(" ")|lower }}">
+      <tr class="filter-item" data-text="{{ a.title|lower }} {{ a.first_release_date.get(..4).unwrap_or(a.first_release_date.as_str()) }} {{ a.primary_type|lower }} {{ a.secondary_types.join(" ")|lower }}" data-cats="{{ a.cats(today) }}" data-types="{{ a.primary_type }}|{{ a.secondary_types.join("|") }}">
         <td style="width: 48px"><figure class="image is-32x32"><img data-src="/covers/{{ a.mbid }}" alt=""></figure></td>
         <td><a href="/albums/{{ a.id }}-{{ crate::library::slug(a.title) }}">{{ a.title }}</a></td>
         <td>{{ a.first_release_date.get(..4).unwrap_or(a.first_release_date.as_str()) }}</td>
@@ -106,12 +103,6 @@
   document.querySelectorAll(".view-btn").forEach(b => b.addEventListener("click", () => setAlbumView(b.dataset.view)));
   let saved; try { saved = localStorage.albumView; } catch (e) {}
   setAlbumView(saved === "list" ? "list" : "cards");
-  document.getElementById("album-filter").addEventListener("input", e => {
-    const q = e.target.value.trim().toLowerCase();
-    let any = false;
-    document.querySelectorAll(".album-item").forEach(i => { const ok = i.dataset.text.includes(q); i.classList.toggle("is-hidden", !ok); any ||= ok; });
-    document.getElementById("no-match").classList.toggle("is-hidden", any);
-  });
 </script>
 {% endif %}
 <div class="modal" id="delete-modal">

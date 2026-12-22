@@ -83,9 +83,11 @@
   <button class="button is-small mb-0 view-btn" data-view="list" aria-label="List view"><span class="icon"><i class="fas fa-list"></i></span></button>
   </div></div>
 </div>
+{% let noun = "artists" %}{% let total = artists.len() %}
+<div class="mb-4">{% include "list_filter.html" %}</div>
 <div class="columns is-multiline is-mobile artist-view" data-view="cards">
   {% for a in artists %}
-  <div class="skip-offscreen column is-half-mobile is-one-third-tablet is-one-quarter-desktop is-2-widescreen">
+  <div class="filter-item skip-offscreen column is-half-mobile is-one-third-tablet is-one-quarter-desktop is-2-widescreen" data-text="{{ a.name|lower }} {{ a.disambiguation|lower }}" data-cats="{{ a.cats() }}">
     <div class="card is-equal">
       <div class="card-image">
         <a href="/artists/{{ a.id }}-{{ crate::library::slug(a.name) }}"><figure class="image is-square">
@@ -109,7 +111,7 @@
     <thead><tr><th></th><th>Name</th><th>Albums</th><th>Monitored</th></tr></thead>
     <tbody>
       {% for a in artists %}
-      <tr>
+      <tr class="filter-item" data-text="{{ a.name|lower }} {{ a.disambiguation|lower }}" data-cats="{{ a.cats() }}">
         <td style="width: 48px"><figure class="image is-32x32"><img class="is-rounded" data-src="/artists/photo/{{ a.mbid }}" alt=""></figure></td>
         <td><a href="/artists/{{ a.id }}-{{ crate::library::slug(a.name) }}">{{ a.name }}</a>{% if !a.disambiguation.is_empty() %} <span class="is-size-7 has-text-grey">({{ a.disambiguation }})</span>{% endif %}</td>
         <td>{{ a.albums }}</td>
@@ -119,6 +121,7 @@
     </tbody>
   </table>
 </div>
+<p id="no-match" class="has-text-grey is-hidden">No artists match.</p>
 <script>
   function setArtistView(v) {
     document.querySelectorAll(".artist-view").forEach(e => e.classList.toggle("is-hidden", e.dataset.view !== v));
