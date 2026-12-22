@@ -17,6 +17,8 @@
     <button type="button" class="button is-small mb-0" data-modal="custom-album"><span class="icon"><i class="fas fa-plus"></i></span><span>Add custom album</span></button>
     {% if !custom %}<form method="post" action="/artists/{{ id }}/refresh"><button class="button is-small mb-0" title="Fetch new albums and updated details"><span class="icon"><i class="fas fa-rotate"></i></span><span>Refresh</span></button></form>{% endif %}
     <button class="button is-small mb-0" hx-get="/artists/{{ id }}/photos" hx-target="#photo-slot" hx-indicator="this"><span class="icon"><i class="fas fa-image"></i></span><span>Change photo</span></button>
+    {% if to_review > 0 %}<a class="button is-small mb-0" href="/library/review?artist={{ id }}"><span class="icon"><i class="fas fa-list-check"></i></span><span>Review matches ({{ to_review }})</span></a>{% endif %}
+    {% if has_files %}<a class="button is-small mb-0" href="/library/preview?artist={{ id }}"><span class="icon"><i class="fas fa-file-pen"></i></span><span>Preview rename</span></a>{% endif %}
     {% if !custom %}<a class="button is-small mb-0" href="https://musicbrainz.org/artist/{{ mbid }}"><span class="icon"><i class="fas fa-up-right-from-square"></i></span><span>MusicBrainz</span></a>{% endif %}
     {% if custom %}<button type="button" class="button is-small mb-0" data-modal="edit-artist"><span class="icon"><i class="fas fa-pen"></i></span><span>Edit</span></button>{% endif %}
     <button class="button is-small is-danger is-light mb-0" data-action="/artists/{{ id }}/delete" data-name="{{ name }}" onclick="askDelete(this)"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete</span></button>
@@ -134,7 +136,7 @@ function closeDelete() { document.getElementById("delete-modal").classList.remov
       <div class="field">
         <label class="label" for="edit-artist-name">Name</label>
         <div class="control"><input class="input" name="name" id="edit-artist-name" value="{{ name }}" required autocomplete="off"></div>
-        <p class="help">Files keep their names and tags until you apply the change on the <a href="/library/preview">Rename page</a>.</p>
+        <p class="help">Files keep their names and tags until you apply the change on the <a href="/library/preview?artist={{ id }}">Rename page</a>.</p>
       </div>
       <div id="edit-artist-error" aria-live="polite"></div>
       <div class="field">

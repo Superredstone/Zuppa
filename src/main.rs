@@ -176,7 +176,7 @@ async fn dashboard(user: auth::User, State(s): State<AppState>) -> Result<Respon
     .bind(library::review_below(&s.db).await?)
     .fetch_one(&s.db)
     .await?;
-    let to_rename = library::plan(&s.db, None).await?.2.len() as i64;
+    let to_rename = library::plan(&s.db, library::Scope::default()).await?.2.len() as i64;
     let tiles = vec![
         ("fa-users", "Artists", stats.artists.to_string(), "/artists"),
         ("fa-compact-disc", "Albums", stats.albums.to_string(), "/artists"),

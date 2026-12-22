@@ -1298,6 +1298,9 @@ struct ArtistPage {
     default_types: String,
     default_exclude: String,
     monitored: usize,
+    /// Files waiting in the review queue.
+    to_review: usize,
+    has_files: bool,
     source: &'static str,
 }
 
@@ -1397,7 +1400,9 @@ async fn artist(
     );
     let types: std::collections::BTreeSet<&String> = albums.iter().flat_map(|a| std::iter::once(&a.primary_type).chain(&a.secondary_types)).filter(|t| !t.is_empty()).collect();
     let types = types.into_iter().cloned().collect();
-    render(ArtistPage { user: Some(user), id, mbid, name, custom, disambiguation, albums, chips, types, today, refreshed, monitor_new, monitor_option, own_filter, monitor_types, exclude_secondary, default_types, default_exclude, monitored: monitored.len(), source: metadata::source_name(&s.db).await? })
+    let to_review = review_rows(&s.db, Scope { artist: Some(id), ..Default::default() }).await?.len();
+    let has_files = albums.iter().any(|a| a.files > 0);
+    render(ArtistPage { user: Some(user), id, mbid, name, custom, disambiguation, albums, chips, types, today, refreshed, monitor_new, monitor_option, own_filter, monitor_types, exclude_secondary, default_types, default_exclude, monitored: monitored.len(), to_review, has_files, source: metadata::source_name(&s.db).await? })
 }
 
 #[derive(sqlx::FromRow)]
@@ -1545,7 +1550,7 @@ async fn album(
         _ => {}
     }
     let custom_songs = crate::custom::songs(&s.db, id).await?;
-    let to_review = review_rows(&s.db, Some(id)).await?.len();
+    let to_review = review_rows(&s.db, Scope { album: Some(id), ..Default::default() }).await?.len();
     render(AlbumPage { user: Some(user), artist_id, artist, album, rows, show: q.show, missing, imported, to_review, tracklist_error, custom_songs, source: metadata::source_name(&s.db).await? })
 }
 
@@ -2494,37 +2499,48 @@ struct PreviewPage {
     matched: usize,
     rows: Vec<PreviewRow>,
     last_apply: String,
-    scope: Option<Scope>,
+    scope: Option<ScopeView>,
 }
 
-/// Limits the Review and Rename pages to one album.
-#[derive(Deserialize)]
-struct ScopeQuery {
+/// Limits the Review and Rename pages to one album or artist; empty for the whole library.
+#[derive(Deserialize, Default, Clone, Copy)]
+pub(crate) struct Scope {
     album: Option<i64>,
+    artist: Option<i64>,
 }
 
-struct Scope {
-    id: i64,
-    artist: String,
-    album: String,
+/// The album or artist a page is limited to, for its links.
+struct ScopeView {
+    kind: &'static str,
+    /// The album's or artist's page.
+    href: String,
+    name: String,
+    /// Keeps the scope in links to the Review and Rename pages.
+    query: String,
 }
 
-async fn scope(db: &PgPool, q: &ScopeQuery) -> Result<Option<Scope>, sqlx::Error> {
-    let Some(id) = q.album else { return Ok(None) };
-    let (artist, album) = album_names(db, id).await?;
-    Ok(Some(Scope { id, artist, album }))
+async fn scope_view(db: &PgPool, scope: Scope) -> Result<Option<ScopeView>, sqlx::Error> {
+    let (kind, id, name) = if let Some(id) = scope.album {
+        let (artist, album) = album_names(db, id).await?;
+        ("album", id, format!("{artist} · {album}"))
+    } else if let Some(id) = scope.artist {
+        ("artist", id, sqlx::query_scalar("SELECT name FROM artists WHERE id = $1").bind(id).fetch_one(db).await?)
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(ScopeView { kind, href: format!("/{kind}s/{id}"), name, query: format!("?{kind}={id}") }))
 }
 
 /// Read-only: shows what renaming and retagging matched files would do; nothing is written.
-async fn preview(user: User, State(s): State<AppState>, Query(q): Query<ScopeQuery>) -> Result<Response, AppError> {
-    let scope = scope(&s.db, &q).await?;
-    let (template, matched, rows) = plan(&s.db, q.album).await?;
+async fn preview(user: User, State(s): State<AppState>, Query(only): Query<Scope>) -> Result<Response, AppError> {
+    let scope = scope_view(&s.db, only).await?;
+    let (template, matched, rows) = plan(&s.db, only).await?;
     let last_apply = setting(&s.db, "library.last_apply").await?.unwrap_or_default();
     render(PreviewPage { user: Some(user), template, matched, rows, last_apply, scope })
 }
 
-/// Computes the preview, of one `album` or all: (template, matched file count, files that would change).
-pub(crate) async fn plan(db: &PgPool, album: Option<i64>) -> Result<(String, usize, Vec<PreviewRow>), sqlx::Error> {
+/// Computes the preview, of the files in `scope`: (template, matched file count, files that would change).
+pub(crate) async fn plan(db: &PgPool, scope: Scope) -> Result<(String, usize, Vec<PreviewRow>), sqlx::Error> {
     let s = db;
     let root = library_path(s).await?;
     let template = setting(s, "library.rename_template").await?.unwrap_or_else(|| DEFAULT_TEMPLATE.into());
@@ -2535,11 +2551,12 @@ pub(crate) async fn plan(db: &PgPool, album: Option<i64>) -> Result<(String, usi
                          (SELECT max(g.disc) FROM files g WHERE g.release_group_id = r.id), 1)::int AS discs,
                 (SELECT t.format FROM tracks t WHERE t.release_group_id = r.id AND t.disc = coalesce(f.disc, 1) LIMIT 1) AS disc_format
          FROM files f JOIN release_groups r ON r.id = f.release_group_id JOIN artists a ON a.id = r.artist_id
-         WHERE f.match_confidence >= $1 AND ($2::bigint IS NULL OR r.id = $2)
+         WHERE f.match_confidence >= $1 AND ($2::bigint IS NULL OR r.id = $2) AND ($3::bigint IS NULL OR a.id = $3)
          ORDER BY a.sort_name, r.first_release_date, f.disc, f.track, f.path",
     )
     .bind(review_below(s).await?)
-    .bind(album)
+    .bind(scope.album)
+    .bind(scope.artist)
     .fetch_all(s)
     .await?;
     let matched = files.len();
@@ -2606,11 +2623,11 @@ struct ReviewPage {
     artists: Vec<(i64, String)>,
     /// (artist id, release group id, "title (year)") for the album pickers.
     albums: Vec<(i64, i64, String)>,
-    scope: Option<Scope>,
+    scope: Option<ScopeView>,
 }
 
-/// Files whose match is unsure or missing, waiting for a decision; with `album`, only those guessed to be of it.
-async fn review_rows(db: &PgPool, album: Option<i64>) -> Result<Vec<ReviewRow>, sqlx::Error> {
+/// Files whose match is unsure or missing, waiting for a decision. An artist's include the unmatched ones credited to them.
+async fn review_rows(db: &PgPool, scope: Scope) -> Result<Vec<ReviewRow>, sqlx::Error> {
     let below = review_below(db).await?;
     sqlx::query_as(
         "SELECT f.id, f.path, coalesce(f.album_artist, f.artist) AS file_artist, f.album AS file_album, f.title,
@@ -2629,17 +2646,19 @@ async fn review_rows(db: &PgPool, album: Option<i64>) -> Result<Vec<ReviewRow>, 
                            ) n ON f.release_group_id IS NULL
          WHERE ((f.release_group_id IS NOT NULL AND f.match_confidence < $1) OR (f.release_group_id IS NULL AND NOT f.ignored))
            AND ($2::bigint IS NULL OR f.release_group_id = $2)
+           AND ($3::bigint IS NULL OR a.id = $3 OR $3 = ANY(n.ids))
          ORDER BY f.release_group_id IS NULL, coalesce(a.sort_name, n.sort_name), r.title, f.path",
     )
     .bind(below)
-    .bind(album)
+    .bind(scope.album)
+    .bind(scope.artist)
     .fetch_all(db)
     .await
 }
 
 /// The review queue for MCP, 50 files at a time from `offset`.
 pub(crate) async fn review_overview(db: &PgPool, offset: usize) -> Result<serde_json::Value, sqlx::Error> {
-    let rows = review_rows(db, None).await?;
+    let rows = review_rows(db, Scope::default()).await?;
     let found = rows.len();
     let page: Vec<ReviewRow> = rows.into_iter().skip(offset).take(50).collect();
     let artists: Vec<(i64, String)> = sqlx::query_as("SELECT id, name FROM artists WHERE id = ANY($1)")
@@ -2668,7 +2687,7 @@ pub(crate) async fn review_overview(db: &PgPool, offset: usize) -> Result<serde_
 
 /// The Rename page's preview for MCP, 50 files at a time from `offset`.
 pub(crate) async fn rename_overview(db: &PgPool, offset: usize) -> Result<serde_json::Value, sqlx::Error> {
-    let (template, matched, rows) = plan(db, None).await?;
+    let (template, matched, rows) = plan(db, Scope::default()).await?;
     let files: Vec<_> = rows
         .iter()
         .skip(offset)
@@ -2682,12 +2701,12 @@ pub(crate) async fn rename_overview(db: &PgPool, offset: usize) -> Result<serde_
 }
 
 pub(crate) async fn in_review(db: &PgPool, file: i64) -> Result<bool, sqlx::Error> {
-    Ok(review_rows(db, None).await?.iter().any(|r| r.id == file))
+    Ok(review_rows(db, Scope::default()).await?.iter().any(|r| r.id == file))
 }
 
-async fn review(user: User, State(s): State<AppState>, Query(q): Query<ScopeQuery>) -> Result<Response, AppError> {
-    let scope = scope(&s.db, &q).await?;
-    let rows = review_rows(&s.db, q.album).await?;
+async fn review(user: User, State(s): State<AppState>, Query(only): Query<Scope>) -> Result<Response, AppError> {
+    let scope = scope_view(&s.db, only).await?;
+    let rows = review_rows(&s.db, only).await?;
     let artist_ids: Vec<i64> = rows.iter().flat_map(|r| r.artist_ids.iter().copied()).collect();
     let artists = sqlx::query_as("SELECT id, name FROM artists WHERE id = ANY($1) ORDER BY sort_name")
         .bind(&artist_ids)
@@ -2752,8 +2771,8 @@ async fn decide(_: User, headers: axum::http::HeaderMap, State(s): State<AppStat
 
 /// Applies the preview the user just saw, recomputed server-side: writes tags, then moves the file
 /// within the library. Never overwrites an existing file; failures are reported and skipped.
-async fn apply(_: User, State(s): State<AppState>, Query(q): Query<ScopeQuery>) -> Result<Response, AppError> {
-    let (_, _, rows) = plan(&s.db, q.album).await?;
+async fn apply(_: User, State(s): State<AppState>, Query(only): Query<Scope>) -> Result<Response, AppError> {
+    let (_, _, rows) = plan(&s.db, only).await?;
     let results = tokio::task::spawn_blocking(move || {
         let mut taken = std::collections::HashSet::new();
         rows.into_iter()
@@ -2797,8 +2816,8 @@ async fn apply(_: User, State(s): State<AppState>, Query(q): Query<ScopeQuery>) 
     if ok > 0 {
         crate::notify::library_changed(&s.db);
     }
-    let back = q.album.map_or("/library/preview".into(), |id| format!("/library/preview?album={id}"));
-    Ok(Redirect::to(&back).into_response())
+    let query = scope_view(&s.db, only).await?.map(|v| v.query).unwrap_or_default();
+    Ok(Redirect::to(&format!("/library/preview{query}")).into_response())
 }
 
 pub(crate) fn apply_one(r: &PreviewRow) -> anyhow::Result<()> {
