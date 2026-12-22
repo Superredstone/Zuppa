@@ -49,6 +49,10 @@ impl Torrent {
     pub fn done(&self) -> bool {
         matches!(self.status(), "Seeding" | "Completed")
     }
+    /// Tagged as Zuppa's, so the Downloads page lists it.
+    pub fn listed(&self) -> bool {
+        self.tags.split(',').any(|t| t.trim() == TAG)
+    }
     /// The `downloads` row id from its `zuppa:<id>` tag.
     pub fn download_id(&self) -> Option<i64> {
         self.tags.split(',').find_map(|t| t.trim().strip_prefix("zuppa:")?.parse().ok())

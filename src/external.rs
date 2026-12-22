@@ -49,7 +49,7 @@ async fn page(user: User, State(s): State<AppState>) -> Result<Response, AppErro
         errors.push("No qBittorrent is set up; add one under Download clients.".into());
     }
     for c in clients {
-        match untracked(&s.db, &c).await {
+        match untracked(&c).await {
             Ok((_, found)) => torrents.extend(found.into_iter().map(|t| (c.id, t))),
             Err(e) => errors.push(format!("{}: {e:#}", c.name)),
         }
@@ -57,27 +57,21 @@ async fn page(user: User, State(s): State<AppState>) -> Result<Response, AppErro
     render(ExternalPage { user: Some(user), torrents, errors })
 }
 
-/// The client's torrents that aren't one of Zuppa's downloads.
-async fn untracked(db: &PgPool, c: &ClientRow) -> anyhow::Result<(Qbit, Vec<Torrent>)> {
+/// The client's torrents that the Downloads page doesn't list.
+async fn untracked(c: &ClientRow) -> anyhow::Result<(Qbit, Vec<Torrent>)> {
     let Client::Qbit(q) = c.connect().await? else { anyhow::bail!("{} is not a qBittorrent", c.name) };
-    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM downloads WHERE client_id = $1").bind(c.id).fetch_all(db).await?;
     let mut torrents = q.all().await?;
     torrents.retain_mut(|t| {
         t.client = c.name.clone();
-        !tracked(t, &ids)
+        !t.listed()
     });
     Ok((q, torrents))
 }
 
-/// A `zuppa:<id>` tag alone isn't enough: it outlives its row, e.g. after a database reset.
-fn tracked(t: &Torrent, ids: &[i64]) -> bool {
-    t.download_id().is_some_and(|id| ids.contains(&id))
-}
-
 async fn find(db: &PgPool, client: i64, hash: &str) -> anyhow::Result<(Qbit, Torrent)> {
     let c = ClientRow::enabled(db).await?.into_iter().find(|c| c.id == client).context("This download client is gone or disabled.")?;
-    let (q, torrents) = untracked(db, &c).await?;
-    let t = torrents.into_iter().find(|t| t.hash == hash).context("This torrent is gone, or Zuppa already tracks it.")?;
+    let (q, torrents) = untracked(&c).await?;
+    let t = torrents.into_iter().find(|t| t.hash == hash).context("This torrent is gone, or already on the Downloads page.")?;
     Ok((q, t))
 }
 
@@ -267,12 +261,13 @@ mod tests {
     }
 
     #[test]
-    fn tracked_needs_a_row() {
+    fn listed_by_the_zuppa_tag() {
         let t = |tags: &str| -> Torrent {
             serde_json::from_value(serde_json::json!({ "name": "", "progress": 1.0, "size": 0, "state": "stalledUP", "dlspeed": 0, "eta": 0, "tags": tags, "content_path": "" })).unwrap()
         };
-        assert!(tracked(&t("mine, zuppa, zuppa:7"), &[7]));
-        assert!(!tracked(&t("zuppa, zuppa:7"), &[8]));
-        assert!(!tracked(&t("mine"), &[7]));
+        assert!(t("mine, zuppa, zuppa:7").listed());
+        assert!(t("zuppa").listed());
+        assert!(!t("mine, zuppa-old").listed());
+        assert!(!t("").listed());
     }
 }
