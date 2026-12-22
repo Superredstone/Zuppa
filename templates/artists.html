@@ -17,7 +17,7 @@
         <div class="dropdown-menu" id="artist-suggest" role="menu"></div></div>
       <div class="control"><button class="button is-primary">Search</button></div>
     </form>
-  </div></div>
+  </div><div class="level-item"><button type="button" class="button" data-modal="custom-artist"><span class="icon"><i class="fas fa-plus"></i></span><span>Add custom artist</span></button></div></div>
 </div>
 <div hx-get="/artists/refresh/progress" hx-trigger="load" hx-swap="outerHTML"><div id="refresh-progress"></div></div>
 
@@ -129,5 +129,23 @@
   setArtistView(saved === "list" ? "list" : "cards");
 </script>
 {% endif %}
+<div class="modal" id="custom-artist">
+  <div class="modal-background"></div>
+  <form class="modal-card" hx-post="/artists/custom" hx-target="#custom-artist-error" hx-disabled-elt="find button.is-primary">
+    <header class="modal-card-head"><p class="modal-card-title">Add custom artist</p><button type="button" class="delete" aria-label="Close"></button></header>
+    <section class="modal-card-body">
+      <p class="mb-4">For an artist {{ source }} doesn't list yet. You add its albums yourself.</p>
+      <div class="field">
+        <label class="label" for="custom-artist-name">Name</label>
+        <div class="control"><input class="input" name="name" id="custom-artist-name" required autocomplete="off"></div>
+      </div>
+      <div id="custom-artist-error" aria-live="polite"></div>
+    </section>
+    <footer class="modal-card-foot buttons is-justify-content-flex-end">
+      <button type="button" class="button" data-close>Cancel</button>
+      <button class="button is-primary">Add artist</button>
+    </footer>
+  </form>
+</div>
 {% include "monitor_modal.html" %}
 {% endblock %}

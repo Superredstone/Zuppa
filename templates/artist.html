@@ -9,14 +9,14 @@
     <img src="/artists/photo/{{ mbid }}" alt="" onerror="this.remove()">
   </figure>
   <div class="media-content">
-    <h1 class="title">{{ name }}</h1>
+    <h1 class="title">{{ name }}{% if custom %} <span class="tag">Custom</span>{% endif %}</h1>
         <p class="subtitle is-6 has-text-grey">{{ disambiguation }}{% if monitored > 0 || monitor_new %}{% if !disambiguation.is_empty() %}<span class="mx-2">·</span>{% endif %}<span class="has-text-success is-size-7 has-text-weight-semibold"><span class="icon is-small mr-1"><i class="fas fa-eye"></i></span>{{ monitored }} of {{ albums.len() }} monitored{% if monitor_new %}, new albums too{% endif %}{% if own_filter %}, own release types{% endif %}</span>{% else %}&nbsp;{% endif %}</p>
     <div class="buttons">
     {% if !albums.is_empty() %}<form method="post" action="/search?artist={{ id }}"><button class="button is-small mb-0"><span class="icon"><i class="fas fa-bolt"></i></span><span>Search wanted albums</span></button></form>{% endif %}
     <button class="button is-small mb-0" onclick="askMonitor(this)" data-action="/artists/{{ id }}/monitor" data-title="Monitoring" data-submit="Apply" data-name="{{ name }}" data-monitor="{{ monitor_option }}" data-monitor-new="{{ monitor_new }}" {% if own_filter %}data-types="{{ monitor_types }}" data-exclude="{{ exclude_secondary }}"{% endif %}><span class="icon"><i class="fas fa-eye"></i></span><span>Monitor…</span></button>
-    <form method="post" action="/artists/{{ id }}/refresh"><button class="button is-small mb-0" title="Fetch new albums and updated details"><span class="icon"><i class="fas fa-rotate"></i></span><span>Refresh</span></button></form>
+    {% if !custom %}<form method="post" action="/artists/{{ id }}/refresh"><button class="button is-small mb-0" title="Fetch new albums and updated details"><span class="icon"><i class="fas fa-rotate"></i></span><span>Refresh</span></button></form>{% endif %}
     <button class="button is-small mb-0" hx-get="/artists/{{ id }}/photos" hx-target="#photo-slot" hx-indicator="this"><span class="icon"><i class="fas fa-image"></i></span><span>Change photo</span></button>
-    <a class="button is-small mb-0" href="https://musicbrainz.org/artist/{{ mbid }}"><span class="icon"><i class="fas fa-up-right-from-square"></i></span><span>MusicBrainz</span></a>
+    {% if !custom %}<a class="button is-small mb-0" href="https://musicbrainz.org/artist/{{ mbid }}"><span class="icon"><i class="fas fa-up-right-from-square"></i></span><span>MusicBrainz</span></a>{% endif %}
     <button class="button is-small is-danger is-light mb-0" data-action="/artists/{{ id }}/delete" data-name="{{ name }}" onclick="askDelete(this)"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete</span></button>
     </div>
   </div>
@@ -37,7 +37,7 @@
   </div></div>{% endif %}
 </div>
 {% if albums.is_empty() %}
-<div class="notification">{{ source }} lists no albums or EPs for this artist.</div>
+<div class="notification">{% if custom %}No albums yet.{% else %}{{ source }} lists no albums or EPs for this artist.{% endif %}</div>
 {% else %}
 <div class="columns is-multiline is-mobile album-view" data-view="cards">
   {% for a in albums %}
