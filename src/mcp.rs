@@ -212,7 +212,8 @@ fn tools() -> Value {
         { "name": "list_songs", "description": "An album's tracklist: disc, number, title, length. `custom` ones were added by hand.", "inputSchema": args(&[ALBUM], &["album_id"]), "annotations": { "readOnlyHint": true } },
         { "name": "wanted", "description": "Monitored, released albums with no files yet.", "inputSchema": none, "annotations": { "readOnlyHint": true } },
         { "name": "downloads", "description": "The 50 most recent downloads with their state and message.", "inputSchema": none, "annotations": { "readOnlyHint": true } },
-        { "name": "search_album", "description": "Search indexers for an album now and send the best result to a download client.", "inputSchema": id("album_id", "Album id from list_albums or wanted") },
+        { "name": "search_album", "description": "Search indexers for an album now and send the best result to a download client. Returns what happened.", "inputSchema": id("album_id", "Album id from list_albums or wanted"), "annotations": { "destructiveHint": false } },
+        { "name": "search_wanted", "description": "Start searching for every wanted album in the background, sending each one's best result to a download client. Can take long and download a lot, so only when the user asked for all of them. Call it again to see the progress; wanted and downloads show the outcome.", "inputSchema": none, "annotations": { "destructiveHint": false } },
         { "name": "find_official_artist", "description": "Search the online music database for artists by name. Returns the artist_mbid that add_official_artist needs.",
           "inputSchema": args(&[("query", "string", "Artist name")], &["query"]), "annotations": { "readOnlyHint": true } },
         { "name": "find_official_album", "description": "Search the online music database for albums, EPs and singles by title. Returns the album_mbid and artist_mbid that add_official_album needs.",
@@ -334,9 +335,16 @@ fn listed(album: i64, id: uuid::Uuid) -> Option<(String, String)> {
     LISTED.lock().unwrap().iter().find(|r| r.id == id && r.album == album).map(|r| (r.title.clone(), r.link.clone()))
 }
 
+const NO_ALBUM: &str = "No album has this album_id";
+
+async fn album_exists(db: &sqlx::PgPool, id: i64) -> Result<(), String> {
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM release_groups WHERE id = $1)").bind(id).fetch_one(db).await.map_err(|e| e.to_string())?;
+    if exists { Ok(()) } else { Err(NO_ALBUM.into()) }
+}
+
 /// Adds official items, sets monitoring, and picks and retries releases.
 async fn official_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, String> {
-    const NO_ALBUM: &str = "No album has this album_id";
     let db = &s.db;
     let e = |e: anyhow::Error| format!("{e:#}");
     let sql = |e: sqlx::Error| e.to_string();
@@ -383,10 +391,7 @@ async fn official_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, 
         }
         "list_releases" => {
             let album = id(args, "album_id")?;
-            let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM release_groups WHERE id = $1)").bind(album).fetch_one(db).await.map_err(sql)?;
-            if !exists {
-                return Err(NO_ALBUM.into());
-            }
+            album_exists(db, album).await?;
             let (found, errors) = library::search_album(db, album).await.map_err(e)?;
             let total = found.len();
             let releases: Vec<Value> = found
@@ -401,6 +406,19 @@ async fn official_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, 
                 })
                 .collect();
             Ok(json!({ "found": total, "releases": releases, "errors": errors }))
+        }
+        "search_wanted" => {
+            let running = *downloads::PROGRESS.lock().unwrap();
+            if let Some((done, total)) = running {
+                return Ok(json!(format!("A search is already running: {done} of {total} albums done.")));
+            }
+            let db = db.clone();
+            tokio::spawn(async move {
+                if let Err(e) = downloads::search_wanted(&db, true, None, None).await {
+                    tracing::warn!("searching wanted albums: {e:#}");
+                }
+            });
+            Ok(json!("Search started."))
         }
         "grab_release" => {
             let album = id(args, "album_id")?;
@@ -530,10 +548,10 @@ async fn call(s: &AppState, name: &str, args: &Value) -> Value {
                  FROM downloads d JOIN release_groups r ON r.id = d.release_group_id JOIN artists a ON a.id = r.artist_id
                  ORDER BY d.id DESC LIMIT 50", None).await,
         "search_album" => match args["album_id"].as_i64() {
-            Some(album) => crate::downloads::search_wanted(&s.db, true, None, Some(album))
-                .await
-                .map_err(|e| format!("{e:#}"))
-                .map(|_| json!("Search finished; call wanted or downloads to see the outcome.")),
+            Some(album) => match album_exists(&s.db, album).await {
+                Ok(()) => downloads::search_album_now(&s.db, album).await.map(|note| json!(note)).map_err(|e| format!("{e:#}")),
+                Err(e) => Err(e),
+            },
             None => Err("album_id is required".into()),
         },
         _ => official_tool(s, name, args).await,

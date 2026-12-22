@@ -375,8 +375,10 @@ pub(crate) async fn retry_search(db: &PgPool, id: i64, delete_files: bool) -> an
         .await?;
     let db = db.clone();
     tokio::spawn(async move {
-        if let Err(e) = search_wanted(&db, true, None, Some(album)).await {
-            tracing::warn!("retrying download {id}: {e:#}");
+        // Not `search_wanted`: it does nothing while another run is going.
+        match search_album_now(&db, album).await {
+            Ok(note) => tracing::info!("retrying download {id}: {note}"),
+            Err(e) => tracing::warn!("retrying download {id}: {e:#}"),
         }
     });
     Ok(())
