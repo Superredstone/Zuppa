@@ -170,6 +170,12 @@ async fn pin(db: impl sqlx::PgExecutor<'_>, paths: &[String], rg: i64) -> Result
     Ok(())
 }
 
+/// SQL condition on `downloads d`: it waits for the user. A failed one only counts while it is its album's
+/// newest download and the user hasn't already dealt with it.
+pub(crate) const NEEDS_CHECK: &str = "(d.state = 'review' OR d.state = 'failed'
+    AND d.message NOT IN ('Ignored', 'Retried with a new search', 'Upgrade discarded')
+    AND NOT EXISTS (SELECT 1 FROM downloads n WHERE n.release_group_id = d.release_group_id AND n.id > d.id))";
+
 #[derive(sqlx::FromRow)]
 struct DownloadRow {
     id: i64,
@@ -181,11 +187,22 @@ struct DownloadRow {
     state: String,
     message: String,
     added_at: chrono::DateTime<chrono::Utc>,
+    /// See `NEEDS_CHECK`.
+    needs_check: bool,
+}
+
+impl DownloadRow {
+    /// Whether to show this row, which no client holds, as left behind. A new grab may take a while to show up on its client.
+    fn left_behind(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        self.needs_check || self.state == "downloading" && now - self.added_at > chrono::TimeDelta::minutes(5)
+    }
 }
 
 #[derive(Template)]
 #[template(path = "downloads_list.html")]
 struct DownloadsList {
+    /// Unfinished business that no client holds any more, newest first.
+    gone: Vec<DownloadRow>,
     torrents: Vec<(Torrent, Option<DownloadRow>)>,
     /// Quick filters as (query, label, count over all items).
     chips: Vec<(&'static str, &'static str, usize)>,
@@ -203,10 +220,11 @@ async fn tracked(db: &PgPool) -> anyhow::Result<(Vec<(Torrent, Option<DownloadRo
     if errors.is_empty() && ClientRow::enabled(db).await?.is_empty() {
         errors.push("No download client is set up; add one under Download clients.".into());
     }
-    let rows: Vec<DownloadRow> = sqlx::query_as(
-        "SELECT d.id, r.id AS album_id, r.title AS album, a.id AS artist_id, a.name AS artist, d.title, d.state, d.message, d.added_at
-         FROM downloads d JOIN release_groups r ON r.id = d.release_group_id JOIN artists a ON a.id = r.artist_id",
-    )
+    let rows: Vec<DownloadRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT d.id, r.id AS album_id, r.title AS album, a.id AS artist_id, a.name AS artist, d.title, d.state, d.message, d.added_at,
+                {NEEDS_CHECK} AS needs_check
+         FROM downloads d JOIN release_groups r ON r.id = d.release_group_id JOIN artists a ON a.id = r.artist_id"
+    )))
     .fetch_all(db)
     .await?;
     let mut rows: HashMap<i64, DownloadRow> = rows.into_iter().map(|r| (r.id, r)).collect();
@@ -255,7 +273,15 @@ fn describe(t: Option<&Torrent>, d: Option<&DownloadRow>) -> serde_json::Value {
 
 /// htmx fragment, polled every 3s by the page.
 async fn list(_: User, State(s): State<AppState>, axum::extract::Query(lq): axum::extract::Query<ListQuery>) -> Result<Response, AppError> {
-    let (all, _, errors) = tracked(&s.db).await?;
+    let (all, mut gone, errors) = tracked(&s.db).await?;
+    // A client that can't be reached may still hold them; with no client set up, none does.
+    if errors.is_empty() || ClientRow::enabled(&s.db).await?.is_empty() {
+        let now = chrono::Utc::now();
+        gone.retain(|d| d.left_behind(now));
+        gone.sort_by_key(|d| std::cmp::Reverse(d.id));
+    } else {
+        gone.clear();
+    }
     let count = |q: &str| {
         let f = Filter::parse(q);
         all.iter().filter(|(t, d)| f.matches(t, d.as_ref())).count()
@@ -285,7 +311,7 @@ async fn list(_: User, State(s): State<AppState>, axum::extract::Query(lq): axum
     if desc {
         torrents.reverse();
     }
-    render(DownloadsList { torrents, chips, total, q: lq.q, sort: lq.sort, errors })
+    render(DownloadsList { gone, torrents, chips, total, q: lq.q, sort: lq.sort, errors })
 }
 
 /// Items of every enabled client as (client id, item), plus "name: error" for clients that failed.
@@ -1303,6 +1329,21 @@ mod tests {
     }
 
     #[test]
+    fn finds_downloads_left_behind() {
+        let now = chrono::Utc::now();
+        let left = |state: &str, needs_check, minutes| {
+            super::DownloadRow {
+                id: 1, album_id: 1, album: String::new(), artist_id: 1, artist: String::new(), title: String::new(),
+                state: state.into(), message: String::new(), added_at: now - chrono::TimeDelta::minutes(minutes), needs_check,
+            }
+            .left_behind(now)
+        };
+        assert!(left("review", true, 0) && left("failed", true, 0) && left("downloading", false, 60));
+        assert!(!left("downloading", false, 1), "just sent, not on the client yet");
+        assert!(!left("failed", false, 60) && !left("imported", false, 60) && !left("upgrade", false, 60));
+    }
+
+    #[test]
     fn filters_downloads() {
         use super::{DownloadRow, Filter, Torrent};
         let t = |name: &str, state: &str, size: i64, progress: f64| Torrent {
@@ -1310,7 +1351,7 @@ mod tests {
             tags: String::new(), content_path: String::new(), hash: String::new(),
             infohash_v1: String::new(), infohash_v2: String::new(), download_id: None, client: "qBittorrent".into(),
         };
-        let d = |state: &str| DownloadRow { title: String::new(), added_at: chrono::DateTime::UNIX_EPOCH, id: 1, album_id: 1, album: "The Wall".into(), artist_id: 1, artist: "Pink Floyd".into(), state: state.into(), message: String::new() };
+        let d = |state: &str| DownloadRow { title: String::new(), added_at: chrono::DateTime::UNIX_EPOCH, id: 1, album_id: 1, album: "The Wall".into(), artist_id: 1, artist: "Pink Floyd".into(), state: state.into(), message: String::new(), needs_check: false };
         let a = t("PF - The Wall [FLAC]", "downloading", 600 << 20, 0.5);
         let b = t("Other", "error", 2 << 30, 0.1);
         let m = |q: &str, t: &Torrent, d: Option<&DownloadRow>| Filter::parse(q).matches(t, d);

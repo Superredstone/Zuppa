@@ -151,14 +151,13 @@ struct Stats {
     matched: i64,
     to_review: i64,
     downloading: i64,
-    download_review: i64,
+    to_check: i64,
     upgrades: i64,
-    failed: i64,
     imported: i64,
 }
 
 async fn dashboard(user: auth::User, State(s): State<AppState>) -> Result<Response, AppError> {
-    let stats: Stats = sqlx::query_as(
+    let stats: Stats = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT (SELECT count(*) FROM artists) AS artists,
                 (SELECT count(*) FROM release_groups) AS albums,
                 (SELECT count(*) FROM release_groups WHERE monitored) AS monitored,
@@ -169,12 +168,11 @@ async fn dashboard(user: auth::User, State(s): State<AppState>) -> Result<Respon
                 (SELECT count(*) FROM files WHERE release_group_id IS NOT NULL) AS matched,
                 (SELECT count(*) FROM files WHERE (release_group_id IS NOT NULL AND match_confidence < $1) OR (release_group_id IS NULL AND NOT ignored)) AS to_review,
                 (SELECT count(*) FROM downloads WHERE state = 'downloading') AS downloading,
-                (SELECT count(*) FROM downloads WHERE state = 'review') AS download_review,
+                (SELECT count(*) FROM downloads d WHERE {}) AS to_check,
                 (SELECT count(*) FROM downloads WHERE state = 'upgrade') AS upgrades,
-                (SELECT count(*) FROM downloads d WHERE state = 'failed' AND message IS DISTINCT FROM 'Ignored'
-                   AND NOT EXISTS (SELECT 1 FROM downloads n WHERE n.release_group_id = d.release_group_id AND n.id > d.id)) AS failed,
                 (SELECT count(*) FROM downloads WHERE state = 'imported') AS imported",
-    )
+        downloads::NEEDS_CHECK
+    )))
     .bind(library::review_below(&s.db).await?)
     .fetch_one(&s.db)
     .await?;
@@ -192,7 +190,7 @@ async fn dashboard(user: auth::User, State(s): State<AppState>) -> Result<Respon
         ("fa-list-check", "Files to review", stats.to_review, "/library/review", "is-warning"),
         ("fa-download", "Downloading", stats.downloading, "/downloads", "is-link"),
         ("fa-arrow-up", "Upgrades to confirm", stats.upgrades, "/downloads", "is-success"),
-        ("fa-triangle-exclamation", "Downloads to check", stats.download_review + stats.failed, "/downloads", "is-danger"),
+        ("fa-triangle-exclamation", "Downloads to check", stats.to_check, "/downloads", "is-danger"),
         ("fa-magnifying-glass", "Wanted albums", stats.wanted, "/wanted", "is-primary"),
     ];
     render(Dashboard { user: Some(user), imported: stats.imported, tiles, todo })

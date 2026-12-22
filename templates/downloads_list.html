@@ -1,6 +1,38 @@
 {% for e in errors %}
 <div class="notification is-danger" role="alert">{{ e }}</div>
 {% endfor %}
+{% if !gone.is_empty() %}
+<div class="box">
+  <p class="heading mb-1">No longer in the download client</p>
+  <p class="is-size-7 has-text-grey mb-3">Zuppa still keeps track of these, but no download client has them any more. Search again for another release, or remove them from the list.</p>
+  <div class="table-container">
+    <table class="table is-fullwidth is-hoverable">
+      <thead><tr><th>Name</th><th>Import</th><th></th></tr></thead>
+      <tbody>
+        {% for d in gone %}
+        <tr>
+          <td>{{ d.title }}<br><span class="is-size-7 has-text-grey">for <a href="/albums/{{ d.album_id }}">{{ d.album }}</a> by <a href="/artists/{{ d.artist_id }}">{{ d.artist }}</a></span></td>
+          <td>
+            {% if d.state == "failed" %}<span class="tag is-danger">Failed</span>{% else if d.state == "review" %}<span class="tag is-warning">Check</span>{% else %}<span class="tag">Never finished</span>{% endif %}
+            {% if !d.message.is_empty() %}<p class="is-size-7 has-text-grey">{{ d.message }}</p>{% endif %}
+          </td>
+          <td>
+            <div class="buttons are-small is-flex-wrap-nowrap">
+              <button class="button is-warning is-light" title="Retry with a new search" aria-label="Retry with a new search" onclick="askRemove({{ d.id }}, this.dataset.name, 'retry')" data-name="{{ d.title }}">
+                <span class="icon"><i class="fas fa-rotate-right"></i></span>
+              </button>
+              <button class="button is-danger is-light" title="Remove" aria-label="Remove" onclick="askRemove({{ d.id }}, this.dataset.name, 'remove')" data-name="{{ d.title }}">
+                <span class="icon"><i class="fas fa-trash"></i></span>
+              </button>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
 {% if total > 0 %}
 <div class="buttons mb-3">
   <button type="button" class="button is-small is-rounded{% if q.is_empty() %} is-link{% endif %}" aria-pressed="{{ q.is_empty() }}" onclick="setFilter('')">All <span class="tag is-rounded ml-2">{{ total }}</span></button>
