@@ -2687,6 +2687,7 @@ pub(crate) fn apply_one(r: &PreviewRow) -> anyhow::Result<()> {
         anyhow::ensure!(!std::path::Path::new(to).exists(), "{to} already exists");
     }
     if !r.tags.is_empty() {
+        let tags: Vec<_> = r.tags.iter().map(|(name, _, new)| Ok((tag_key(name)?, new))).collect::<anyhow::Result<_>>()?;
         let mut tf = lofty::read_from_path(from).context("reading tags")?;
         if tf.primary_tag().is_none() {
             tf.insert_tag(Tag::new(tf.primary_tag_type()));
@@ -2696,8 +2697,11 @@ pub(crate) fn apply_one(r: &PreviewRow) -> anyhow::Result<()> {
             strip_leading_padding(from)?;
         }
         let tag = tf.primary_tag_mut().context("no tag")?;
-        for (k, _, new) in &r.tags {
-            let key = if *k == "Album" { ItemKey::AlbumTitle } else { ItemKey::AlbumArtist };
+        for (key, new) in tags {
+            // APE and Vorbis can hold a year beside the date; drop it so the two can't disagree.
+            if key == ItemKey::RecordingDate {
+                tag.remove_key(ItemKey::Year);
+            }
             tag.insert_text(key, new.clone());
         }
         // Some files carry COMM/USLT frames with a NUL language; lofty reads them but refuses to write them (#45).
@@ -2718,6 +2722,22 @@ pub(crate) fn apply_one(r: &PreviewRow) -> anyhow::Result<()> {
         std::fs::rename(from, to).context("moving")?;
     }
     Ok(())
+}
+
+fn tag_key(name: &str) -> anyhow::Result<lofty::tag::ItemKey> {
+    use lofty::tag::ItemKey;
+    Ok(match name {
+        "Title" => ItemKey::TrackTitle,
+        "Artist" => ItemKey::TrackArtist,
+        "Album artist" => ItemKey::AlbumArtist,
+        "Album" => ItemKey::AlbumTitle,
+        "Track" => ItemKey::TrackNumber,
+        "Disc" => ItemKey::DiscNumber,
+        "Year" => ItemKey::RecordingDate,
+        "Recording ID" => ItemKey::MusicBrainzRecordingId,
+        "Release group ID" => ItemKey::MusicBrainzReleaseGroupId,
+        _ => anyhow::bail!("unknown tag {name}"),
+    })
 }
 
 /// Gives `path` its own copy of the data when it is hardlinked (e.g. imported from a seeding torrent),
@@ -2978,6 +2998,67 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(t.album.as_deref(), Some("B"));
         assert_eq!(t.album_artist.as_deref(), Some("A"));
+    }
+
+    #[test]
+    fn apply_one_writes_every_tag() {
+        use lofty::{config::WriteOptions, file::TaggedFileExt, prelude::*, tag::Tag};
+        const REC: &str = "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae";
+        const RG: &str = "48117b90-a16e-34ca-a514-19c702df1158";
+        let dir = std::env::temp_dir().join(format!("zuppa-every-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cases: [(&str, fn(&std::path::Path)); 3] = [("x.flac", write_flac), ("x.mp3", write_mp3), ("x.wav", write_wav)];
+        for (name, write) in cases {
+            let p = dir.join(name);
+            write(&p);
+            let mut tf = lofty::read_from_path(&p).unwrap();
+            let mut tag = Tag::new(tf.primary_tag_type());
+            tag.insert_text(ItemKey::Genre, "Pop".into());
+            tag.insert_text(ItemKey::TrackTotal, "9".into());
+            tag.insert_text(ItemKey::Year, "1990".into());
+            tf.insert_tag(tag);
+            tf.save_to_path(&p, WriteOptions::default()).unwrap();
+
+            let new = [
+                ("Title", "Digital Love"),
+                ("Artist", "Daft Punk"),
+                ("Album artist", "Daft Punk"),
+                ("Album", "Discovery"),
+                ("Track", "3"),
+                ("Disc", "1"),
+                ("Year", "2001"),
+                ("Recording ID", REC),
+                ("Release group ID", RG),
+            ];
+            let tags = new.map(|(k, v)| (k, String::new(), v.to_string())).to_vec();
+            super::apply_one(&super::PreviewRow { from: p.to_str().unwrap().into(), to: None, tags, confidence: 1.0 }).unwrap();
+
+            let t = super::read_tags(&p);
+            assert_eq!((t.title.as_deref(), t.artist.as_deref()), (Some("Digital Love"), Some("Daft Punk")), "{name}");
+            assert_eq!((t.album.as_deref(), t.album_artist.as_deref()), (Some("Discovery"), Some("Daft Punk")), "{name}");
+            assert_eq!((t.track, t.disc, t.year.as_deref()), (Some(3), Some(1), Some("2001")), "{name}");
+            assert_eq!(t.mb_recording_id.as_deref(), Some(REC), "{name}");
+            assert_eq!(t.mb_release_group_id.as_deref(), Some(RG), "{name}");
+            assert_eq!(t.track_total, Some(9), "{name}");
+            let tf = lofty::read_from_path(&p).unwrap();
+            let tag = tf.primary_tag().unwrap();
+            assert_eq!(tag.get_string(ItemKey::Genre), Some("Pop"), "{name}");
+            assert_eq!(tag.get_string(ItemKey::Year), None, "{name}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn apply_one_rejects_unknown_tags() {
+        let p = std::env::temp_dir().join(format!("zuppa-mood-{}.mp3", std::process::id()));
+        write_mp3(&p);
+        let before = std::fs::read(&p).unwrap();
+        let tags = vec![("Mood", String::new(), "Happy".into())];
+        let res = super::apply_one(&super::PreviewRow { from: p.to_str().unwrap().into(), to: None, tags, confidence: 1.0 });
+        let after = std::fs::read(&p).unwrap();
+        std::fs::remove_file(&p).unwrap();
+        assert!(res.is_err());
+        assert_eq!(before, after);
     }
 
     fn write_wav(p: &std::path::Path) {
