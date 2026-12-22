@@ -10,8 +10,16 @@
   <div aria-live="polite">{% for r in c.rows %}{{ r|safe }}{% endfor %}</div>
 </div>
 {% endif %}
+{% if let Some((id, artist, title)) = failed %}
+<div class="box">
+  <p class="title is-4 mb-1"><a href="/albums/{{ id }}">{{ title }}</a></p>
+  <p class="has-text-grey mb-4">{{ artist }}</p>
+  <div class="notification is-danger" role="alert">Could not check this album. The <a href="/logs">logs</a> say why.</div>
+</div>
+{% endif %}
 {% if let Some(n) = next %}
-<p class="has-text-grey" hx-get="/library/retag/next?n={{ n }}" hx-trigger="intersect once" hx-swap="outerHTML"><span class="icon"><i class="fas fa-spinner fa-spin"></i></span> Checking album {{ n + 1 }}…</p>
+<button type="button" class="button" hx-get="/library/retag/next?n={{ n }}" hx-trigger="intersect once, click" hx-swap="outerHTML" hx-disabled-elt="this"
+  hx-on::after-request="if (!event.detail.successful) this.textContent = 'Could not check album {{ n + 1 }}. Click to try again.'"><span class="icon"><i class="fas fa-spinner fa-spin"></i></span><span>Checking album {{ n + 1 }}…</span></button>
 {% else if card.is_none() %}
 <p class="has-text-grey">That was the last album.</p>
 {% endif %}

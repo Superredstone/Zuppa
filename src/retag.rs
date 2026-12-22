@@ -105,7 +105,7 @@ struct Album {
     custom: bool,
 }
 
-/// One line of a song's form. `new` is what the input holds: the suggestion, or `now` when there is none.
+/// One line of a song's form. `new` is the suggestion, or `now` when there is none.
 struct Field {
     label: &'static str,
     name: &'static str,
@@ -117,6 +117,11 @@ struct Field {
 impl Field {
     fn changed(&self) -> bool {
         self.now != self.new
+    }
+
+    /// What the form's input holds: nothing for a value `check` refuses (track 0), which leaves that tag as it is.
+    fn input(&self) -> &str {
+        if check_one(self.name, &self.new).is_ok() { &self.new } else { "" }
     }
 }
 
@@ -263,15 +268,15 @@ impl Tracklist {
 
     /// Writes the accepted values. The tags are None when nothing was saved; the row then says why.
     fn accept(&self, file: &File, f: &Accept) -> (SongRow, Option<Tags>) {
+        // Two custom albums have no IDs to tell them apart.
         let same_album = f.album_id == self.album.id;
-        // Another album's song number means nothing here.
-        let fresh = || self.row(file, same_album.then_some(f.song.as_str()));
-        let mut row = fresh();
+        let mut row = self.row(file, same_album.then_some(f.song.as_str()));
         if row.fields.is_empty() {
             return (row, None);
         }
+        let as_shown = same_album && row.ids() == f.ids;
         let result = (|| {
-            anyhow::ensure!(same_album, CHANGED);
+            anyhow::ensure!(as_shown, "This song's album changed since you opened the page; check the new values");
             check(f).map_err(anyhow::Error::msg)?;
             fill(&mut row.fields, f);
             write(&file.path, &f.seen, &row.fields)
@@ -283,7 +288,8 @@ impl Tracklist {
             }
             Err(e) => {
                 tracing::warn!("retagging {}: {e:#}", file.path);
-                let mut row = fresh();
+                // On a changed tracklist, the posted song number may be another song.
+                let mut row = self.row(file, as_shown.then_some(f.song.as_str()));
                 if !row.fields.is_empty() {
                     row.error = format!("{e:#}");
                 }
@@ -309,9 +315,10 @@ fn stamp(path: &std::path::Path) -> std::io::Result<String> {
 
 #[derive(Deserialize)]
 struct Accept {
-    /// What the row was made from: the file's stamp, its album and the track.
+    /// What the row was made from: the file's stamp, its album, the IDs it showed (only compared) and the track.
     seen: String,
     album_id: i64,
+    ids: String,
     song: String,
     title: String,
     artist: String,
@@ -324,16 +331,16 @@ struct Accept {
 
 /// Trimmed values checked, else a message for the row.
 fn check(f: &Accept) -> Result<(), &'static str> {
-    for n in [f.track.trim(), f.disc.trim()] {
-        if !n.is_empty() && !n.parse().is_ok_and(|n: u32| (1..=999).contains(&n)) {
-            return Err("Track and disc must be numbers from 1 to 999");
-        }
+    [("track", &f.track), ("disc", &f.disc), ("year", &f.year)].into_iter().try_for_each(|(name, v)| check_one(name, v.trim()))
+}
+
+fn check_one(name: &str, v: &str) -> Result<(), &'static str> {
+    match name {
+        _ if v.is_empty() => Ok(()),
+        "track" | "disc" if !v.parse().is_ok_and(|n: u32| (1..=999).contains(&n)) => Err("Track and disc must be numbers from 1 to 999"),
+        "year" if v.len() != 4 || !v.bytes().all(|b| b.is_ascii_digit()) => Err("The year must have four digits"),
+        _ => Ok(()),
     }
-    let year = f.year.trim();
-    if !year.is_empty() && !(year.len() == 4 && year.bytes().all(|b| b.is_ascii_digit())) {
-        return Err("The year must have four digits");
-    }
-    Ok(())
 }
 
 /// Puts the form's values in the editable fields; an emptied one keeps the tag.
@@ -402,6 +409,12 @@ impl SongRow {
     fn changed(&self) -> bool {
         self.fields.iter().any(Field::changed)
     }
+
+    /// The IDs the row shows, "" for each one that isn't shown.
+    fn ids(&self) -> String {
+        let ids = self.fields.iter().filter(|f| !f.editable);
+        ids.map(|f| if f.changed() { f.new.as_str() } else { "" }).collect::<Vec<_>>().join(" ")
+    }
 }
 
 struct Card {
@@ -428,11 +441,13 @@ async fn card(db: &PgPool, files: Vec<File>, all: bool) -> anyhow::Result<Option
     Ok(Some(card.await?))
 }
 
-/// An album's card, then the loader of the n-th album. With neither, the library's end.
+/// An album's card, or one that says it failed, then the loader of the n-th album. With none, the library's end.
 #[derive(Template)]
 #[template(path = "retag_album.html")]
 struct Albums {
     card: Option<Card>,
+    /// (id, artist, title) of an album that couldn't be checked.
+    failed: Option<(i64, String, String)>,
     next: Option<u32>,
 }
 
@@ -451,13 +466,13 @@ struct PageQuery {
 
 async fn page(user: User, State(s): State<AppState>, Query(q): Query<PageQuery>) -> Result<Response, AppError> {
     let albums = if q.album.is_none() && q.file.is_none() {
-        Albums { card: None, next: Some(0) }
+        Albums { card: None, failed: None, next: Some(0) }
     } else {
         let files = files(&s.db, q.file, q.album.filter(|_| q.file.is_none())).await?;
         let Some(card) = card(&s.db, files, q.file.is_some()).await? else {
             return Ok(Redirect::to("/library/review").into_response());
         };
-        Albums { card: Some(card), next: None }
+        Albums { card: Some(card), failed: None, next: None }
     };
     render(RetagPage { user: Some(user), albums })
 }
@@ -478,11 +493,18 @@ async fn next(_: User, State(s): State<AppState>, Query(q): Query<NextQuery>) ->
     .bind(i64::from(q.n))
     .fetch_optional(&s.db)
     .await?;
-    if album.is_none() {
-        return render(Albums { card: None, next: None });
-    }
-    let card = card(&s.db, files(&s.db, None, album).await?, false).await?;
-    render(Albums { card: card.filter(|c| !c.rows.is_empty() || c.failed.is_some()), next: Some(q.n + 1) })
+    let Some(id) = album else { return render(Albums { card: None, failed: None, next: None }) };
+    let next = Some(q.n + 1);
+    let card = async { card(&s.db, files(&s.db, None, album).await?, false).await }.await;
+    render(match card {
+        Ok(card) => Albums { card: card.filter(|c| !c.rows.is_empty() || c.failed.is_some()), failed: None, next },
+        // One bad album must not keep the later ones out of reach.
+        Err(e) => {
+            tracing::error!("checking the tags of album {id}: {e:#}");
+            let (artist, title) = library::album_names(&s.db, id).await?;
+            Albums { card: None, failed: Some((id, artist, title)), next }
+        }
+    })
 }
 
 fn gone() -> Response {
@@ -666,7 +688,7 @@ mod tests {
     fn form(track: &str, disc: &str, year: &str) -> Accept {
         let [track, disc, year] = [track, disc, year].map(String::from);
         let empty = String::new;
-        Accept { seen: empty(), song: empty(), title: empty(), artist: empty(), album_artist: empty(), album: empty(), track, disc, year, album_id: 1 }
+        Accept { seen: empty(), song: empty(), title: empty(), artist: empty(), album_artist: empty(), album: empty(), track, disc, year, album_id: 1, ids: empty() }
     }
 
     #[test]
@@ -728,21 +750,69 @@ mod tests {
         assert_eq!(before, after);
     }
 
-    /// The song was moved to another album after the page was opened: that album's ID was never shown.
+    fn list(mbid: &str, tracks: Vec<Track>) -> Tracklist {
+        Tracklist { album: Album { mbid: mbid.into(), ..album("Daft Punk", "", mbid.is_empty()) }, tracks, typed: vec![], failed: false }
+    }
+
+    /// After the page was opened, the song got another album, or the album or track got another ID.
     #[test]
-    fn accept_refuses_a_song_moved_to_another_album() {
+    fn accept_refuses_ids_and_albums_not_shown() {
         let (dir, p) = temp_wav("moved");
-        let list = Tracklist { album: album("Daft Punk", "2001", false), tracks: vec![], typed: vec![], failed: false };
         let file = File { id: 1, path: p.clone(), duration: None, album_id: 1 };
-        let f = |album_id| Accept { seen: stamp(p.as_ref()).unwrap(), title: "X".into(), album_id, ..form("", "", "") };
+        let with_id = |id: &str| vec![Track { recording_id: id.into(), ..track(1, 1, "X") }];
+        // What the page posts for a row made from `shown`.
+        let post = |shown: &Tracklist, album_id| {
+            let row = shown.row(&file, Some("1-1"));
+            Accept { seen: row.seen.clone(), ids: row.ids(), song: "1-1".into(), title: "X".into(), album_id, ..form("", "", "") }
+        };
         let before = std::fs::read(&p).unwrap();
-        let (refused, none) = list.accept(&file, &f(2));
+        let shown = list("rg", with_id("rec"));
+        let custom = list("", with_id("typed"));
+        let refused = [
+            shown.accept(&file, &post(&shown, 2)),
+            // Two custom albums show the same: no IDs.
+            custom.accept(&file, &post(&custom, 2)),
+            list("other", with_id("rec")).accept(&file, &post(&shown, 1)),
+            list("rg", with_id("other")).accept(&file, &post(&shown, 1)),
+            // A custom album that became official.
+            shown.accept(&file, &post(&custom, 1)),
+        ];
         let after = std::fs::read(&p).unwrap();
-        let (saved, tags) = list.accept(&file, &f(1));
+        let (saved, tags) = shown.accept(&file, &post(&shown, 1));
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(none.is_none() && !refused.saved && refused.error.contains("changed since"));
+        for (i, (row, tags)) in refused.iter().enumerate() {
+            assert!(tags.is_none() && !row.saved && row.error.contains("changed since"), "case {i}: {}", row.error);
+        }
         assert_eq!(before, after);
         assert!(saved.saved);
-        assert_eq!(tags.unwrap().mb_release_group_id.as_deref(), Some("rg"));
+        let tags = tags.unwrap();
+        assert_eq!((tags.mb_recording_id.as_deref(), tags.mb_release_group_id.as_deref()), (Some("rec"), Some("rg")));
+    }
+
+    /// A tag the form would refuse doesn't stop Accept, isn't rewritten, and is still shown.
+    #[test]
+    fn untouched_bad_numbers_are_kept() {
+        let bad = Tags { track: Some(0), disc: Some(0), year: Some("99".into()), ..Tags::default() };
+        let mut fields = suggest(&bad, "zzz", &album("Daft Punk", "", false), None, false);
+        let input = |name| fields.iter().find(|f| f.name == name).unwrap().input();
+        let posted = form(input("track"), input("disc"), input("year"));
+        assert_eq!(check(&posted), Ok(()));
+        fill(&mut fields, &posted);
+        assert_eq!(changed(&fields), ["Release group ID"]);
+
+        let (dir, p) = temp_wav("bad");
+        let row = list("rg", vec![]).row(&File { id: 1, path: p, duration: None, album_id: 1 }, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let html = SongRow { fields, ..row }.to_string();
+        assert!(html.contains("Now: 0") && html.contains("Now: 99"));
+        assert!(!html.contains(r#"value="0""#) && !html.contains(r#"value="99""#));
+    }
+
+    #[test]
+    fn a_failed_album_is_named_and_the_next_one_loads() {
+        let failed = Some((7, "Daft Punk".to_string(), "Discovery".to_string()));
+        let html = Albums { card: None, failed, next: Some(4) }.to_string();
+        assert!(html.contains("Discovery") && html.contains("Could not check this album"));
+        assert!(html.contains("/library/retag/next?n=4") && !html.contains("last album"));
     }
 }

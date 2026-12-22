@@ -6,6 +6,7 @@
 <form class="mb-6" autocomplete="off" hx-post="/library/retag/files/{{ id }}" hx-target="this" hx-swap="outerHTML" hx-sync="this:drop" hx-disabled-elt="find button.is-primary" hx-disinherit="hx-disabled-elt">
   <input type="hidden" name="seen" value="{{ seen }}">
   <input type="hidden" name="album_id" value="{{ album_id }}">
+  <input type="hidden" name="ids" value="{{ ids() }}">
   <input type="hidden" name="song" value="{{ song }}">
   {% if !error.is_empty() %}<div class="notification is-danger" role="alert">{{ error }}</div>{% endif %}
   <p class="is-family-monospace is-size-7 text-break mb-2">{{ path }}</p>
@@ -29,8 +30,8 @@
     {% for f in fields %}{% if f.editable %}
     <div class="column is-half-tablet is-one-third-desktop py-2">
       <label class="label is-small" for="{{ f.name }}-{{ id }}">{{ f.label }}</label>
-      <input class="input is-small" id="{{ f.name }}-{{ id }}" name="{{ f.name }}" value="{{ f.new }}"{% if f.name == "track" || f.name == "disc" %} type="number" min="1" max="999"{% else if f.name == "year" %} pattern="[0-9]{4}" title="Four digits"{% endif %}>
-      {% if f.changed() %}<p class="help">Now: {% if f.now.is_empty() %}(none){% else %}<del>{{ f.now }}</del>{% endif %}</p>{% endif %}
+      <input class="input is-small" id="{{ f.name }}-{{ id }}" name="{{ f.name }}" value="{{ f.input() }}"{% if f.name == "track" || f.name == "disc" %} type="number" min="1" max="999"{% else if f.name == "year" %} pattern="[0-9]{4}" title="Four digits"{% endif %}>
+      {% if f.input() != f.now %}<p class="help">Now: {% if f.now.is_empty() %}(none){% else if f.changed() %}<del>{{ f.now }}</del>{% else %}{{ f.now }}{% endif %}</p>{% endif %}
     </div>
     {% endif %}{% endfor %}
   </div>
