@@ -1,13 +1,12 @@
 {% extends "base.html" %}
 {% block title %}Library · Zuppa{% endblock %}
 {% block content %}
-<div id="library">
 <div class="level">
   <div class="level-left"><div class="level-item"><div>
     <h1 class="title">Library</h1>
     <p class="subtitle is-6 has-text-grey">Scanning only reads the folder; Zuppa does not change your files.</p>
   </div></div></div>
-  {% if tagged.3 > 0 %}
+  {% if scan.tagged.3 > 0 %}
   <div class="level-right"><div class="level-item"><div class="buttons">
     <a class="button" href="/library/retag"><span class="icon"><i class="fas fa-tags"></i></span><span>Fix tags</span></a>
     <a class="button is-primary" href="/library/preview"><span class="icon"><i class="fas fa-file-pen"></i></span><span>Preview rename</span></a>
@@ -15,33 +14,7 @@
   {% endif %}
 </div>
 
-{% if scanning %}
-<div hx-get="/library" hx-trigger="every 3s" hx-select="#library" hx-target="#library" hx-swap="outerHTML">
-  <div class="notification is-info"><span class="icon"><i class="fas fa-rotate fa-spin"></i></span> Scanning your library…</div>
-  <progress class="progress is-small is-info mb-5" max="100"></progress>
-</div>
-{% else if !last_scan.is_empty() %}
-<div class="notification">{{ last_scan }}</div>
-{% endif %}
-
-{% if tagged.0 > 0 %}
-<div class="box">
-  <nav class="level">
-    <div class="level-item has-text-centered"><div><p class="heading">Files</p><p class="title">{{ tagged.0 }}</p></div></div>
-    <div class="level-item has-text-centered"><div><p class="heading">Fully tagged</p><p class="title">{{ tagged.1 }}</p>
-      {% if tagged.1 < tagged.0 %}<span class="tag is-warning">{{ tagged.0 - tagged.1 }} need tags</span>{% endif %}</div></div>
-    <div class="level-item has-text-centered"><div><p class="heading">MusicBrainz IDs</p><p class="title">{{ tagged.2 }}</p></div></div>
-    <div class="level-item has-text-centered"><div><p class="heading">Matched to <a href="/artists">artists</a></p><p class="title">{{ tagged.3 }}</p></div></div>
-  </nav>
-  {% if !formats.is_empty() %}
-  <div class="field is-grouped is-grouped-multiline is-justify-content-center">
-    {% for (f, n) in formats %}
-    <div class="control"><div class="tags has-addons"><span class="tag is-primary">{{ f }}</span><span class="tag">{{ n }}</span></div></div>
-    {% endfor %}
-  </div>
-  {% endif %}
-</div>
-{% endif %}
+{{ scan|safe }}
 
 {% if suggestions > 0 %}
 <div class="box">
@@ -74,9 +47,8 @@
     <div class="level-left"><div class="level-item"><span class="icon"><i class="fas fa-folder"></i></span><span class="text-break">{{ path }}</span></div></div>
     <div class="level-right"><div class="level-item">
       <a class="button" href="/settings"><span class="icon"><i class="fas fa-gear"></i></span><span>Settings</span></a>
-      <button class="button is-primary ml-2"{% if scanning %} disabled{% endif %}><span class="icon"><i class="fas fa-rotate"></i></span><span>Scan</span></button>
+      <button class="button is-primary ml-2"{% if scan.scanning %} disabled{% endif %}><span class="icon"><i class="fas fa-rotate"></i></span><span>Scan</span></button>
     </div></div>
   </form>
-</div>
 </div>
 {% endblock %}

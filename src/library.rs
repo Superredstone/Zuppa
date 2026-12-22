@@ -62,6 +62,7 @@ pub fn routes() -> Router<AppState> {
         .route("/albums/add", post(add_album))
         .route("/artists/bulk", post(bulk_add))
         .route("/library", get(library).post(scan_library))
+        .route("/library/scan", get(scan_status))
         .route("/library/suggestions", get(suggestions))
         .route("/library/preview", get(preview).post(save_template))
         .route("/library/apply", post(apply))
@@ -1900,13 +1901,37 @@ async fn toggle_monitor(_: User, State(s): State<AppState>, Path(id): Path<i64>)
 struct LibraryPage {
     user: Option<User>,
     path: String,
+    scan: ScanStatus,
+    /// Tag names of unmatched files whose artist is not added yet.
+    suggestions: i64,
+}
+
+/// The part of the Library page that changes during a scan; polls itself while one is active.
+#[derive(Template)]
+#[template(path = "library_scan.html")]
+struct ScanStatus {
     last_scan: String,
     scanning: bool,
     formats: Vec<(String, i64)>,
     /// (total, with artist+album+title, with MusicBrainz recording ID, matched to an album)
     tagged: (i64, i64, i64, i64),
-    /// Tag names of unmatched files whose artist is not added yet.
-    suggestions: i64,
+}
+
+impl ScanStatus {
+    async fn load(db: &PgPool) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            // Read first: a scan that ends meanwhile is then caught by the next poll.
+            scanning: crate::jobs::is_active(db, "library_scan").await?,
+            last_scan: setting(db, "library.last_scan").await?.unwrap_or_default(),
+            formats: sqlx::query_as("SELECT format, count(*) FROM files GROUP BY format ORDER BY count(*) DESC").fetch_all(db).await?,
+            tagged: sqlx::query_as(
+                "SELECT count(*), count(*) FILTER (WHERE artist IS NOT NULL AND album IS NOT NULL AND title IS NOT NULL),
+                        count(mb_recording_id), count(release_group_id) FROM files",
+            )
+            .fetch_one(db)
+            .await?,
+        })
+    }
 }
 
 pub(crate) async fn setting(db: &PgPool, key: &str) -> Result<Option<String>, sqlx::Error> {
@@ -1928,23 +1953,21 @@ pub(crate) async fn set_setting(db: &PgPool, key: &str, value: &str) -> Result<(
 }
 
 async fn library(user: User, State(s): State<AppState>) -> Result<Response, AppError> {
-    let formats = sqlx::query_as("SELECT format, count(*) FROM files GROUP BY format ORDER BY count(*) DESC")
-        .fetch_all(&s.db)
-        .await?;
     render(LibraryPage {
         user: Some(user),
         path: library_path(&s.db).await?,
-        last_scan: setting(&s.db, "library.last_scan").await?.unwrap_or_default(),
-        scanning: crate::jobs::is_active(&s.db, "library_scan").await?,
-        formats,
+        scan: ScanStatus::load(&s.db).await?,
         suggestions: sqlx::query_scalar(concat!("SELECT count(*) FROM (", suggestions_sql!(), ") x")).fetch_one(&s.db).await?,
-        tagged: sqlx::query_as(
-            "SELECT count(*), count(*) FILTER (WHERE artist IS NOT NULL AND album IS NOT NULL AND title IS NOT NULL),
-                    count(mb_recording_id), count(release_group_id) FROM files",
-        )
-        .fetch_one(&s.db)
-        .await?,
     })
+}
+
+/// Polled during a scan; once it ends, the page reloads to show new suggestions and enable the Scan button.
+async fn scan_status(_: User, State(s): State<AppState>) -> Result<Response, AppError> {
+    let scan = ScanStatus::load(&s.db).await?;
+    if !scan.scanning {
+        return Ok(([("HX-Refresh", "true")], "").into_response());
+    }
+    render(scan)
 }
 
 /// Read-only: lists files, never changes them.
@@ -2887,6 +2910,23 @@ async fn save_template(_: User, State(s): State<AppState>, Form(f): Form<Templat
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn library_polls_only_the_scan_status() {
+        use askama::Template;
+        let scan = |scanning| super::ScanStatus { last_scan: "Done.".into(), scanning, formats: vec![], tagged: (1, 1, 1, 1) };
+        let page = |scanning| {
+            super::LibraryPage { user: None, path: "/m".into(), scan: scan(scanning), suggestions: 1 }.render().unwrap()
+        };
+        let polled = scan(true).render().unwrap();
+        assert!(polled.starts_with(r#"<div class="block" hx-get="/library/scan" hx-trigger="every 3s" hx-swap="outerHTML">"#));
+        // Swapping the suggestions would reset the user's choices and repeat slow lookups.
+        assert!(!polled.contains("/library/suggestions"));
+        let busy = page(true);
+        assert!(busy.contains(&polled) && busy.contains("/library/suggestions"));
+        assert_eq!(busy.matches("every 3s").count(), 1);
+        assert!(!page(false).contains("every 3s"));
+    }
+
     #[tokio::test]
     async fn detached_work_outlives_its_caller() {
         let (go, wait) = tokio::sync::oneshot::channel::<()>();
