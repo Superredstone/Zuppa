@@ -1232,14 +1232,20 @@ async fn refresh_all(_: User, State(s): State<AppState>) -> Result<Response, App
 }
 
 async fn refresh_artist(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
-    let (mbid, custom): (Uuid, bool) = sqlx::query_as("SELECT mbid, custom FROM artists WHERE id = $1").bind(id).fetch_one(&s.db).await?;
+    let counts = refresh_one(&s.db, id).await?.map(|(added, removed)| format!("?added={added}&removed={removed}")).unwrap_or_default();
+    Ok(Redirect::to(&format!("/artists/{id}{counts}")).into_response())
+}
+
+/// Fetches an artist's album list again: (albums added, albums removed), or None for a custom artist, which has no source.
+pub(crate) async fn refresh_one(db: &PgPool, id: i64) -> anyhow::Result<Option<(u64, u64)>> {
+    let (mbid, custom): (Uuid, bool) = sqlx::query_as("SELECT mbid, custom FROM artists WHERE id = $1").bind(id).fetch_one(db).await?;
     if custom {
-        return Ok(Redirect::to(&format!("/artists/{id}")).into_response());
+        return Ok(None);
     }
-    let (_, added, removed) = refresh(&s.db, mbid).await?;
-    tokio::spawn(fill_dates(s.db.clone(), id));
-    match_files(&s.db).await?;
-    Ok(Redirect::to(&format!("/artists/{id}?added={added}&removed={removed}")).into_response())
+    let (_, added, removed) = refresh(db, mbid).await?;
+    tokio::spawn(fill_dates(db.clone(), id));
+    match_files(db).await?;
+    Ok(Some((added, removed)))
 }
 
 async fn artist(
@@ -2420,9 +2426,10 @@ struct ReviewPage {
     albums: Vec<(i64, i64, String)>,
 }
 
-async fn review(user: User, State(s): State<AppState>) -> Result<Response, AppError> {
-    let below = review_below(&s.db).await?;
-    let rows: Vec<ReviewRow> = sqlx::query_as(
+/// Files whose match is unsure or missing, waiting for a decision.
+async fn review_rows(db: &PgPool) -> Result<Vec<ReviewRow>, sqlx::Error> {
+    let below = review_below(db).await?;
+    sqlx::query_as(
         "SELECT f.id, f.path, coalesce(f.album_artist, f.artist) AS file_artist, f.album AS file_album, f.title,
                 f.release_group_id, f.match_confidence,
                 CASE WHEN a.id IS NOT NULL THEN ARRAY[a.id] ELSE coalesce(n.ids, '{}') END AS artist_ids
@@ -2441,8 +2448,45 @@ async fn review(user: User, State(s): State<AppState>) -> Result<Response, AppEr
          ORDER BY f.release_group_id IS NULL, coalesce(a.sort_name, n.sort_name), r.title, f.path",
     )
     .bind(below)
-    .fetch_all(&s.db)
-    .await?;
+    .fetch_all(db)
+    .await
+}
+
+/// The review queue for MCP, 50 files at a time from `offset`.
+pub(crate) async fn review_overview(db: &PgPool, offset: usize) -> Result<serde_json::Value, sqlx::Error> {
+    let rows = review_rows(db).await?;
+    let found = rows.len();
+    let page: Vec<ReviewRow> = rows.into_iter().skip(offset).take(50).collect();
+    let artists: Vec<(i64, String)> = sqlx::query_as("SELECT id, name FROM artists WHERE id = ANY($1)")
+        .bind(page.iter().flat_map(|r| r.artist_ids.iter().copied()).collect::<Vec<_>>())
+        .fetch_all(db)
+        .await?;
+    let albums: Vec<(i64, String)> = sqlx::query_as("SELECT id, title FROM release_groups WHERE id = ANY($1)")
+        .bind(page.iter().filter_map(|r| r.release_group_id).collect::<Vec<_>>())
+        .fetch_all(db)
+        .await?;
+    let files: Vec<_> = page
+        .iter()
+        .map(|r| {
+            let guess = r.release_group_id.map(|id| {
+                let title = albums.iter().find(|a| a.0 == id).map(|a| &a.1);
+                serde_json::json!({ "album_id": id, "title": title, "match_percent": r.match_confidence.map(|c| (c * 100.0).round() as i32) })
+            });
+            let artists: Vec<_> =
+                artists.iter().filter(|a| r.artist_ids.contains(&a.0)).map(|a| serde_json::json!({ "artist_id": a.0, "name": a.1 })).collect();
+            serde_json::json!({ "file_id": r.id, "path": r.path, "tags": { "artist": r.file_artist, "album": r.file_album, "title": r.title },
+                                "guess": guess, "artists": artists })
+        })
+        .collect();
+    Ok(serde_json::json!({ "found": found, "files": files }))
+}
+
+pub(crate) async fn in_review(db: &PgPool, file: i64) -> Result<bool, sqlx::Error> {
+    Ok(review_rows(db).await?.iter().any(|r| r.id == file))
+}
+
+async fn review(user: User, State(s): State<AppState>) -> Result<Response, AppError> {
+    let rows = review_rows(&s.db).await?;
     let artist_ids: Vec<i64> = rows.iter().flat_map(|r| r.artist_ids.iter().copied()).collect();
     let artists = sqlx::query_as("SELECT id, name FROM artists WHERE id = ANY($1) ORDER BY sort_name")
         .bind(&artist_ids)
@@ -2466,30 +2510,39 @@ struct DecideForm {
     album: Option<i64>,
 }
 
-/// Records a review decision; it survives rescans (see `match_files`). Touches no files.
-async fn decide(_: User, headers: axum::http::HeaderMap, State(s): State<AppState>, Path(id): Path<i64>, Form(f): Form<DecideForm>) -> Result<Response, AppError> {
-    match (f.action.as_str(), f.album) {
-        ("accept", Some(rg)) => {
+/// Records a review decision: the file's album, or None to skip it. It survives rescans (see `match_files`) and
+/// touches no files. False if the file or album doesn't exist.
+pub(crate) async fn record_review(db: &PgPool, file: i64, album: Option<i64>) -> Result<bool, sqlx::Error> {
+    let done = match album {
+        Some(rg) => {
             sqlx::query(
                 "UPDATE files SET manual_release_group_id = $2, release_group_id = $2, match_confidence = 1.0, ignored = false
                  WHERE id = $1 AND EXISTS (SELECT 1 FROM release_groups WHERE id = $2)",
             )
-            .bind(id)
+            .bind(file)
             .bind(rg)
-            .execute(&s.db)
-            .await?;
+            .execute(db)
+            .await?
         }
-        ("skip", _) => {
+        None => {
             sqlx::query(
                 "UPDATE files SET ignored = true, manual_release_group_id = NULL, release_group_id = NULL, match_confidence = NULL
                  WHERE id = $1",
             )
-            .bind(id)
-            .execute(&s.db)
-            .await?;
+            .bind(file)
+            .execute(db)
+            .await?
         }
+    };
+    Ok(done.rows_affected() == 1)
+}
+
+async fn decide(_: User, headers: axum::http::HeaderMap, State(s): State<AppState>, Path(id): Path<i64>, Form(f): Form<DecideForm>) -> Result<Response, AppError> {
+    match (f.action.as_str(), f.album) {
+        ("accept", Some(rg)) => record_review(&s.db, id, Some(rg)).await?,
+        ("skip", _) => record_review(&s.db, id, None).await?,
         _ => return Ok((axum::http::StatusCode::BAD_REQUEST, "unknown action").into_response()),
-    }
+    };
     if headers.contains_key("hx-request") {
         return Ok(().into_response()); // htmx swaps the row out
     }
