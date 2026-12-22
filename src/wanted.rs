@@ -279,7 +279,7 @@ async fn items(db: &PgPool, id: Option<i64>, tab: &'static str) -> anyhow::Resul
     };
     let downloading = rows.iter().any(|r| r.dl_state.as_deref() == Some("downloading"));
     let progress: HashMap<i64, f64> = if downloading {
-        crate::downloads::all_items(db).await.map(|(t, _)| t).unwrap_or_default().into_iter().filter_map(|(_, t)| Some((t.download_id()?, t.progress))).collect()
+        crate::downloads::all_items(db).await.map(|(t, _)| t).unwrap_or_default().into_iter().filter_map(|(_, t)| Some((t.download_id?, t.progress))).collect()
     } else {
         HashMap::new()
     };

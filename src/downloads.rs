@@ -211,7 +211,7 @@ async fn tracked(db: &PgPool) -> anyhow::Result<(Vec<(Torrent, Option<DownloadRo
     let all = torrents
         .into_iter()
         .map(|(_, t)| {
-            let row = t.download_id().and_then(|id| rows.remove(&id));
+            let row = t.download_id.and_then(|id| rows.remove(&id));
             (t, row)
         })
         .collect();
@@ -319,8 +319,7 @@ async fn content_path(db: &PgPool, id: i64) -> anyhow::Result<String> {
 async fn client_item(db: &PgPool, id: i64) -> anyhow::Result<Torrent> {
     let client: Option<i64> = sqlx::query_scalar("SELECT client_id FROM downloads WHERE id = $1").bind(id).fetch_one(db).await?;
     let c = ClientRow::all(db).await?.into_iter().find(|c| Some(c.id) == client).context("its download client was removed")?;
-    let items = c.connect().await?.items(db, c.id).await?;
-    items.into_iter().find(|t| t.download_id() == Some(id)).with_context(|| format!("it is gone from {}", c.name))
+    c.connect().await?.item(db, c.id, id).await?.with_context(|| format!("it is gone from {}", c.name))
 }
 
 #[derive(Template)]
@@ -449,7 +448,7 @@ struct RemoveForm {
 async fn remove(_: User, State(s): State<AppState>, Path(id): Path<i64>, axum::Form(f): axum::Form<RemoveForm>) -> Result<Response, AppError> {
     if f.keep {
         if let Some((c, _)) = client_of(&s.db, id).await? {
-            c.connect().await?.release(id).await?;
+            c.connect().await?.release(&s.db, c.id, id).await?;
         }
     } else {
         take_off(&s.db, id, f.delete_files).await?;
@@ -497,7 +496,7 @@ async fn client_of(db: &PgPool, id: i64) -> anyhow::Result<Option<(ClientRow, St
 /// Removes download `id` from its client; a client removed from Zuppa has nothing left to cancel.
 async fn take_off(db: &PgPool, id: i64, delete_files: bool) -> anyhow::Result<()> {
     if let Some((c, link)) = client_of(db, id).await? {
-        c.connect().await?.remove(id, &link, delete_files).await?;
+        c.connect().await?.remove(db, c.id, id, &link, delete_files).await?;
     }
     Ok(())
 }
@@ -523,7 +522,12 @@ pub fn start(db: PgPool) {
         }
     });
     tokio::spawn(async move {
+        // Clients whose old `zuppa:<id>` tags are gone; nothing makes new ones.
+        let mut cleaned = std::collections::HashSet::new();
         loop {
+            if let Err(e) = drop_old_tags(&db, &mut cleaned).await {
+                tracing::warn!("replacing old qBittorrent tags: {e:#}");
+            }
             if let Err(e) = check(&db).await {
                 tracing::warn!("checking downloads: {e:#}");
             }
@@ -715,6 +719,20 @@ pub(crate) async fn album_rank(db: &PgPool, q: &crate::sources::torznab::Quality
     Ok(worst)
 }
 
+async fn drop_old_tags(db: &PgPool, cleaned: &mut std::collections::HashSet<i64>) -> anyhow::Result<()> {
+    for c in ClientRow::enabled(db).await? {
+        if cleaned.contains(&c.id) {
+            continue;
+        }
+        // One client being down must not hold up the others; it is tried again at the next check.
+        match async { c.connect().await?.drop_old_tags(db, c.id).await }.await {
+            Ok(()) => _ = cleaned.insert(c.id),
+            Err(e) => tracing::warn!("replacing old tags on {}: {e:#}", c.name),
+        }
+    }
+    Ok(())
+}
+
 async fn check(db: &PgPool) -> anyhow::Result<()> {
     let (items, errors) = all_items(db).await?;
     for e in errors {
@@ -723,8 +741,8 @@ async fn check(db: &PgPool) -> anyhow::Result<()> {
     let waiting: Vec<(i64, Option<i64>)> =
         sqlx::query_as("SELECT id, client_id FROM downloads WHERE state = 'downloading'").fetch_all(db).await?;
     for (client, t) in items {
-        match t.download_id() {
-            // Match the client too: another instance may hold a torrent with the same tag.
+        match t.download_id {
+            // Match the client too: a torrent can match a download whose client was removed.
             Some(id) if t.done() && waiting.contains(&(id, Some(client))) => finish(db, id, &t.content_path, false, &[]).await?,
             _ => {}
         }
@@ -1253,7 +1271,8 @@ mod tests {
         use super::{DownloadRow, Filter, Torrent};
         let t = |name: &str, state: &str, size: i64, progress: f64| Torrent {
             name: name.into(), progress, size, state: state.into(), dlspeed: 0, eta: 0,
-            tags: String::new(), content_path: String::new(), hash: String::new(), client: "qBittorrent".into(),
+            tags: String::new(), content_path: String::new(), hash: String::new(),
+            infohash_v1: String::new(), infohash_v2: String::new(), download_id: None, client: "qBittorrent".into(),
         };
         let d = |state: &str| DownloadRow { title: String::new(), added_at: chrono::DateTime::UNIX_EPOCH, id: 1, album_id: 1, album: "The Wall".into(), artist_id: 1, artist: "Pink Floyd".into(), state: state.into(), message: String::new() };
         let a = t("PF - The Wall [FLAC]", "downloading", 600 << 20, 0.5);
