@@ -1,0 +1,39 @@
+# Custom artists, albums, singles and songs (issue #50)
+
+## Why
+
+Add a release by hand so it can be searched, downloaded and imported before MusicBrainz lists it.
+
+## Behavior
+
+- **Artists page:** "Add custom artist" asks for a name.
+- **Artist page (any artist):** "Add custom album" asks for title, type (Album, EP, Single) and release date.
+  The date is required because automatic search skips undated albums. The album starts monitored.
+- **Album page (any album):** "Add song" asks for disc, number, title and optional length. A disc/number already in use is an error.
+- Custom albums and songs have a Remove button that leaves files on disk. Artists use the existing Delete.
+- Custom items cause no refresh, date, tracklist, cover or photo requests. Their pages hide Refresh and the
+  MusicBrainz link; image upload still works.
+- A refresh never deletes a custom album. When the source lists an album with the same artist, type and normalized
+  title, the custom album becomes the official one: it keeps its files, downloads, monitoring and uploaded cover, and the
+  official tracklist replaces the typed one.
+
+## Approaches
+
+1. **A `custom` flag and a random UUID in `mbid` (chosen).** Existing queries and pages keep working.
+2. Separate tables: every page and query would have to read both.
+3. Nullable `mbid`: all code that expects an ID would change.
+
+## Not included
+
+- Editing custom items; remove and re-add them.
+- MCP tools for adding them.
+- Linking a custom artist to its official entry: names alone are too ambiguous.
+
+## Known limit
+
+If the official title differs (for example "Deluxe"), the albums do not match and both are shown.
+
+## Checks
+
+Unit tests for form validation. In the dev stack: a custom album survives a refresh, is matched to the official one
+with its files, downloads, monitoring and cover kept, and can be searched and imported.

@@ -1,5 +1,6 @@
 mod api;
 mod auth;
+mod custom;
 mod downloads;
 mod jobs;
 mod library;
@@ -97,6 +98,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(setup::routes())
         .merge(settings::routes())
         .merge(library::routes())
+        .merge(custom::routes())
         .merge(downloads::routes())
         .merge(notify::routes())
         .merge(logs::routes())
