@@ -1,0 +1,56 @@
+{# Text, chip and type filter for the page's `.filter-item`s (data-text, data-cats, data-types; the last two "|"-separated). Needs `noun`, `chips`, `types`, `total` and a #no-match. #}
+<div class="is-flex is-flex-wrap-wrap is-align-items-center is-gap-2">
+  <div class="control has-icons-left">
+    <input class="input is-small" type="search" id="list-filter" placeholder="Filter {{ noun }}" aria-label="Filter {{ noun }}" autocomplete="off">
+    <span class="icon is-small is-left"><i class="fas fa-filter"></i></span>
+  </div>
+  {% if types.len() > 1 %}
+  <div class="select is-small"><select id="list-type" aria-label="Type">
+    <option value="">All types</option>
+    {% for t in types %}<option>{{ t }}</option>{% endfor %}
+  </select></div>
+  {% endif %}
+  <div class="buttons mb-0" role="group" aria-label="Show">
+    <button type="button" class="button is-small is-rounded chip mb-0" data-cat="">All <span class="tag is-rounded ml-2">{{ total }}</span></button>
+    {% for (cat, label, n) in chips %}{% if *n > 0 %}
+    <button type="button" class="button is-small is-rounded chip mb-0" data-cat="{{ cat }}">{{ label }} <span class="tag is-rounded ml-2">{{ n }}</span></button>
+    {% endif %}{% endfor %}
+  </div>
+</div>
+<script>
+  document.addEventListener("DOMContentLoaded", () => {
+    const input = document.getElementById("list-filter"), type = document.getElementById("list-type");
+    const chips = [...document.querySelectorAll(".chip")];
+    // Kept per page, as the Monitor buttons reload it; the slug after the id comes and goes.
+    const key = "filter:" + location.pathname.split("-")[0];
+    let f = { q: "", cat: "", type: "" };
+    try { f = { ...f, ...JSON.parse(sessionStorage.getItem(key)) }; } catch (e) {}
+    // A saved chip or type may be gone, e.g. after the last missing album stopped being monitored.
+    if (!chips.some(c => c.dataset.cat === f.cat)) f.cat = "";
+    if (!type || ![...type.options].some(o => o.value === f.type)) f.type = "";
+    input.value = f.q;
+    if (type) type.value = f.type;
+    const apply = () => {
+      const q = f.q.trim().toLowerCase();
+      let any = false;
+      document.querySelectorAll(".filter-item").forEach(i => {
+        const ok = i.dataset.text.includes(q) && (!f.cat || i.dataset.cats.split("|").includes(f.cat))
+          && (!f.type || i.dataset.types.split("|").includes(f.type));
+        i.classList.toggle("is-hidden", !ok);
+        any ||= ok;
+      });
+      document.getElementById("no-match").classList.toggle("is-hidden", any);
+      chips.forEach(c => {
+        const on = c.dataset.cat === f.cat;
+        c.classList.toggle("is-selected", on);
+        c.classList.toggle("is-link", on);
+        c.setAttribute("aria-pressed", on);
+      });
+      try { sessionStorage.setItem(key, JSON.stringify(f)); } catch (e) {}
+    };
+    input.addEventListener("input", () => { f.q = input.value; apply(); });
+    type?.addEventListener("change", () => { f.type = type.value; apply(); });
+    chips.forEach(c => c.addEventListener("click", () => { f.cat = c.dataset.cat; apply(); }));
+    apply();
+  });
+</script>
