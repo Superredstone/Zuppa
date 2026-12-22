@@ -102,10 +102,20 @@ impl Qbit {
 
     /// Torrents Zuppa added (tagged `TAG`), newest first.
     pub async fn torrents(&self) -> anyhow::Result<Vec<Torrent>> {
+        self.info(&[("tag", TAG)]).await
+    }
+
+    /// Every torrent, whoever added it, newest first.
+    pub async fn all(&self) -> anyhow::Result<Vec<Torrent>> {
+        self.info(&[]).await
+    }
+
+    async fn info(&self, filter: &[(&str, &str)]) -> anyhow::Result<Vec<Torrent>> {
         Ok(self
             .http
             .get(format!("{}/api/v2/torrents/info", self.url))
-            .query(&[("tag", TAG), ("sort", "added_on"), ("reverse", "true")])
+            .query(filter)
+            .query(&[("sort", "added_on"), ("reverse", "true")])
             .send()
             .await?
             .error_for_status()?
@@ -129,6 +139,38 @@ impl Qbit {
         if !status.is_success() || body.trim() == "Fails." {
             bail!("qBittorrent refused the torrent (HTTP {status}): {}", body.trim());
         }
+        Ok(())
+    }
+
+    /// Makes a torrent added outside Zuppa download `download_id`, replacing a stale `zuppa:<id>` tag.
+    /// Leaves its category alone: with Automatic Torrent Management a new one can move its files.
+    pub async fn adopt(&self, t: &Torrent, download_id: i64) -> anyhow::Result<()> {
+        self.untag(t).await?;
+        self.set_tags("addTags", &t.hash, &format!("{TAG},{TAG}:{download_id}")).await
+    }
+
+    /// Forgets the torrent tagged `zuppa:<download_id>` but leaves it running.
+    pub async fn release(&self, download_id: i64) -> anyhow::Result<()> {
+        match self.torrents().await?.into_iter().find(|t| t.download_id() == Some(download_id)) {
+            Some(t) => self.untag(&t).await,
+            None => Ok(()),
+        }
+    }
+
+    /// Takes Zuppa's own tags off, leaving the user's.
+    async fn untag(&self, t: &Torrent) -> anyhow::Result<()> {
+        let ours: Vec<_> = t.tags.split(',').map(str::trim).filter(|x| *x == TAG || x.starts_with("zuppa:")).collect();
+        // Without tags qBittorrent would remove all of them.
+        if ours.is_empty() { Ok(()) } else { self.set_tags("removeTags", &t.hash, &ours.join(",")).await }
+    }
+
+    async fn set_tags(&self, action: &str, hash: &str, tags: &str) -> anyhow::Result<()> {
+        self.http
+            .post(format!("{}/api/v2/torrents/{action}", self.url))
+            .form(&[("hashes", hash), ("tags", tags)])
+            .send()
+            .await?
+            .error_for_status()?;
         Ok(())
     }
 

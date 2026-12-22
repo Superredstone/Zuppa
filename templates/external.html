@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Import from qBittorrent · Zuppa{% endblock %}
+{% block content %}
+<nav class="breadcrumb" aria-label="breadcrumbs">
+  <ul><li><a href="/downloads">Downloads</a></li><li class="is-active"><a href="#" aria-current="page">Import from qBittorrent</a></li></ul>
+</nav>
+<h1 class="title">Import from qBittorrent</h1>
+<p class="subtitle is-6 has-text-grey">Torrents you added to qBittorrent yourself. Import one as an album and Zuppa handles it like its own downloads; the torrent keeps seeding.</p>
+{% for e in errors %}
+<div class="notification is-danger" role="alert">{{ e }}</div>
+{% endfor %}
+{% if torrents.is_empty() %}
+{% if errors.is_empty() %}<div class="notification">No other torrents in qBittorrent.</div>{% endif %}
+{% else %}
+<div class="field">
+  <div class="control has-icons-left">
+    <input class="input" type="search" id="external-filter" placeholder="Filter by name" aria-label="Filter by name" autocomplete="off">
+    <span class="icon is-left"><i class="fas fa-filter"></i></span>
+  </div>
+</div>
+<div class="table-container">
+  <table class="table is-fullwidth is-hoverable">
+    <thead><tr><th>Name</th><th>Client</th><th>Status</th><th>Progress</th><th>Size</th><th></th></tr></thead>
+    <tbody id="external-rows">
+      {% for (client, t) in torrents %}
+      <tr>
+        <td class="text-break">{{ t.name }}</td>
+        <td>{{ t.client }}</td>
+        <td><span class="tag {% if t.done() %}is-success{% else if t.status() == "Error" %}is-danger{% else %}is-info{% endif %}">{{ t.status() }}</span></td>
+        <td>{{ t.percent() }}%</td>
+        <td>{{ crate::downloads::human_bytes(*t.size) }}</td>
+        <td><a class="button is-small" href="/downloads/external/{{ client }}/{{ t.hash }}" aria-label="Import {{ t.name }}"><span class="icon"><i class="fas fa-file-import"></i></span><span>Import</span></a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+<script>
+document.getElementById("external-filter").addEventListener("input", e => {
+  const q = e.target.value.trim().toLowerCase();
+  for (const r of document.getElementById("external-rows").rows) r.hidden = !r.cells[0].textContent.toLowerCase().includes(q);
+});
+</script>
+{% endif %}
+{% endblock %}

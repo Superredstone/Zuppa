@@ -86,6 +86,14 @@ impl Client {
         }
     }
 
+    /// Forgets download `id` but leaves it on the client; slskd items carry no mark to take off.
+    pub async fn release(&self, id: i64) -> anyhow::Result<()> {
+        match self {
+            Client::Qbit(q) => q.release(id).await,
+            Client::Slskd(_) => Ok(()),
+        }
+    }
+
     /// Takes download `id` (sent as `link`) off the client; `delete_files` only applies to qBittorrent.
     pub async fn remove(&self, id: i64, link: &str, delete_files: bool) -> anyhow::Result<()> {
         match self {

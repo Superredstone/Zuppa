@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Choose the album · Zuppa{% endblock %}
+{% block content %}
+<nav class="breadcrumb" aria-label="breadcrumbs">
+  <ul><li><a href="/downloads">Downloads</a></li><li><a href="/downloads/external">Import from qBittorrent</a></li><li class="is-active"><a href="#" aria-current="page">Choose the album</a></li></ul>
+</nav>
+<h1 class="title">Which album is this?</h1>
+{% if !error.is_empty() %}
+<div class="notification is-danger" role="alert">{{ error }}</div>
+{% else %}
+<p class="subtitle is-6 has-text-grey"><span class="text-break">{{ name }}</span><br>{% if done %}Files tagged as the album you choose are imported right away; otherwise you check them first. If the album already has files, nothing is replaced until you confirm.{% else %}It is imported when the download finishes.{% endif %}</p>
+{% if let Some(path) = unseen %}
+<div class="notification is-warning" role="alert">Zuppa can't see <code>{{ path }}</code>, so importing will fail. qBittorrent and Zuppa must see downloads at the same path.</div>
+{% endif %}
+<div id="import-error" aria-live="polite"></div>
+<div class="field">
+  <div class="control has-icons-left">
+    <input class="input" type="search" name="q" placeholder="Search your albums by artist or title" aria-label="Search your albums by artist or title" autocomplete="off"
+      hx-get="/downloads/external/{{ client }}/{{ hash }}/albums" hx-trigger="load, input changed delay:300ms" hx-target="#albums" hx-sync="this:replace">
+    <span class="icon is-left"><i class="fas fa-magnifying-glass"></i></span>
+  </div>
+  <p class="help">Artist not in Zuppa yet? <a href="/artists">Add the artist</a> first, then come back.</p>
+</div>
+<div id="albums" aria-live="polite"><progress class="progress is-small is-primary"></progress></div>
+{% endif %}
+{% endblock %}
