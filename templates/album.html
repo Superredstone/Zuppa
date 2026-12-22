@@ -26,6 +26,7 @@
       <button class="button is-small" hx-post="/albums/{{ album.id }}/find" hx-target="#search-status" hx-disabled-elt="this" hx-on::before-request="this.classList.add('is-loading')" hx-on::after-request="this.classList.remove('is-loading')"><span class="icon"><i class="fas fa-bolt"></i></span><span>Automatic search</span></button>
       <button class="button is-small" hx-get="/albums/{{ album.id }}/search" hx-target="#search-results" hx-indicator="this"><span class="icon"><i class="fas fa-magnifying-glass"></i></span><span>Interactive search</span></button>
       <button class="button is-small" hx-get="/albums/{{ album.id }}/covers" hx-target="#search-results" hx-indicator="this"><span class="icon"><i class="fas fa-image"></i></span><span>Change cover</span></button>
+      <button type="button" class="button is-small" data-modal="custom-song"><span class="icon"><i class="fas fa-plus"></i></span><span>Add song</span></button>
       {% if !album.custom %}<a class="button is-small" href="https://musicbrainz.org/release-group/{{ album.mbid }}"><span class="icon"><i class="fas fa-up-right-from-square"></i></span><span>MusicBrainz</span></a>{% endif %}
       {% if album.files > 0 %}<button class="button is-small is-danger is-light" data-action="/albums/{{ album.id }}/delete" data-name="all {{ album.files }} files of {{ album.title }}" onclick="askDelete(this)"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete files</span></button>{% endif %}
       {% if album.custom %}<form method="post" action="/albums/{{ album.id }}/remove" data-confirm="Remove {{ album.title }}? Files stay on disk. A download in progress will not be imported."><button class="button is-small is-danger is-light"><span class="icon"><i class="fas fa-trash"></i></span><span>Remove</span></button></form>{% endif %}
@@ -60,17 +61,42 @@
         {% if let Some((format, path, file_id)) = t.file %}
         <td><span class="tag is-success">{{ format }}</span></td>
         <td class="is-size-7 has-text-grey">{{ path }}</td>
-        <td><button class="button is-small is-danger is-light" aria-label="Delete {{ t.title }}" data-action="/files/{{ file_id }}/delete" data-name="{{ path }}" onclick="askDelete(this)"><span class="icon"><i class="fas fa-trash"></i></span></button></td>
+        <td><div class="buttons are-small is-flex-wrap-nowrap"><button class="button is-danger is-light" aria-label="Delete {{ t.title }}" data-action="/files/{{ file_id }}/delete" data-name="{{ path }}" onclick="askDelete(this)"><span class="icon"><i class="fas fa-trash"></i></span></button>
         {% else %}
         <td><span class="tag">Missing</span></td>
-        <td></td><td></td>
+        <td></td><td><div class="buttons are-small">
         {% endif %}
+        {% if let Some((disc, position)) = self.custom_song(t) %}<form method="post" action="/albums/{{ album.id }}/songs/{{ disc }}/{{ position }}/remove" data-confirm="Remove {{ t.title }} from the tracklist? Its file stays on disk."><button class="button" title="Remove from tracklist" aria-label="Remove {{ t.title }} from tracklist"><span class="icon"><i class="fas fa-xmark"></i></span></button></form>{% endif %}
+        </div></td>
       </tr>
       {% endfor %}
     </tbody>
   </table>
 </div>
 {% endif %}
+<div class="modal" id="custom-song">
+  <div class="modal-background"></div>
+  <form class="modal-card" hx-post="/albums/{{ album.id }}/songs" hx-target="#custom-song-error" hx-disabled-elt="find button.is-primary">
+    <header class="modal-card-head"><p class="modal-card-title">Add song</p><button type="button" class="delete" aria-label="Close"></button></header>
+    <section class="modal-card-body">
+      <p class="mb-4">Adds a song to this album's tracklist.</p>
+      <div class="field">
+        <label class="label" for="custom-song-title">Title</label>
+        <div class="control"><input class="input" name="title" id="custom-song-title" required autocomplete="off"></div>
+      </div>
+      <div class="columns is-mobile">
+        <div class="column"><label class="label" for="custom-song-disc">Disc</label><input class="input" type="number" min="1" name="disc" id="custom-song-disc" value="1" required></div>
+        <div class="column"><label class="label" for="custom-song-position">Number</label><input class="input" type="number" min="1" name="position" id="custom-song-position" required></div>
+        <div class="column"><label class="label" for="custom-song-length">Length</label><input class="input" name="length" id="custom-song-length" placeholder="3:05" autocomplete="off"><p class="help">Optional</p></div>
+      </div>
+      <div id="custom-song-error" aria-live="polite"></div>
+    </section>
+    <footer class="modal-card-foot buttons is-justify-content-flex-end">
+      <button type="button" class="button" data-close>Cancel</button>
+      <button class="button is-primary">Add song</button>
+    </footer>
+  </form>
+</div>
 <div class="modal" id="delete-modal">
   <div class="modal-background" onclick="closeDelete()"></div>
   <form class="modal-card" method="post" id="delete-form">
