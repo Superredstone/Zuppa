@@ -316,7 +316,7 @@ async fn read_image_form(mut form: axum::extract::Multipart) -> Result<ImageForm
 }
 
 /// An error shown inside the modal: 200 so htmx swaps it in (it ignores 4xx bodies); the text is fixed, never user input.
-fn image_error(m: &str) -> Response {
+pub(crate) fn image_error(m: &str) -> Response {
     axum::response::Html(format!(r#"<div class="notification is-danger mt-4">{m}</div>"#)).into_response()
 }
 
@@ -523,8 +523,8 @@ async fn photo_modal(_: User, State(s): State<AppState>, Path(id): Path<i64>) ->
 }
 
 async fn photo_list(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
-    let mbid: Uuid = sqlx::query_scalar("SELECT mbid FROM artists WHERE id = $1").bind(id).fetch_one(&s.db).await?;
-    render(PhotoList { photos: photo_candidates(&mbid).await })
+    let (mbid, custom): (Uuid, bool) = sqlx::query_as("SELECT mbid, custom FROM artists WHERE id = $1").bind(id).fetch_one(&s.db).await?;
+    render(PhotoList { photos: if custom { Vec::new() } else { photo_candidates(&mbid).await } })
 }
 
 /// Sets the artist photo from a candidate (`choice` = its index, so only URLs we listed get fetched) or an
@@ -788,7 +788,7 @@ async fn refresh_due(db: &PgPool) -> anyhow::Result<()> {
     static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let Ok(_running) = RUNNING.try_lock() else { return Ok(()) };
     let due: Vec<(Uuid, String)> = sqlx::query_as(
-        "SELECT mbid, name FROM artists WHERE refreshed_at IS NULL OR refreshed_at < now() - interval '1 day' ORDER BY refreshed_at NULLS FIRST",
+        "SELECT mbid, name FROM artists WHERE NOT custom AND (refreshed_at IS NULL OR refreshed_at < now() - interval '1 day') ORDER BY refreshed_at NULLS FIRST",
     )
     .fetch_all(db)
     .await?;
@@ -1094,6 +1094,7 @@ struct ArtistPage {
     id: i64,
     mbid: String,
     name: String,
+    custom: bool,
     disambiguation: String,
     albums: Vec<AlbumRow>,
     refreshed: Refreshed,
@@ -1152,7 +1153,10 @@ async fn refresh_all(_: User, State(s): State<AppState>) -> Result<Response, App
 }
 
 async fn refresh_artist(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
-    let mbid: Uuid = sqlx::query_scalar("SELECT mbid FROM artists WHERE id = $1").bind(id).fetch_one(&s.db).await?;
+    let (mbid, custom): (Uuid, bool) = sqlx::query_as("SELECT mbid, custom FROM artists WHERE id = $1").bind(id).fetch_one(&s.db).await?;
+    if custom {
+        return Ok(Redirect::to(&format!("/artists/{id}")).into_response());
+    }
     let (_, added, removed) = refresh(&s.db, mbid).await?;
     tokio::spawn(fill_dates(s.db.clone(), id));
     match_files(&s.db).await?;
@@ -1166,9 +1170,9 @@ async fn artist(
     Query(refreshed): Query<Refreshed>,
 ) -> Result<Response, AppError> {
     let Some(id) = slug_id(&id) else { return Ok(Redirect::to("/artists").into_response()) };
-    let Some((mbid, name, disambiguation, monitor_new, own_filter, monitor_types, exclude_secondary)) =
-        sqlx::query_as::<_, (String, String, String, bool, bool, String, String)>(
-            "SELECT mbid::text, name, disambiguation, monitor_new, monitor_types IS NOT NULL,
+    let Some((mbid, name, custom, disambiguation, monitor_new, own_filter, monitor_types, exclude_secondary)) =
+        sqlx::query_as::<_, (String, String, bool, String, bool, bool, String, String)>(
+            "SELECT mbid::text, name, custom, disambiguation, monitor_new, monitor_types IS NOT NULL,
                     COALESCE(array_to_string(monitor_types, ','), ''), COALESCE(array_to_string(exclude_secondary, ','), '')
              FROM artists WHERE id = $1",
         )
@@ -1190,7 +1194,7 @@ async fn artist(
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let monitor_option = current_option(&monitored, &pickable_albums(&s.db, id).await?, &today);
     let (default_types, default_exclude) = default_filter(&s.db).await?;
-    render(ArtistPage { user: Some(user), id, mbid, name, disambiguation, albums, refreshed, monitor_new, monitor_option, own_filter, monitor_types, exclude_secondary, default_types, default_exclude, monitored: monitored.len(), source: metadata::source_name(&s.db).await? })
+    render(ArtistPage { user: Some(user), id, mbid, name, custom, disambiguation, albums, refreshed, monitor_new, monitor_option, own_filter, monitor_types, exclude_secondary, default_types, default_exclude, monitored: monitored.len(), source: metadata::source_name(&s.db).await? })
 }
 
 #[derive(sqlx::FromRow)]
