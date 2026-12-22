@@ -5,7 +5,7 @@
   <ul>
     {% if let Some(s) = scope %}
     <li><a href="/artists">Artists</a></li>
-    <li><a href="/albums/{{ s.id }}">{{ s.artist }} · {{ s.album }}</a></li>
+    <li><a href="{{ s.href }}">{{ s.name }}</a></li>
     {% else %}
     <li><a href="/library">Library</a></li>
     {% endif %}
@@ -22,7 +22,7 @@
   {% endif %}
 </div>
 
-{% if scope.is_some() %}<p class="block has-text-grey">Only this album is shown; <a href="/library/preview">see all or edit the template</a>.</p>{% endif %}
+{% if let Some(s) = scope %}<p class="block has-text-grey">Only this {{ s.kind }} is shown; <a href="/library/preview">see all or edit the template</a>.</p>{% endif %}
 {% if !last_apply.is_empty() %}<div class="notification">{{ last_apply }}</div>{% endif %}
 
 {% if scope.is_none() %}<div class="box">
@@ -47,7 +47,7 @@
       <div class="notification is-warning mb-0">Files are moved inside the library and their tags are rewritten. Existing files are never overwritten. This can't be undone automatically.</div>
     </section>
     <footer class="modal-card-foot">
-      <form method="post" action="/library/apply{% if let Some(s) = scope %}?album={{ s.id }}{% endif %}" class="buttons">
+      <form method="post" action="/library/apply{% if let Some(s) = scope %}{{ s.query }}{% endif %}" class="buttons">
         <button class="button is-primary">Apply</button>
         <button type="button" class="button" data-close>Cancel</button>
       </form>
