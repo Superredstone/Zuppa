@@ -98,7 +98,7 @@ fn suggest(t: &Tags, stem: &str, album: &Album, track: Option<&Track>, typed: bo
     };
     let title = track.map(|x| x.title.clone()).filter(|new| t.title.as_deref().is_none_or(|now| plain(now) != plain(new)));
     let artist = (t.artist.is_none() && album.artist != "Various Artists").then(|| album.artist.clone());
-    let number = track.map(|x| x.position).or_else(|| number_in_name(stem));
+    let number = track.map(|x| x.position).or_else(|| number_in_name(stem).filter(|_| t.track.is_none()));
     let recording = track.filter(|_| !album.custom && !typed).map(|x| x.recording_id.clone());
     let group = (!album.custom).then(|| album.mbid.clone());
     vec![
@@ -214,6 +214,8 @@ mod tests {
         let fields = suggest(&Tags::default(), "a - 07 - b", &daft, None, false);
         assert_eq!(changed(&fields), ["Artist", "Album artist", "Album", "Track", "Year", "Release group ID"]);
         assert_eq!(fields[4].new, "7");
+        // A tag's number outranks one guessed from the name.
+        assert!(!changed(&suggest(&tags("", Some(4)), "a - 07 - b", &daft, None, false)).contains(&"Track"));
 
         let custom = suggest(&Tags::default(), "zzz", &album("Daft Punk", "2013", true), Some(&one), false);
         assert!(!changed(&custom).iter().any(|l| l.ends_with("ID")));
