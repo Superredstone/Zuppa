@@ -31,12 +31,12 @@
     <div class="column is-half-tablet is-one-third-desktop py-2">
       <label class="label is-small" for="{{ f.name }}-{{ id }}">{{ f.label }}</label>
       <input class="input is-small" id="{{ f.name }}-{{ id }}" name="{{ f.name }}" value="{{ f.input() }}"{% if f.name == "track" || f.name == "disc" %} type="number" min="1" max="999"{% else if f.name == "year" %} pattern="[0-9]{4}" title="Four digits"{% endif %}>
-      {% if f.input() != f.now %}<p class="help">Now: {% if f.now.is_empty() %}(none){% else if f.changed() %}<del>{{ f.now }}</del>{% else %}{{ f.now }}{% endif %}</p>{% endif %}
+      {% if f.changed() || f.input() != f.shown() %}<p class="help">Now: {% if f.shown().is_empty() %}(none){% else if f.changed() %}<del>{{ f.shown() }}</del>{% else %}{{ f.shown() }}{% endif %}</p>{% endif %}
     </div>
     {% endif %}{% endfor %}
   </div>
   {% for f in fields %}{% if !f.editable && f.changed() %}
-  <p class="is-size-7 text-break"><strong>{{ f.label }}</strong>: {% if f.now.is_empty() %}(none){% else %}<del class="has-text-grey">{{ f.now }}</del>{% endif %} → {{ f.new }}</p>
+  <p class="is-size-7 text-break"><strong>{{ f.label }}</strong>: {% if f.shown().is_empty() %}(none){% else %}<del class="has-text-grey">{{ f.shown() }}</del>{% endif %} → {{ f.new }}</p>
   {% endif %}{% endfor %}
   <div class="buttons mt-3">
     <button type="button" class="button is-small" onclick="this.closest('form').remove()">Skip</button>

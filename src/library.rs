@@ -2151,6 +2151,8 @@ pub(crate) struct Tags {
     /// TRACKTOTAL / DISCTOTAL, for spotting incomplete albums without a tracklist.
     pub(crate) track_total: Option<i32>,
     pub(crate) disc_total: Option<i32>,
+    /// All text `apply_one` would replace when it writes each of `TAG_KEYS`, several values joined with "; ".
+    pub(crate) full: Vec<(&'static str, String)>,
 }
 
 pub(crate) fn read_tags(path: &std::path::Path) -> Tags {
@@ -2167,6 +2169,13 @@ pub(crate) fn try_read_tags(path: &std::path::Path) -> anyhow::Result<Tags> {
     let bitrate = props.audio_bitrate().map(|b| b as i32);
     let bit_depth = props.bit_depth().map(i32::from);
     let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) else { return Ok(Tags { bitrate, bit_depth, ..Tags::default() }) };
+    let full = |(name, key)| {
+        // Writing the date drops a year beside it.
+        let year = tag.get_strings(ItemKey::Year).filter(|_| key == ItemKey::RecordingDate);
+        let mut values: Vec<&str> = tag.get_strings(key).chain(year).map(str::trim).filter(|v| !v.is_empty()).collect();
+        values.dedup();
+        (name, values.join("; "))
+    };
     let s = |k| tag.get_string(k).map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned);
     Ok(Tags {
         artist: s(ItemKey::TrackArtist),
@@ -2183,6 +2192,7 @@ pub(crate) fn try_read_tags(path: &std::path::Path) -> anyhow::Result<Tags> {
         mb_artist_id: first_uuid(s(ItemKey::MusicBrainzReleaseArtistId)).or_else(|| first_uuid(s(ItemKey::MusicBrainzArtistId))),
         bitrate,
         bit_depth,
+        full: TAG_KEYS.map(full).into(),
     })
 }
 
@@ -2740,20 +2750,24 @@ pub(crate) fn apply_one(r: &PreviewRow) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn tag_key(name: &str) -> anyhow::Result<lofty::tag::ItemKey> {
+/// The tags `apply_one` can write.
+const TAG_KEYS: [(&str, lofty::tag::ItemKey); 9] = {
     use lofty::tag::ItemKey;
-    Ok(match name {
-        "Title" => ItemKey::TrackTitle,
-        "Artist" => ItemKey::TrackArtist,
-        "Album artist" => ItemKey::AlbumArtist,
-        "Album" => ItemKey::AlbumTitle,
-        "Track" => ItemKey::TrackNumber,
-        "Disc" => ItemKey::DiscNumber,
-        "Year" => ItemKey::RecordingDate,
-        "Recording ID" => ItemKey::MusicBrainzRecordingId,
-        "Release group ID" => ItemKey::MusicBrainzReleaseGroupId,
-        _ => anyhow::bail!("unknown tag {name}"),
-    })
+    [
+        ("Title", ItemKey::TrackTitle),
+        ("Artist", ItemKey::TrackArtist),
+        ("Album artist", ItemKey::AlbumArtist),
+        ("Album", ItemKey::AlbumTitle),
+        ("Track", ItemKey::TrackNumber),
+        ("Disc", ItemKey::DiscNumber),
+        ("Year", ItemKey::RecordingDate),
+        ("Recording ID", ItemKey::MusicBrainzRecordingId),
+        ("Release group ID", ItemKey::MusicBrainzReleaseGroupId),
+    ]
+};
+
+fn tag_key(name: &str) -> anyhow::Result<lofty::tag::ItemKey> {
+    TAG_KEYS.iter().find(|(n, _)| *n == name).map(|(_, key)| *key).with_context(|| format!("unknown tag {name}"))
 }
 
 /// Saves the tags to a copy beside `path` and swaps it in once it is on disk and reads back whole. So a failure or

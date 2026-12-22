@@ -110,6 +110,8 @@ struct Field {
     label: &'static str,
     name: &'static str,
     now: String,
+    /// The tag's whole text, which `now` may be only a part of.
+    full: String,
     new: String,
     editable: bool,
 }
@@ -117,6 +119,11 @@ struct Field {
 impl Field {
     fn changed(&self) -> bool {
         self.now != self.new
+    }
+
+    /// What the form shows as the current value: all that a change replaces, or a tag Zuppa can't parse.
+    fn shown(&self) -> &str {
+        if self.changed() || self.now.is_empty() { &self.full } else { &self.now }
     }
 
     /// What the form's input holds: nothing for a value `check` refuses (track 0), which leaves that tag as it is.
@@ -154,8 +161,10 @@ fn suggest(t: &Tags, stem: &str, album: &Album, track: Option<&Track>, typed: bo
     // Without a `name` the field is only shown.
     let field = |label, name: &'static str, new: Option<String>| {
         let now = value(t, label);
-        let new = new.filter(|n| !n.is_empty()).unwrap_or_else(|| now.clone());
-        Field { label, name, now, new, editable: !name.is_empty() }
+        let full = t.full.iter().find(|(l, _)| *l == label).map_or_else(|| now.clone(), |(_, text)| text.clone());
+        // A pregap track's number 0 can't be written.
+        let new = new.filter(|n| !n.is_empty() && check_one(name, n).is_ok()).unwrap_or_else(|| now.clone());
+        Field { label, name, now, full, new, editable: !name.is_empty() }
     };
     let title = track.map(|x| x.title.clone()).filter(|new| t.title.as_deref().is_none_or(|now| plain(now) != plain(new)));
     let artist = (t.artist.is_none() && album.artist != "Various Artists").then(|| album.artist.clone());
@@ -721,7 +730,7 @@ mod tests {
     }
 
     fn title(new: &str) -> Vec<Field> {
-        vec![Field { label: "Title", name: "title", now: String::new(), new: new.into(), editable: true }]
+        vec![Field { label: "Title", name: "title", now: String::new(), full: String::new(), new: new.into(), editable: true }]
     }
 
     #[test]
@@ -806,6 +815,51 @@ mod tests {
         let html = SongRow { fields, ..row }.to_string();
         assert!(html.contains("Now: 0") && html.contains("Now: 99"));
         assert!(!html.contains(r#"value="0""#) && !html.contains(r#"value="99""#));
+    }
+
+    /// Accept replaces a whole tag, so "Now" shows all of it, also what Zuppa doesn't parse.
+    #[test]
+    fn now_shows_the_whole_overwritten_tag() {
+        use lofty::{config::WriteOptions, prelude::*, tag::{ItemValue, Tag, TagItem, TagType}};
+        let dir = std::env::temp_dir().join(format!("zuppa-now-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("x.flac");
+        crate::library::tests::write_flac(&p);
+        let mut tag = Tag::new(TagType::VorbisComments);
+        tag.insert_text(ItemKey::TrackNumber, "A3".into());
+        tag.insert_text(ItemKey::RecordingDate, "2013-05-02".into());
+        for artist in ["Daft Punk", "Pharrell"] {
+            tag.push(TagItem::new(ItemKey::TrackArtist, ItemValue::Text(artist.into())));
+        }
+        tag.save_to_path(&p, WriteOptions::default()).unwrap();
+        let file = File { id: 1, path: p.to_str().unwrap().into(), duration: None, album_id: 1 };
+
+        let same_year = Tracklist { album: album("Daft Punk", "2013", false), ..list("rg", vec![]) };
+        let kept = same_year.row(&file, None);
+        let year = Tracklist { album: album("Daft Punk", "2001", false), ..list("rg", vec![track(1, 3, "X")]) };
+        let mut row = year.row(&file, Some("1-3"));
+        row.fields[1].new = "Me".into();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert!(!changed(&kept.fields).iter().any(|l| ["Artist", "Track", "Year"].contains(l)));
+        let html = kept.to_string();
+        assert!(html.contains("Now: A3") && !html.contains("2013-05-02") && !html.contains("Pharrell"));
+        let html = row.to_string();
+        for now in ["A3", "2013-05-02", "Daft Punk; Pharrell"] {
+            assert!(html.contains(&format!("Now: <del>{now}</del>")), "{now} in {html}");
+        }
+    }
+
+    /// A pregap track is number 0, which the form refuses.
+    #[test]
+    fn numbers_below_1_are_not_suggested() {
+        let daft = album("Daft Punk", "2013", false);
+        let old = Tags { track: Some(5), disc: Some(1), ..Tags::default() };
+        for now in [&old, &Tags::default()] {
+            let fields = suggest(now, "07 zzz", &daft, Some(&track(0, 0, "Hidden")), false);
+            assert!(changed(&fields).contains(&"Title"));
+            assert!(!changed(&fields).iter().any(|l| ["Track", "Disc"].contains(l)));
+        }
     }
 
     #[test]
