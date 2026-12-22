@@ -15,7 +15,7 @@ use crate::{
     AppError, AppState,
     auth::User,
     custom::{self, AlbumForm, ArtistForm, SongForm},
-    render,
+    downloads, library, metadata, render,
 };
 
 const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -175,18 +175,44 @@ fn tools() -> Value {
             props.iter().map(|(n, t, d)| (n.to_string(), json!({ "type": t, "description": d }))).collect();
         json!({ "type": "object", "properties": props, "required": required })
     };
+    // `args` plus the two monitoring arguments.
+    let monitoring = |props: &[(&str, &str, &str)], required: &[&str], new: &str| {
+        let mut schema = args(props, required);
+        schema["properties"]["monitor"] = json!({ "type": "string", "enum": library::MONITOR_OPTIONS,
+            "description": "Which albums to monitor: all, future (not released yet), missing (no files yet), existing (with files), first, latest or none" });
+        schema["properties"]["monitor_new"] = json!({ "type": "boolean", "description": new });
+        schema
+    };
     const ARTIST: (&str, &str, &str) = ("artist_id", "integer", "Artist id from list_artists");
     const ALBUM: (&str, &str, &str) = ("album_id", "integer", "Album id from list_albums");
     const TYPE: (&str, &str, &str) = ("type", "string", "Album, EP or Single");
     const DATE: (&str, &str, &str) = ("release_date", "string", "YYYY-MM-DD");
     const LENGTH: (&str, &str, &str) = ("length", "string", "minutes:seconds, like 3:05; empty for unknown");
     json!([
-        { "name": "list_artists", "description": "Artists in Zuppa with album, monitored and wanted counts. `custom` ones were added by hand.", "inputSchema": none },
-        { "name": "list_albums", "description": "An artist's albums: id, title, type, release date, monitored, file count. `custom` ones were added by hand.", "inputSchema": id("artist_id", "Artist id from list_artists") },
+        { "name": "list_artists", "description": "Artists in Zuppa with album, monitored and wanted counts. `custom` ones were added by hand.", "inputSchema": none, "annotations": { "readOnlyHint": true } },
+        { "name": "list_albums", "description": "An artist's albums: id, title, type, release date, monitored, file count. `custom` ones were added by hand.", "inputSchema": id("artist_id", "Artist id from list_artists"), "annotations": { "readOnlyHint": true } },
         { "name": "list_songs", "description": "An album's tracklist: disc, number, title, length. `custom` ones were added by hand.", "inputSchema": args(&[ALBUM], &["album_id"]), "annotations": { "readOnlyHint": true } },
-        { "name": "wanted", "description": "Monitored, released albums with no files yet.", "inputSchema": none },
-        { "name": "downloads", "description": "The 50 most recent downloads with their state and message.", "inputSchema": none },
+        { "name": "wanted", "description": "Monitored, released albums with no files yet.", "inputSchema": none, "annotations": { "readOnlyHint": true } },
+        { "name": "downloads", "description": "The 50 most recent downloads with their state and message.", "inputSchema": none, "annotations": { "readOnlyHint": true } },
         { "name": "search_album", "description": "Search indexers for an album now and send the best result to a download client.", "inputSchema": id("album_id", "Album id from list_albums or wanted") },
+        { "name": "find_official_artist", "description": "Search the online music database for artists by name. Returns the artist_mbid that add_official_artist needs.",
+          "inputSchema": args(&[("query", "string", "Artist name")], &["query"]), "annotations": { "readOnlyHint": true } },
+        { "name": "find_official_album", "description": "Search the online music database for albums, EPs and singles by title. Returns the album_mbid and artist_mbid that add_official_album needs.",
+          "inputSchema": args(&[("query", "string", "Album title, optionally with the artist's name")], &["query"]), "annotations": { "readOnlyHint": true } },
+        { "name": "add_official_artist", "description": "Add an artist and its whole album list from the online music database. Monitored albums may be searched for and downloaded automatically, so monitor only what the user asked for. An artist already in Zuppa is left as it is. Returns its id.",
+          "inputSchema": monitoring(&[("artist_mbid", "string", "From find_official_artist")], &["artist_mbid", "monitor"], "Also monitor albums released later; false if left out"), "annotations": { "destructiveHint": false } },
+        { "name": "add_official_album", "description": "Monitor one album from the online music database, adding its artist first if needed (the artist's other albums stay unmonitored). Zuppa may then search for it and download it automatically. Returns the ids.",
+          "inputSchema": args(&[("album_mbid", "string", "From find_official_album"), ("artist_mbid", "string", "From the same find_official_album result")], &["album_mbid", "artist_mbid"]), "annotations": { "destructiveHint": false } },
+        { "name": "monitor_album", "description": "Start or stop monitoring an album. Zuppa may search for monitored albums and download them automatically.",
+          "inputSchema": args(&[ALBUM, ("monitored", "boolean", "true to monitor, false to stop")], &["album_id", "monitored"]), "annotations": { "destructiveHint": false, "idempotentHint": true } },
+        { "name": "monitor_artist", "description": "Choose which of an artist's albums are monitored, replacing the current choice: albums not picked stop being monitored. Use monitor_album for a single album.",
+          "inputSchema": monitoring(&[ARTIST], &["artist_id", "monitor"], "Also monitor albums released later; unchanged if left out"), "annotations": { "idempotentHint": true } },
+        { "name": "list_releases", "description": "Search indexers for an album and list the results, best first, without downloading. `rejected` says why Zuppa would not pick one itself. Pass a release_id to grab_release.",
+          "inputSchema": args(&[ALBUM], &["album_id"]), "annotations": { "readOnlyHint": true } },
+        { "name": "grab_release", "description": "Send one release from list_releases to a download client. Check downloads first, so the album isn't downloaded twice.",
+          "inputSchema": args(&[ALBUM, ("release_id", "string", "From list_releases for this album")], &["album_id", "release_id"]), "annotations": { "destructiveHint": false } },
+        { "name": "retry_download", "description": "Give up on a download that is not imported yet: take it off its download client (its files stay on disk), skip that release from now on and search for another in the background. See downloads or wanted for the outcome.",
+          "inputSchema": id("download_id", "Download id from downloads") },
         { "name": "add_custom_artist", "description": "Add an artist by hand, only for one MusicBrainz doesn't list. Check list_artists first. Returns its id.",
           "inputSchema": args(&[("name", "string", "Artist name")], &["name"]), "annotations": { "destructiveHint": false } },
         { "name": "add_custom_album", "description": "Add an album, EP or single by hand to any artist, only for a release MusicBrainz doesn't list yet. Check list_albums first. It starts monitored, so from its release date Zuppa may search for it and download it automatically. Returns its id.",
@@ -232,6 +258,27 @@ fn text(args: &Value, key: &str) -> Result<Option<String>, String> {
     }
 }
 
+fn flag(args: &Value, key: &str) -> Result<Option<bool>, String> {
+    match &args[key] {
+        Value::Null => Ok(None),
+        v => v.as_bool().map(Some).ok_or_else(|| format!("{key} must be true or false")),
+    }
+}
+
+fn mbid(args: &Value, key: &str) -> Result<uuid::Uuid, String> {
+    needed(text(args, key)?, key)?.parse().map_err(|_| format!("{key} must be an id from a find_official tool"))
+}
+
+/// The `monitor` argument; `set_monitoring` would silently ignore an unknown one.
+fn monitor_option(args: &Value) -> Result<String, String> {
+    let option = needed(text(args, "monitor")?, "monitor")?;
+    if library::MONITOR_OPTIONS.contains(&option.as_str()) {
+        Ok(option)
+    } else {
+        Err(format!("monitor must be one of: {}", library::MONITOR_OPTIONS.join(", ")))
+    }
+}
+
 fn needed<T>(value: Option<T>, key: &str) -> Result<T, String> {
     value.ok_or_else(|| format!("{key} is required"))
 }
@@ -239,6 +286,132 @@ fn needed<T>(value: Option<T>, key: &str) -> Result<T, String> {
 /// Refuses an edit that names none of its editable arguments (e.g. a misspelled one), instead of reporting success.
 fn changes(args: &Value, keys: &[&str]) -> Result<(), String> {
     if keys.iter().any(|k| !args[*k].is_null()) { Ok(()) } else { Err(format!("Give at least one of: {}", keys.join(", "))) }
+}
+
+/// A release `list_releases` showed. Links stay here: they can carry the indexer's API key, and
+/// `grab_release` must only send what a search found.
+struct Listed {
+    id: uuid::Uuid,
+    album: i64,
+    title: String,
+    link: String,
+}
+
+/// shortcut: in memory, so a restart or 500 newer results mean listing again; move to a table if that gets in the way.
+static LISTED: std::sync::Mutex<std::collections::VecDeque<Listed>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+const MAX_LISTED: usize = 500;
+/// Results per `list_releases` answer, to keep it short.
+const MAX_RELEASES: usize = 30;
+
+fn remember(r: Listed) {
+    let mut listed = LISTED.lock().unwrap();
+    if listed.len() == MAX_LISTED {
+        listed.pop_front();
+    }
+    listed.push_back(r);
+}
+
+/// Title and link of a release listed for this album.
+fn listed(album: i64, id: uuid::Uuid) -> Option<(String, String)> {
+    LISTED.lock().unwrap().iter().find(|r| r.id == id && r.album == album).map(|r| (r.title.clone(), r.link.clone()))
+}
+
+/// Adds official items, sets monitoring, and picks and retries releases.
+async fn official_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, String> {
+    const NO_ALBUM: &str = "No album has this album_id";
+    let db = &s.db;
+    let e = |e: anyhow::Error| format!("{e:#}");
+    let sql = |e: sqlx::Error| e.to_string();
+    let query = || match text(args, "query")? {
+        Some(q) if !q.trim().is_empty() => Ok(q.trim().to_owned()),
+        _ => Err("query is required".to_string()),
+    };
+    match name {
+        "find_official_artist" => {
+            let found = metadata::search_artists(db, &query()?).await.map_err(e)?;
+            Ok(found.iter().map(|a| json!({ "artist_mbid": a.id, "name": a.name, "disambiguation": a.disambiguation, "country": a.country })).collect())
+        }
+        "find_official_album" => {
+            let found = metadata::search_albums(db, &query()?).await.map_err(e)?;
+            Ok(found
+                .iter()
+                .map(|a| json!({ "album_mbid": a.id, "title": a.title, "type": a.primary_type, "release_date": a.date, "artist_mbid": a.artist_id, "artist": a.artist }))
+                .collect())
+        }
+        "add_official_artist" => {
+            let (artist, monitor) = (mbid(args, "artist_mbid")?, monitor_option(args)?);
+            let monitor_new = flag(args, "monitor_new")?.unwrap_or(false);
+            let (id, new) = library::add_official_artist(db, artist, &monitor, monitor_new, None).await.map_err(e)?;
+            Ok(json!({ "artist_id": id, "already_in_library": !new }))
+        }
+        "add_official_album" => {
+            let (artist, album) = library::add_official_album(db, mbid(args, "artist_mbid")?, mbid(args, "album_mbid")?, false).await.map_err(e)?;
+            match album {
+                Some(album) => Ok(json!({ "artist_id": artist, "album_id": album })),
+                None => Err(format!("The artist is in Zuppa (artist_id {artist}), but its album list doesn't have this album, so nothing was monitored.")),
+            }
+        }
+        "monitor_album" => {
+            let (album, on) = (id(args, "album_id")?, needed(flag(args, "monitored")?, "monitored")?);
+            let hit = sqlx::query("UPDATE release_groups SET monitored = $2 WHERE id = $1").bind(album).bind(on).execute(db).await.map_err(sql)?;
+            if hit.rows_affected() == 1 { Ok(json!("Saved.")) } else { Err(NO_ALBUM.into()) }
+        }
+        "monitor_artist" => {
+            let (artist, monitor, new) = (id(args, "artist_id")?, monitor_option(args)?, flag(args, "monitor_new")?);
+            let now: Option<bool> = sqlx::query_scalar("SELECT monitor_new FROM artists WHERE id = $1").bind(artist).fetch_optional(db).await.map_err(sql)?;
+            let now = now.ok_or("No artist has this artist_id")?;
+            library::set_monitoring(db, artist, &monitor, new.unwrap_or(now), None).await.map_err(e)?;
+            Ok(json!("Saved."))
+        }
+        "list_releases" => {
+            let album = id(args, "album_id")?;
+            let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM release_groups WHERE id = $1)").bind(album).fetch_one(db).await.map_err(sql)?;
+            if !exists {
+                return Err(NO_ALBUM.into());
+            }
+            let (found, errors) = library::search_album(db, album).await.map_err(e)?;
+            let total = found.len();
+            let releases: Vec<Value> = found
+                .into_iter()
+                .take(MAX_RELEASES)
+                .map(|(score, r)| {
+                    let id = uuid::Uuid::new_v4();
+                    let shown = json!({ "release_id": id, "title": r.title, "size_mb": r.size / 1_048_576, "seeders": r.seeders, "indexer": r.indexer,
+                                        "score": score.as_ref().ok(), "rejected": score.as_ref().err() });
+                    remember(Listed { id, album, title: r.title, link: r.link });
+                    shown
+                })
+                .collect();
+            Ok(json!({ "found": total, "releases": releases, "errors": errors }))
+        }
+        "grab_release" => {
+            let album = id(args, "album_id")?;
+            let release = needed(text(args, "release_id")?, "release_id")?;
+            let (title, link) = release
+                .parse()
+                .ok()
+                .and_then(|r| listed(album, r))
+                .ok_or("Unknown release_id for this album; call list_releases again")?;
+            library::send(db, album, &title, &link).await.map_err(e)?;
+            Ok(json!(format!("Sent “{title}”; call downloads to follow it.")))
+        }
+        "retry_download" => {
+            let download = id(args, "download_id")?;
+            let row: Option<(String, String)> =
+                sqlx::query_as("SELECT state, message FROM downloads WHERE id = $1").bind(download).fetch_optional(db).await.map_err(sql)?;
+            let (state, message) = row.ok_or("No download has this download_id")?;
+            // Retrying an ignored one would let other albums pick it again.
+            if message == "Ignored" {
+                return Err("The user chose to ignore this release; use search_album instead.".into());
+            }
+            if !["downloading", "review", "failed"].contains(&state.as_str()) {
+                return Err("This download is already imported or waits for the user on the Downloads page.".into());
+            }
+            downloads::retry_search(db, download, false).await.map_err(e)?;
+            Ok(json!("Taken off the client; searching for another release."))
+        }
+        _ => custom_tool(s, name, args).await,
+    }
 }
 
 /// Lists songs, and adds, edits and removes custom items.
@@ -345,7 +518,7 @@ async fn call(s: &AppState, name: &str, args: &Value) -> Value {
                 .map(|_| json!("Search finished; call wanted or downloads to see the outcome.")),
             None => Err("album_id is required".into()),
         },
-        _ => custom_tool(s, name, args).await,
+        _ => official_tool(s, name, args).await,
     };
     match out {
         Ok(v) => json!({ "content": [{ "type": "text", "text": v.to_string() }] }),
@@ -377,6 +550,28 @@ mod tests {
                 assert!(schema["properties"].get(r.as_str().unwrap()).is_some(), "{} requires unknown {r}", t["name"]);
             }
         }
+    }
+
+    #[test]
+    fn monitoring_arguments_are_checked() {
+        assert_eq!(monitor_option(&json!({ "monitor": "latest" })), Ok("latest".into()));
+        assert!(monitor_option(&json!({ "monitor": "everything" })).is_err());
+        assert!(monitor_option(&json!({})).is_err());
+        assert_eq!(flag(&json!({ "on": false }), "on"), Ok(Some(false)));
+        assert!(flag(&json!({ "on": "false" }), "on").is_err());
+        assert!(mbid(&json!({ "m": "12" }), "m").is_err());
+    }
+
+    #[test]
+    fn releases_are_grabbed_only_for_their_album() {
+        let id = uuid::Uuid::new_v4();
+        remember(Listed { id, album: 1, title: "t".into(), link: "magnet:x".into() });
+        assert_eq!(listed(1, id), Some(("t".into(), "magnet:x".into())));
+        assert_eq!(listed(2, id), None);
+        for _ in 0..MAX_LISTED {
+            remember(Listed { id: uuid::Uuid::new_v4(), album: 1, title: String::new(), link: String::new() });
+        }
+        assert_eq!(listed(1, id), None);
     }
 
     #[test]

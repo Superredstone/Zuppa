@@ -362,17 +362,24 @@ async fn remove(_: User, State(s): State<AppState>, Path(id): Path<i64>, axum::F
 
 /// Takes a download off its client, marks it failed (so its release is never picked again) and searches the album anew.
 async fn retry(_: User, State(s): State<AppState>, Path(id): Path<i64>, axum::Form(f): axum::Form<RemoveForm>) -> Result<Response, AppError> {
-    take_off(&s.db, id, f.delete_files).await?;
+    retry_search(&s.db, id, f.delete_files).await?;
+    Ok(Redirect::to("/downloads").into_response())
+}
+
+/// Takes a download off its client, marks it failed so searches skip it, and searches its album again in the background.
+pub(crate) async fn retry_search(db: &PgPool, id: i64, delete_files: bool) -> anyhow::Result<()> {
+    take_off(db, id, delete_files).await?;
     let album: i64 = sqlx::query_scalar("UPDATE downloads SET state = 'failed', message = 'Retried with a new search' WHERE id = $1 RETURNING release_group_id")
         .bind(id)
-        .fetch_one(&s.db)
+        .fetch_one(db)
         .await?;
+    let db = db.clone();
     tokio::spawn(async move {
-        if let Err(e) = search_wanted(&s.db, true, None, Some(album)).await {
+        if let Err(e) = search_wanted(&db, true, None, Some(album)).await {
             tracing::warn!("retrying download {id}: {e:#}");
         }
     });
-    Ok(Redirect::to("/downloads").into_response())
+    Ok(())
 }
 
 /// The client download `id` was sent to, and its link; None when that client was removed from Zuppa.

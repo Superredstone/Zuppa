@@ -3,7 +3,7 @@
 {% block content %}
 <nav class="breadcrumb"><ul><li><a href="/settings">Settings</a></li><li class="is-active"><a aria-current="page">MCP access</a></li></ul></nav>
 <h1 class="title">MCP access</h1>
-<p class="subtitle is-6 has-text-grey">Let AI assistants use Zuppa through the MCP server at <code>{{ url }}</code>. Send a token as <code>Authorization: Bearer &lt;token&gt;</code>. Every token can search for and download albums, and add, edit and remove custom artists, albums and songs; none can delete files. Removing a token cuts off access at once.</p>
+<p class="subtitle is-6 has-text-grey">Let AI assistants use Zuppa through the MCP server at <code>{{ url }}</code>. Send a token as <code>Authorization: Bearer &lt;token&gt;</code>. Every token can add artists and albums, choose what is monitored, search for, download and retry albums, and add, edit and remove custom artists, albums and songs; none can delete files. Removing a token cuts off access at once.</p>
 {% if let Some(t) = created %}
 <div class="notification is-success" role="status">Token created. Copy it now, it is not shown again:<br><code class="text-break">{{ t }}</code></div>
 {% endif %}

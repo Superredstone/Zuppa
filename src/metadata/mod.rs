@@ -9,6 +9,16 @@ pub async fn use_lidarr(db: &sqlx::PgPool) -> Result<bool, sqlx::Error> {
     Ok(crate::library::setting(db, SOURCE_KEY).await?.as_deref() != Some("musicbrainz"))
 }
 
+/// Artists matching `q` in the selected source.
+pub async fn search_artists(db: &sqlx::PgPool, q: &str) -> anyhow::Result<Vec<musicbrainz::Artist>> {
+    if use_lidarr(db).await? { lidarr::search_artists(q).await } else { musicbrainz::search_artists(q).await }
+}
+
+/// Official albums, EPs and singles whose title matches `q` in the selected source.
+pub async fn search_albums(db: &sqlx::PgPool, q: &str) -> anyhow::Result<Vec<musicbrainz::AlbumHit>> {
+    if use_lidarr(db).await? { lidarr::search_albums(q).await } else { musicbrainz::search_albums(q).await }
+}
+
 /// First release date of a release group from the selected source.
 pub async fn release_group_date(db: &sqlx::PgPool, mbid: &uuid::Uuid) -> anyhow::Result<String> {
     if use_lidarr(db).await? { lidarr::release_group_date(mbid).await } else { musicbrainz::release_group_date(mbid).await }
