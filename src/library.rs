@@ -2481,6 +2481,21 @@ pub(crate) async fn review_overview(db: &PgPool, offset: usize) -> Result<serde_
     Ok(serde_json::json!({ "found": found, "files": files }))
 }
 
+/// The Rename page's preview for MCP, 50 files at a time from `offset`.
+pub(crate) async fn rename_overview(db: &PgPool, offset: usize) -> Result<serde_json::Value, sqlx::Error> {
+    let (template, matched, rows) = plan(db).await?;
+    let files: Vec<_> = rows
+        .iter()
+        .skip(offset)
+        .take(50)
+        .map(|r| {
+            let tags: Vec<_> = r.tags.iter().map(|(tag, now, new)| serde_json::json!({ "tag": tag, "now": now, "new": new })).collect();
+            serde_json::json!({ "from": r.from, "to": r.to, "tag_changes": tags })
+        })
+        .collect();
+    Ok(serde_json::json!({ "template": template, "matched_files": matched, "found": rows.len(), "files": files }))
+}
+
 pub(crate) async fn in_review(db: &PgPool, file: i64) -> Result<bool, sqlx::Error> {
     Ok(review_rows(db).await?.iter().any(|r| r.id == file))
 }

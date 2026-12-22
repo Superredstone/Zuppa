@@ -312,11 +312,15 @@ pub(crate) async fn all_items(db: &PgPool) -> anyhow::Result<(Vec<(i64, Torrent)
 
 /// The download's files on its client, as Zuppa sees them.
 async fn content_path(db: &PgPool, id: i64) -> anyhow::Result<String> {
+    Ok(client_item(db, id).await?.content_path)
+}
+
+/// The download as its client has it.
+async fn client_item(db: &PgPool, id: i64) -> anyhow::Result<Torrent> {
     let client: Option<i64> = sqlx::query_scalar("SELECT client_id FROM downloads WHERE id = $1").bind(id).fetch_one(db).await?;
     let c = ClientRow::all(db).await?.into_iter().find(|c| Some(c.id) == client).context("its download client was removed")?;
     let items = c.connect().await?.items(db, c.id).await?;
-    let t = items.into_iter().find(|t| t.download_id() == Some(id)).with_context(|| format!("it is gone from {}", c.name))?;
-    Ok(t.content_path)
+    items.into_iter().find(|t| t.download_id() == Some(id)).with_context(|| format!("it is gone from {}", c.name))
 }
 
 #[derive(Template)]
@@ -368,6 +372,64 @@ async fn import_anyway(user: User, State(s): State<AppState>, Path(id): Path<i64
     }
     finish(&s.db, id, &path, true, &choices).await?;
     Ok(Redirect::to("/downloads").into_response())
+}
+
+/// Content path and plan of a finished download that waits for the user, for MCP. `skip` lists downloaded files to leave out.
+async fn waiting_plan(db: &PgPool, id: i64, skip: &[String]) -> anyhow::Result<(String, Plan, Vec<(String, String)>)> {
+    let row: Option<(String, String)> =
+        sqlx::query_as("SELECT state, message FROM downloads WHERE id = $1").bind(id).fetch_optional(db).await?;
+    let (state, message) = row.context("No download has this download_id")?;
+    anyhow::ensure!(
+        state == "review" || state == "failed" && message != "Ignored",
+        "Only downloads in state review or failed (and not ignored) can be imported; this one is {state}"
+    );
+    let t = client_item(db, id).await?;
+    anyhow::ensure!(t.done(), "It hasn't finished downloading");
+    let mut plan = plan_import(db, id, &t.content_path).await?;
+    if let Some(unknown) = skip.iter().find(|s| !plan.files.iter().any(|f| f.from == **s)) {
+        anyhow::bail!("skip: {unknown} is not one of the download's files");
+    }
+    let choices: Vec<_> = skip.iter().map(|s| (format!("skip:{s}"), String::new())).collect();
+    apply_choices(&mut plan, &choices)?;
+    anyhow::ensure!(!plan.files.is_empty(), "Every file is skipped");
+    Ok((t.content_path, plan, choices))
+}
+
+/// Same id = same files going to the same places with the same tag changes.
+fn plan_id(plan: &Plan) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    (plan.rg, plan.upgrade).hash(&mut h);
+    for f in &plan.files {
+        (&f.from, &f.to, &f.target, &f.tags).hash(&mut h);
+    }
+    format!("{:016x}", h.finish())
+}
+
+/// What `import_previewed` would do; writes no files.
+pub(crate) async fn preview_for_mcp(db: &PgPool, id: i64, skip: &[String]) -> anyhow::Result<serde_json::Value> {
+    let (_, plan, _) = waiting_plan(db, id, skip).await?;
+    let files: Vec<_> = plan
+        .files
+        .iter()
+        .map(|f| {
+            let tags: Vec<_> = f.tags.iter().map(|(tag, now, new)| serde_json::json!({ "tag": tag, "now": now, "new": new })).collect();
+            serde_json::json!({ "from": f.from, "to": f.target.to_string_lossy(), "tag_changes": tags, "tagged_as_other_album": f.off, "renamed_because": f.renamed })
+        })
+        .collect();
+    Ok(serde_json::json!({ "plan_id": plan_id(&plan), "album": plan.album, "upgrade": plan.upgrade, "files": files }))
+}
+
+/// Imports a download exactly as previewed: refuses if the plan is no longer the one `expected` names.
+/// Returns the download's new state and message.
+pub(crate) async fn import_previewed(db: &PgPool, id: i64, skip: &[String], expected: &str) -> anyhow::Result<(String, String)> {
+    // One at a time: a repeated call must find the first one's result instead of importing twice.
+    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _lock = LOCK.lock().await;
+    let (path, plan, choices) = waiting_plan(db, id, skip).await?;
+    anyhow::ensure!(plan_id(&plan) == expected, "This isn't what preview_import showed (or skip differs); call preview_import again");
+    finish(db, id, &path, true, &choices).await?;
+    Ok(sqlx::query_as("SELECT state, message FROM downloads WHERE id = $1").bind(id).fetch_one(db).await?)
 }
 
 #[derive(serde::Deserialize)]
@@ -1164,6 +1226,12 @@ mod tests {
         assert!(plan[0].tags.is_empty() && !plan[0].off);
         assert_eq!(plan[1].tags, vec![("Album", "Other".to_owned(), "Album".to_owned())]);
         assert!(plan[1].off);
+        // The id of a previewed plan follows any change in where files go.
+        let id = |files| super::plan_id(&super::Plan { rg: 1, album: String::new(), upgrade: false, stage: "/stage".into(), files });
+        let again = super::plan_files(files(), root, Path::new("/stage"), "{artist}/{album}/{track} {title}", "A", "Album", "x", "2001", false, &[]).unwrap();
+        let moved = super::plan_files(files(), root, Path::new("/stage"), "{album}/{track} {title}", "A", "Album", "x", "2001", false, &[]).unwrap();
+        let (plan_id, again, moved) = (id(plan), id(again), id(moved));
+        assert!(plan_id == again && plan_id != moved);
         let up = super::plan_files(files(), root, Path::new("/stage"), "{artist}/{album}/{track} {title}", "A", "Album", "x", "2001", true, &[]).unwrap();
         assert_eq!(up[1].to, Path::new("/stage/001-02 T2.flac"));
         // Same title, no track number: the track comes from the file name, then clashes are named after the file, then numbered.
