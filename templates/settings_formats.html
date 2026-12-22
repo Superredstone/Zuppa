@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Formats · Zuppa{% endblock %}
 {% block content %}
-<nav class="breadcrumb"><ul><li><a href="/settings">Settings</a></li><li class="is-active"><a aria-current="page">Formats</a></li></ul></nav>
+{% let tab = "/settings/formats" %}{% include "settings_tabs.html" %}
 <h1 class="title">Formats</h1>
 <p class="subtitle is-6 has-text-grey">A release gets the first format, top to bottom, with one of its keywords in the title. Size limits are MB per file: a 4-minute track is about 10 MB as MP3 320 and about 30 MB as FLAC. Pick which formats to grab, in what order, under <a href="/settings/quality">Quality profiles</a>. Changes save as you go.</p>
 <div class="box">

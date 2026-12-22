@@ -57,14 +57,11 @@
         <a class="navbar-item" href="/wanted"><span class="icon"><i class="fas fa-magnifying-glass"></i></span><span>Wanted</span></a>
         <a class="navbar-item" href="/calendar"><span class="icon"><i class="fas fa-calendar-days"></i></span><span>Calendar</span></a>
         <a class="navbar-item" href="/library"><span class="icon"><i class="fas fa-folder-open"></i></span><span>Library</span></a>
-        <a class="navbar-item" href="/library/retag"><span class="icon"><i class="fas fa-tags"></i></span><span>Retag</span></a>
         <a class="navbar-item" href="/upload"><span class="icon"><i class="fas fa-cloud-arrow-up"></i></span><span>Upload</span></a>
+        <a class="navbar-item" href="/library/review"><span class="icon"><i class="fas fa-list-check"></i></span><span>Review</span></a>
+        <a class="navbar-item" href="/library/preview"><span class="icon"><i class="fas fa-file-pen"></i></span><span>Rename</span></a>
+        <a class="navbar-item" href="/library/retag"><span class="icon"><i class="fas fa-tags"></i></span><span>Retag</span></a>
         <a class="navbar-item" href="/downloads"><span class="icon"><i class="fas fa-circle-down"></i></span><span>Downloads</span></a>
-        <a class="navbar-item" href="/settings/quality"><span class="icon"><i class="fas fa-sliders"></i></span><span>Quality profiles</span></a>
-        <a class="navbar-item" href="/settings/formats"><span class="icon"><i class="fas fa-music"></i></span><span>Formats</span></a>
-        <a class="navbar-item" href="/settings/media-servers"><span class="icon"><i class="fas fa-server"></i></span><span>Media servers</span></a>
-        <a class="navbar-item" href="/settings/notifications"><span class="icon"><i class="fas fa-bell"></i></span><span>Notifications</span></a>
-        <a class="navbar-item" href="/settings/mcp"><span class="icon"><i class="fas fa-robot"></i></span><span>MCP access</span></a>
         <a class="navbar-item" href="/logs"><span class="icon"><i class="fas fa-file-lines"></i></span><span>Logs</span></a>
         <a class="navbar-item" href="/settings"><span class="icon"><i class="fas fa-gear"></i></span><span>Settings</span></a>
       </div>
@@ -108,13 +105,6 @@
         </ul>
         <p class="menu-label">System</p>
         <ul class="menu-list">
-          <li><a href="/setup/clients"><span class="icon"><i class="fas fa-download"></i></span> Download clients</a></li>
-          <li><a href="/setup/indexers"><span class="icon"><i class="fas fa-magnifying-glass"></i></span> Indexers</a></li>
-          <li><a href="/settings/quality"><span class="icon"><i class="fas fa-sliders"></i></span> Quality profiles</a></li>
-          <li><a href="/settings/formats"><span class="icon"><i class="fas fa-music"></i></span> Formats</a></li>
-          <li><a href="/settings/media-servers"><span class="icon"><i class="fas fa-server"></i></span> Media servers</a></li>
-          <li><a href="/settings/notifications"><span class="icon"><i class="fas fa-bell"></i></span> Notifications</a></li>
-          <li><a href="/settings/mcp"><span class="icon"><i class="fas fa-robot"></i></span> MCP access</a></li>
           <li><a href="/logs"><span class="icon"><i class="fas fa-file-lines"></i></span> Logs</a></li>
           <li><a href="/settings"><span class="icon"><i class="fas fa-gear"></i></span> Settings</a></li>
         </ul>
@@ -158,7 +148,7 @@
       b.setAttribute("aria-expanded", open);
     }));
     document.querySelectorAll(".menu-list a").forEach(a => {
-      if (a.pathname === location.pathname) { a.classList.add("is-active"); a.setAttribute("aria-current", "page"); }
+      if (a.pathname === location.pathname || (a.pathname === "/settings" && document.getElementById("settings-tabs"))) { a.classList.add("is-active"); a.setAttribute("aria-current", "page"); }
     });
     document.querySelectorAll("[data-modal]").forEach(b => b.addEventListener("click", () => document.getElementById(b.dataset.modal).classList.add("is-active")));
     // A modal the server opened from the URL (?edit=3) drops that query when closed, so a reload doesn't reopen it (like its Cancel link).

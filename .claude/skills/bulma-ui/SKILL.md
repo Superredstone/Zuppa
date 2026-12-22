@@ -19,13 +19,13 @@ The app should feel like one product: every page built from the same few pieces.
 {% extends "base.html" %}
 {% block title %}Page · Zuppa{% endblock %}
 {% block content %}
-<nav class="breadcrumb"><ul><li><a href="/settings">Settings</a></li><li class="is-active"><a aria-current="page">Page</a></li></ul></nav>  {# only for sub-pages #}
+<nav class="breadcrumb"><ul><li><a href="/library">Library</a></li><li class="is-active"><a aria-current="page">Page</a></li></ul></nav>  {# only for sub-pages outside Settings #}
 <h1 class="title">Page</h1>
 <p class="subtitle is-6 has-text-grey">One or two plain sentences: what this page does and anything surprising.</p>
 <div id="things">{% include "page_list.html" %}</div>
 {% endblock %}
 ```
-A new page gets a sidebar entry in `base.html` (right `menu-label` group) **and** the mobile `navbar-start is-hidden-tablet` list, with the same icon in both. Template struct has `user: Option<User>`.
+A new page gets a sidebar entry in `base.html` (right `menu-label` group) **and** the mobile `navbar-start is-hidden-tablet` list, with the same icon in both. A settings page gets a tab in `settings_tabs.html` instead, and includes that partial above its title in place of a breadcrumb (`{% let tab = "/settings/things" %}`). Template struct has `user: Option<User>`.
 
 ## Components (use these, in this form)
 - **Header with actions**: a page's main action (Search all, Apply, a search box) goes in a `level`: `level-left` > `level-item` holds title + subtitle, `level-right` > `level-item` the action. Toolbars and filters go below the subtitle, not in the header. A page with neither keeps the title alone.

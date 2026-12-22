@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Download clients · Zuppa{% endblock %}
 {% block content %}
-<nav class="breadcrumb"><ul><li><a href="/settings">Settings</a></li><li class="is-active"><a aria-current="page">Download clients</a></li></ul></nav>
+{% let tab = "/setup/clients" %}{% include "settings_tabs.html" %}
 <h1 class="title">Download clients</h1>
 <p class="subtitle is-6 has-text-grey">Zuppa sends each grab to the first enabled client that takes it, trying the next one if it fails, and imports downloads when they finish.</p>
 {% if !clients.is_empty() %}

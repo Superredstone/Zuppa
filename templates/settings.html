@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Settings · Zuppa{% endblock %}
 {% block content %}
+{% let tab = "/settings" %}{% include "settings_tabs.html" %}
 <h1 class="title">Settings</h1>
 <p class="subtitle is-6 has-text-grey">Press Save to apply your changes.</p>
 {% if saved %}<template data-toast="success">Settings saved.</template>{% endif %}
