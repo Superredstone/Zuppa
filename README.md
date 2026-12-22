@@ -191,3 +191,7 @@ Milestones 2–4 already make Zuppa useful as a tagger/organizer without downloa
 ## 🤝 Contributing
 
 Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/): `type(scope): summary`, e.g. `feat(auth): add login`, `fix(importer): keep seeding files`. Types: `feat`, `fix`, `docs`, `refactor`, `test`, `chore`, `build`, `ci`.
+
+## 📄 License
+
+Zuppa is free software under the [GNU General Public License](LICENSE), version 3 or (at your option) any later version. The bundled files in `static/css`, `static/js` and `static/webfonts` (Bulma, Font Awesome, htmx) keep their own licenses.
