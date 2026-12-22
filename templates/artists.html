@@ -17,7 +17,7 @@
         <div class="dropdown-menu" id="artist-suggest" role="menu"></div></div>
       <div class="control"><button class="button is-primary">Search</button></div>
     </form>
-  </div><div class="level-item"><button type="button" class="button" data-modal="custom-artist"><span class="icon"><i class="fas fa-plus"></i></span><span>Add custom artist</span></button></div></div>
+  </div></div>
 </div>
 <div hx-get="/artists/refresh/progress" hx-trigger="load" hx-swap="outerHTML"><div id="refresh-progress"></div></div>
 
@@ -70,12 +70,14 @@
     <span class="icon is-large has-text-grey mb-4"><i class="fas fa-users fa-3x"></i></span>
     <p class="title is-5">No artists yet</p>
     <p class="subtitle is-6 has-text-grey">Search {{ source }} above to add your first one.</p>
+    <button type="button" class="button is-small mb-0" data-modal="custom-artist"><span class="icon"><i class="fas fa-plus"></i></span><span>Add custom artist</span></button>
   </div>
 </section>
 {% else %}
 <div class="level mb-4">
   <div class="level-left"><form method="post" action="/search"><button class="button is-small mb-0"><span class="icon"><i class="fas fa-bolt"></i></span><span>Search all wanted</span></button></form>
-    <button class="button is-small mb-0 ml-2" hx-post="/artists/refresh" hx-target="#refresh-progress" hx-swap="outerHTML" hx-disabled-elt="this" title="Fetch new albums and updated details for every artist"><span class="icon"><i class="fas fa-rotate"></i></span><span>Refresh all</span></button></div>
+    <button class="button is-small mb-0 ml-2" hx-post="/artists/refresh" hx-target="#refresh-progress" hx-swap="outerHTML" hx-disabled-elt="this" title="Fetch new albums and updated details for every artist"><span class="icon"><i class="fas fa-rotate"></i></span><span>Refresh all</span></button>
+    <button type="button" class="button is-small mb-0 ml-2" data-modal="custom-artist"><span class="icon"><i class="fas fa-plus"></i></span><span>Add custom artist</span></button></div>
   <div class="level-right"><div class="buttons has-addons mb-0">
   <button class="button is-small mb-0 view-btn" data-view="cards" aria-label="Card view"><span class="icon"><i class="fas fa-grip"></i></span></button>
   <button class="button is-small mb-0 view-btn" data-view="list" aria-label="List view"><span class="icon"><i class="fas fa-list"></i></span></button>
