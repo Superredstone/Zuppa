@@ -156,6 +156,7 @@ Create a token under **Settings → MCP access** and point your assistant at `ht
 | `add_official_artist`, `add_official_album` | Add an artist, or one album with its artist |
 | `monitor_artist`, `monitor_album` | Choose what is monitored |
 | `search_album` | Search for an album now and download the best result |
+| `search_wanted` | Search for every wanted album in the background |
 | `list_releases`, `grab_release` | See an album's search results and download a specific one |
 | `retry_download` | Give up on a download and search for another release |
 | `add_custom_artist`, `add_custom_album`, `add_custom_song` | Add what MusicBrainz doesn't list yet |
