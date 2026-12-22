@@ -13,7 +13,7 @@
     <img src="/covers/{{ album.mbid }}" alt="" onerror="this.remove()">
   </figure>
   <div class="media-content">
-    <h1 class="title">{{ album.title }}</h1>
+    <h1 class="title">{{ album.title }}{% if album.custom %} <span class="tag">Custom</span>{% endif %}</h1>
     <p class="subtitle is-6 has-text-grey">{{ artist }} · {{ album.first_release_date.get(..4).unwrap_or(album.first_release_date.as_str()) }} · {{ album.primary_type }}</p>
     <div class="buttons">
       <form method="post" action="/albums/{{ album.id }}/monitor">
@@ -26,8 +26,9 @@
       <button class="button is-small" hx-post="/albums/{{ album.id }}/find" hx-target="#search-status" hx-disabled-elt="this" hx-on::before-request="this.classList.add('is-loading')" hx-on::after-request="this.classList.remove('is-loading')"><span class="icon"><i class="fas fa-bolt"></i></span><span>Automatic search</span></button>
       <button class="button is-small" hx-get="/albums/{{ album.id }}/search" hx-target="#search-results" hx-indicator="this"><span class="icon"><i class="fas fa-magnifying-glass"></i></span><span>Interactive search</span></button>
       <button class="button is-small" hx-get="/albums/{{ album.id }}/covers" hx-target="#search-results" hx-indicator="this"><span class="icon"><i class="fas fa-image"></i></span><span>Change cover</span></button>
-      <a class="button is-small" href="https://musicbrainz.org/release-group/{{ album.mbid }}"><span class="icon"><i class="fas fa-up-right-from-square"></i></span><span>MusicBrainz</span></a>
+      {% if !album.custom %}<a class="button is-small" href="https://musicbrainz.org/release-group/{{ album.mbid }}"><span class="icon"><i class="fas fa-up-right-from-square"></i></span><span>MusicBrainz</span></a>{% endif %}
       {% if album.files > 0 %}<button class="button is-small is-danger is-light" data-action="/albums/{{ album.id }}/delete" data-name="all {{ album.files }} files of {{ album.title }}" onclick="askDelete(this)"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete files</span></button>{% endif %}
+      {% if album.custom %}<form method="post" action="/albums/{{ album.id }}/remove" data-confirm="Remove {{ album.title }}? Files stay on disk. A download in progress will not be imported."><button class="button is-small is-danger is-light"><span class="icon"><i class="fas fa-trash"></i></span><span>Remove</span></button></form>{% endif %}
     </div>
   </div>
 </div>
