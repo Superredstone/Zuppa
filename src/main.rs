@@ -9,6 +9,7 @@ mod logs;
 mod mcp;
 mod metadata;
 mod notify;
+mod retag;
 mod settings;
 mod setup;
 mod sources;
