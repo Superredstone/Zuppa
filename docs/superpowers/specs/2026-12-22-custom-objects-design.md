@@ -10,6 +10,8 @@ Add a release by hand so it can be searched, downloaded and imported before Musi
 - **Artist page (any artist):** "Add custom album" asks for title, type (Album, EP, Single) and release date.
   The date is required because automatic search skips undated albums. The album starts monitored.
 - **Album page (any album):** "Add song" asks for disc, number, title and optional length. A disc/number already in use is an error.
+- Custom artists, albums and songs can be edited in the same form that adds them, with the same checks. Official items stay
+  read-only: a refresh would undo the change. A rename keeps accepted file matches; files change only through the Rename page.
 - Custom albums and songs have a Remove button that leaves files on disk. Artists use the existing Delete.
 - Custom items cause no refresh, date, tracklist, cover or photo requests. Their pages hide Refresh and the
   MusicBrainz link; image upload still works.
@@ -25,7 +27,7 @@ Add a release by hand so it can be searched, downloaded and imported before Musi
 
 ## Not included
 
-- Editing custom items; remove and re-add them.
+- Editing official items, or moving an album to another artist.
 - MCP tools for adding them.
 - Linking a custom artist to its official entry: names alone are too ambiguous.
 
