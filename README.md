@@ -180,6 +180,7 @@ Config from env vars (`DATABASE_URL`, `LIBRARY_PATH`, ...); everything else in t
 - [x] **Logs page:** info, warnings and errors saved in Postgres, filter and search, kept for a set number of days.
 - [x] **Wanted page:** missing albums and upgrades grouped by artist, each with why it is still missing and one-click Find it, Choose and Don't want.
 - [x] **Extras:** file watching (`notify`) for manual drops into the library (finished downloads are found by polling the clients every 30s), cover art and artist photos saved into library folders that have none (or always, with a setting).
+- [x] **Custom items:** artists, albums, singles and songs added by hand before MusicBrainz lists them; a custom album becomes the official one once a refresh finds it.
 
 Milestones 2–4 already make Zuppa useful as a tagger/organizer without downloading.
 
