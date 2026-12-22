@@ -200,6 +200,12 @@ fn tools() -> Value {
         { "name": "edit_custom_song", "description": "Change a custom song, found by its current disc and number; what is left out stays as it is.",
           "inputSchema": args(&[ALBUM, ("disc", "integer", "Current disc number"), ("number", "integer", "Current track number"), ("title", "string", "New title"), LENGTH,
                                 ("new_disc", "integer", "Disc to move it to"), ("new_number", "integer", "Track number to move it to")], &["album_id", "disc", "number"]) },
+        { "name": "remove_custom_artist", "description": "Remove a custom artist that has no albums. Can't be undone.",
+          "inputSchema": args(&[ARTIST], &["artist_id"]), "annotations": { "destructiveHint": true } },
+        { "name": "remove_custom_album", "description": "Remove a custom album and its songs from Zuppa. Files stay on disk. Can't be undone.",
+          "inputSchema": args(&[ALBUM], &["album_id"]), "annotations": { "destructiveHint": true } },
+        { "name": "remove_custom_song", "description": "Take a custom song off an album's tracklist. Its file stays on disk.",
+          "inputSchema": args(&[ALBUM, ("disc", "integer", "Disc number"), ("number", "integer", "Track number")], &["album_id", "disc", "number"]), "annotations": { "destructiveHint": true } },
     ])
 }
 
@@ -299,6 +305,14 @@ async fn custom_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, St
                 title: text(args, "title")?.unwrap_or(now.title),
             };
             custom::update_song(db, album, at, &f).await.map(|()| json!("Saved.")).map_err(e)
+        }
+        "remove_custom_artist" => custom::delete_empty_artist(db, id(args, "artist_id")?).await.map(|()| json!("Removed.")).map_err(e),
+        "remove_custom_album" => custom::delete_idle_album(db, id(args, "album_id")?).await.map(|()| json!("Removed.")).map_err(e),
+        "remove_custom_song" => {
+            let album = id(args, "album_id")?;
+            let at = (needed(number(args, "disc")?, "disc")?, needed(number(args, "number")?, "number")?);
+            let removed = custom::delete_song(db, album, at).await.map_err(|e| e.to_string())?;
+            if removed { Ok(json!("Removed.")) } else { Err(custom::NOT_CUSTOM_SONG.into()) }
         }
         _ => Err(format!("Unknown tool: {name}")),
     }
