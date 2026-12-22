@@ -24,6 +24,7 @@
     .skip-offscreen { content-visibility: auto; contain-intrinsic-size: auto 22rem; } /* long card grids: the browser skips cards far from view; 22rem is a guess until a card is first shown */
     .one-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .combo .dropdown-menu { width: 100%; } .combo .dropdown-content { max-height: 18rem; overflow: hidden auto; } .combo .dropdown-item { white-space: normal; } .combo .dropdown-item[data-id] { cursor: pointer; } /* review album picker */
+    .dropzone { border: 2px dashed var(--bulma-border); border-radius: var(--bulma-radius-large); } .dropzone.is-over { border-color: var(--bulma-primary); background-color: var(--bulma-scheme-main-bis); } /* upload page */
     .table-fixed { table-layout: fixed; }
     /* flat modals: one surface, thin border, no shadow, soft blurred backdrop */
     .modal-background { background-color: hsla(var(--bulma-scheme-h), var(--bulma-scheme-s), 10%, 0.5); backdrop-filter: blur(3px); }
@@ -56,6 +57,7 @@
         <a class="navbar-item" href="/wanted"><span class="icon"><i class="fas fa-magnifying-glass"></i></span><span>Wanted</span></a>
         <a class="navbar-item" href="/calendar"><span class="icon"><i class="fas fa-calendar-days"></i></span><span>Calendar</span></a>
         <a class="navbar-item" href="/library"><span class="icon"><i class="fas fa-folder-open"></i></span><span>Library</span></a>
+        <a class="navbar-item" href="/upload"><span class="icon"><i class="fas fa-cloud-arrow-up"></i></span><span>Upload</span></a>
         <a class="navbar-item" href="/downloads"><span class="icon"><i class="fas fa-circle-down"></i></span><span>Downloads</span></a>
         <a class="navbar-item" href="/settings/quality"><span class="icon"><i class="fas fa-sliders"></i></span><span>Quality profiles</span></a>
         <a class="navbar-item" href="/settings/formats"><span class="icon"><i class="fas fa-music"></i></span><span>Formats</span></a>
@@ -97,6 +99,7 @@
         <p class="menu-label">Files</p>
         <ul class="menu-list">
           <li><a href="/library"><span class="icon"><i class="fas fa-folder-open"></i></span> Library</a></li>
+          <li><a href="/upload"><span class="icon"><i class="fas fa-cloud-arrow-up"></i></span> Upload</a></li>
           <li><a href="/library/review"><span class="icon"><i class="fas fa-list-check"></i></span> Review</a></li>
           <li><a href="/library/preview"><span class="icon"><i class="fas fa-file-pen"></i></span> Rename</a></li>
           <li><a href="/downloads"><span class="icon"><i class="fas fa-circle-down"></i></span> Downloads</a></li>

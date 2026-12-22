@@ -1,0 +1,196 @@
+{% extends "base.html" %}
+{% block title %}Upload · Zuppa{% endblock %}
+{% block content %}
+<h1 class="title">Upload music</h1>
+<p class="subtitle is-6 has-text-grey">Add songs or whole albums from this device. Nothing goes into your library until you've checked which album each song belongs to.</p>
+
+<div id="drop" class="dropzone has-text-centered p-6 mb-5">
+  <span class="icon is-large has-text-primary mb-3"><i class="fas fa-cloud-arrow-up fa-3x"></i></span>
+  <p class="title is-5 mb-2">Drop songs or album folders here</p>
+  <p class="has-text-grey mb-4">or pick them from this device</p>
+  <div class="buttons is-centered mb-3">
+    <button type="button" class="button is-primary" data-pick="pick-files"><span class="icon"><i class="fas fa-file-audio"></i></span><span>Choose songs</span></button>
+    <button type="button" class="button" data-pick="pick-folder"><span class="icon"><i class="fas fa-folder-open"></i></span><span>Choose a folder</span></button>
+  </div>
+  <p class="is-size-7 has-text-grey">{{ accept.replace('.', "").replace(',', ", ").to_uppercase() }}</p>
+  <input type="file" id="pick-files" accept="{{ accept }}" multiple hidden>
+  <input type="file" id="pick-folder" webkitdirectory hidden>
+</div>
+
+<div id="progress" class="box is-hidden">
+  <div class="is-flex is-justify-content-space-between is-align-items-center mb-2">
+    <p class="has-text-weight-semibold" id="summary" role="status"></p>
+    <p class="has-text-grey is-size-7" id="amount"></p>
+  </div>
+  <progress class="progress is-primary is-small mb-4" id="total" value="0" max="1" aria-label="Upload progress"></progress>
+  <div id="rows"></div>
+  <div class="buttons mt-4 is-hidden" id="after">
+    <button type="button" class="button is-primary" id="retry"><span class="icon"><i class="fas fa-rotate-right"></i></span><span>Retry failed</span></button>
+    <a class="button" id="go-on" href="/upload/{{ batch }}"><span>Continue without them</span><span class="icon"><i class="fas fa-arrow-right"></i></span></a>
+  </div>
+</div>
+
+<template id="row">
+  <div class="py-2">
+    <div class="is-flex is-align-items-center">
+      <span class="icon has-text-grey mr-2"><i class="fas fa-music"></i></span>
+      <span class="one-line is-flex-grow-1" data-name></span>
+      <span class="is-size-7 has-text-grey ml-3 is-flex-shrink-0" data-size></span>
+      <button type="button" class="delete is-small ml-3 is-flex-shrink-0" aria-label="Don't upload"></button>
+    </div>
+    <progress class="progress is-primary is-small mt-1 mb-0 is-hidden" value="0" max="1"></progress>
+    <p class="help is-danger is-hidden" data-error></p>
+  </div>
+</template>
+
+{% if !unfinished.is_empty() %}
+<div class="box" id="unfinished">
+  <p class="heading mb-3">Unfinished uploads</p>
+  {% for u in unfinished %}
+  <div class="is-flex is-align-items-center is-flex-wrap-wrap py-2">
+    <div class="wanted-info mr-3">
+      <p class="text-break">{% if u.files == 0 %}No complete files{% else %}{{ u.name }}{% if u.files > 1 %} and {{ u.files - 1 }} more{% endif %}{% endif %}</p>
+      <p class="is-size-7 has-text-grey">{{ crate::downloads::human_bytes(*u.size) }}</p>
+    </div>
+    <div class="buttons are-small">
+      {% if u.files > 0 %}<a class="button" href="/upload/{{ u.batch }}"><span class="icon"><i class="fas fa-arrow-right"></i></span><span>Continue</span></a>{% endif %}
+      <form method="post" action="/upload/{{ u.batch }}/delete" data-confirm="Delete this upload? Its songs are not in your library yet, so you would have to upload them again.">
+        <button class="button is-danger is-light"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete</span></button>
+      </form>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
+<script>
+// One request per file, 3 at a time, so each has its own progress and a failed one can be retried alone.
+const next = "/upload/{{ batch }}";
+const audio = "{{ accept }}".split(",");
+const $ = id => document.getElementById(id);
+// Bulma sets display on most elements, which beats the hidden attribute.
+const show = (el, on) => el.classList.toggle("is-hidden", !on);
+const items = [];
+const seen = new Set();
+const size = b => b < 1048576 ? Math.ceil(b / 1024) + " KB" : b < 1073741824 ? (b / 1048576).toFixed(1) + " MB" : (b / 1073741824).toFixed(2) + " GB";
+
+function add(files) {
+  const songs = files.filter(([, f]) => audio.some(e => f.name.toLowerCase().endsWith(e)));
+  if (files.length && !songs.length) return toast("danger", "No audio files in what you picked.");
+  songs.sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }));
+  for (const [path, file] of songs) {
+    const key = [path, file.size, file.lastModified].join("|");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const row = $("row").content.firstElementChild.cloneNode(true);
+    const item = { key, file, row, state: "waiting", sent: 0 };
+    row.querySelector("[data-name]").textContent = path;
+    row.querySelector("[data-name]").title = path;
+    row.querySelector("[data-size]").textContent = size(file.size);
+    row.querySelector(".delete").addEventListener("click", () => {
+      item.xhr?.abort();
+      items.splice(items.indexOf(item), 1);
+      seen.delete(key);
+      row.remove();
+      update();
+    });
+    items.push(item);
+    $("rows").append(row);
+  }
+  update();
+}
+
+function set(item, state, error) {
+  item.state = state;
+  const icon = { waiting: "fa-music", sending: "fa-spinner fa-spin", done: "fa-circle-check", failed: "fa-circle-exclamation" }[state];
+  const color = { done: "has-text-success", failed: "has-text-danger" }[state] || "has-text-grey";
+  item.row.querySelector(".icon").className = "icon mr-2 " + color;
+  item.row.querySelector(".icon i").className = "fas " + icon;
+  show(item.row.querySelector("progress"), state === "sending");
+  show(item.row.querySelector(".delete"), state !== "done");
+  const p = item.row.querySelector("[data-error]");
+  show(p, error);
+  p.textContent = error || "";
+}
+
+function send(item) {
+  const xhr = item.xhr = new XMLHttpRequest();
+  const bar = item.row.querySelector("progress");
+  item.sent = 0;
+  bar.value = 0;
+  set(item, "sending");
+  xhr.upload.onprogress = e => {
+    item.sent = item.file.size * e.loaded / e.total;
+    bar.value = e.loaded / e.total;
+    totals();
+  };
+  const fail = error => { item.sent = 0; set(item, "failed", error); update(); };
+  xhr.onload = () => {
+    if (xhr.status === 204) { item.sent = item.file.size; set(item, "done"); update(); }
+    else if (xhr.status === 422) fail(xhr.responseText);
+    else if (xhr.status === 413) fail("A proxy in front of Zuppa refuses files this large; raise its upload limit.");
+    // An expired login redirects to the login page, which answers 200.
+    else if (xhr.status === 200) fail("You are logged out. Log in from another tab, then retry.");
+    else fail("Upload failed (" + xhr.status + ").");
+  };
+  xhr.onerror = () => fail("The connection broke, or the file can't be read any more.");
+  const form = new FormData();
+  form.append("file", item.file);
+  xhr.open("POST", next);
+  xhr.send(form);
+}
+
+const count = state => items.filter(i => i.state === state).length;
+
+function totals() {
+  const all = items.reduce((n, i) => n + i.file.size, 0), sent = items.reduce((n, i) => n + i.sent, 0);
+  $("total").value = all ? sent / all : 0;
+  $("amount").textContent = size(sent) + " of " + size(all);
+}
+
+function update() {
+  for (const i of items) {
+    if (count("sending") >= 3) break;
+    if (i.state === "waiting") send(i);
+  }
+  const done = count("done"), failed = count("failed"), busy = count("sending") > 0;
+  show($("progress"), items.length);
+  $("summary").textContent = busy ? "Uploading… " + done + " of " + items.length + " done" : failed ? done + " uploaded, " + failed + " failed" : "Uploaded. Reading tags…";
+  show($("after"), !busy && failed);
+  show($("go-on"), done);
+  totals();
+  if (done && !busy && !failed) location.href = next;
+}
+
+$("retry").addEventListener("click", () => { items.filter(i => i.state === "failed").forEach(i => set(i, "waiting")); update(); });
+document.querySelectorAll("[data-pick]").forEach(b => b.addEventListener("click", () => $(b.dataset.pick).click()));
+for (const id of ["pick-files", "pick-folder"]) $(id).addEventListener("change", e => {
+  add([...e.target.files].map(f => [f.webkitRelativePath || f.name, f]));
+  e.target.value = "";
+});
+
+// Every file under a dropped file or folder, as [path, File].
+async function walk(entry) {
+  if (entry.isFile) return [[entry.fullPath.slice(1), await new Promise((ok, no) => entry.file(ok, no))]];
+  const reader = entry.createReader(), found = [];
+  // A reader hands out a folder in parts, until an empty one.
+  for (let part; (part = await new Promise((ok, no) => reader.readEntries(ok, no))).length;) for (const e of part) found.push(...await walk(e));
+  return found;
+}
+const drop = $("drop");
+// Anywhere on the page, or a near miss would make the browser open the file.
+document.addEventListener("dragover", e => { e.preventDefault(); drop.classList.add("is-over"); });
+document.addEventListener("dragleave", e => { if (!e.relatedTarget) drop.classList.remove("is-over"); });
+document.addEventListener("drop", async e => {
+  e.preventDefault();
+  drop.classList.remove("is-over");
+  // The list is only readable until the first await.
+  const entries = [...e.dataTransfer.items].map(i => i.webkitGetAsEntry()).filter(Boolean);
+  try { add((await Promise.all(entries.map(walk))).flat()); }
+  catch (err) { toast("danger", "Could not read what you dropped: " + err.message); }
+});
+addEventListener("beforeunload", e => { if (count("sending")) e.preventDefault(); });
+// Coming back with the browser's Back button: start a new upload, not the old page.
+addEventListener("pageshow", e => { if (e.persisted) location.reload(); });
+</script>
+{% endblock %}

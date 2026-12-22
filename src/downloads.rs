@@ -146,6 +146,8 @@ async fn discard(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Res
         .bind(id)
         .execute(&s.db)
         .await?;
+    // An upload has no release to avoid and no client that lists it, so its row would never go away.
+    sqlx::query("DELETE FROM downloads WHERE id = $1 AND state = 'failed' AND client_id IS NULL AND link = '' AND hash = ''").bind(id).execute(&s.db).await?;
     Ok(Redirect::to("/downloads").into_response())
 }
 
@@ -153,13 +155,13 @@ async fn staging_dir(db: &PgPool, id: i64) -> anyhow::Result<PathBuf> {
     Ok(PathBuf::from(library::library_path(db).await?).join(library::UPGRADES_DIR).join(id.to_string()))
 }
 
-/// Pins files to the album the user picked, like a review-queue decision: the next scan fills in tags and
-/// keeps the match even when the files' own tags name another album.
+/// Pins files to the album the user picked, like a review-queue decision: they count as the
+/// album's at once, and the next scan fills in tags and keeps the match even when those name another album.
 async fn pin(db: impl sqlx::PgExecutor<'_>, paths: &[String], rg: i64) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO files (path, size, format, manual_release_group_id)
-         SELECT p, 0, '', $2 FROM UNNEST($1::text[]) p
-         ON CONFLICT (path) DO UPDATE SET manual_release_group_id = $2",
+        "INSERT INTO files (path, size, format, manual_release_group_id, release_group_id, match_confidence)
+         SELECT p, 0, '', $2, $2, 1.0 FROM UNNEST($1::text[]) p
+         ON CONFLICT (path) DO UPDATE SET manual_release_group_id = $2, release_group_id = $2, match_confidence = 1.0, seen_at = now()",
     )
     .bind(paths)
     .bind(rg)
@@ -384,7 +386,7 @@ async fn waiting_plan(db: &PgPool, id: i64, skip: &[String]) -> anyhow::Result<(
     );
     let t = client_item(db, id).await?;
     anyhow::ensure!(t.done(), "It hasn't finished downloading");
-    let mut plan = plan_import(db, id, &t.content_path).await?;
+    let mut plan = plan_import(db, id, &t.content_path, false).await?;
     if let Some(unknown) = skip.iter().find(|s| !plan.files.iter().any(|f| f.from == **s)) {
         anyhow::bail!("skip: {unknown} is not one of the download's files");
     }
@@ -758,6 +760,11 @@ pub(crate) async fn finish(db: &PgPool, id: i64, content_path: &str, force: bool
         Ok(Err(why)) => ("review", why),
         Err(e) => ("failed", format!("{e:#}")),
     };
+    record(db, id, state, message).await
+}
+
+/// Saves what became of a download and tells everyone who cares.
+async fn record(db: &PgPool, id: i64, state: &str, message: String) -> anyhow::Result<()> {
     tracing::info!("download {id}: {state}: {message}");
     sqlx::query("UPDATE downloads SET state = $2, message = $3 WHERE id = $1")
         .bind(id)
@@ -779,6 +786,30 @@ pub(crate) async fn finish(db: &PgPool, id: i64, content_path: &str, force: bool
     };
     crate::notify::send(db, event, format!("{title}: {artist} – {album}"), message);
     Ok(())
+}
+
+/// Imports the files uploaded to `dir` as `album`. The user picked it, so other album tags don't hold them back.
+/// With `replace`, an album that has files gets them staged as an upgrade; without, they join the files it has.
+/// Returns the state and message; on an error nothing is kept.
+pub(crate) async fn import_upload(db: &PgPool, album: i64, title: &str, dir: &str, replace: bool) -> anyhow::Result<(&'static str, String)> {
+    // 'failed' until it's done, so a crash halfway can't leave a row that keeps searches off the album.
+    let id: i64 = sqlx::query_scalar("INSERT INTO downloads (release_group_id, title, state) VALUES ($1, $2, 'failed') RETURNING id")
+        .bind(album)
+        .bind(title)
+        .fetch_one(db)
+        .await?;
+    let placed = async { place(db, id, plan_import(db, id, dir, !replace).await?).await }.await;
+    match placed {
+        Ok((message, upgrade)) => {
+            let state = if upgrade { "upgrade" } else { "imported" };
+            record(db, id, state, message.clone()).await?;
+            Ok((state, message))
+        }
+        Err(e) => {
+            sqlx::query("DELETE FROM downloads WHERE id = $1").bind(id).execute(db).await?;
+            Err(e)
+        }
+    }
 }
 
 /// One downloaded file and where importing puts it.
@@ -806,7 +837,7 @@ struct Plan {
 
 /// `plan_import` with the user's choices from the import preview applied.
 async fn plan_with(db: &PgPool, id: i64, content_path: &str, choices: &[(String, String)]) -> anyhow::Result<Plan> {
-    let mut plan = plan_import(db, id, content_path).await?;
+    let mut plan = plan_import(db, id, content_path, false).await?;
     if !choices.is_empty() {
         apply_choices(&mut plan, choices)?;
     }
@@ -825,8 +856,9 @@ fn apply_choices(plan: &mut Plan, choices: &[(String, String)]) -> anyhow::Resul
 }
 
 /// Reads the download's audio files and works out each one's library path and tag fixes; writes nothing.
+/// Files for an album that already has some are an upgrade, unless `add` puts them next to those.
 // shortcut: qBittorrent's paths are used as Zuppa sees them; both containers must mount downloads at the same path.
-async fn plan_import(db: &PgPool, id: i64, content_path: &str) -> anyhow::Result<Plan> {
+async fn plan_import(db: &PgPool, id: i64, content_path: &str, add: bool) -> anyhow::Result<Plan> {
     let (rg, artist, album, mbid, mut date): (i64, String, String, String, String) = sqlx::query_as(
         "SELECT r.id, a.name, r.title, r.mbid::text, r.first_release_date
          FROM downloads d JOIN release_groups r ON r.id = d.release_group_id JOIN artists a ON a.id = r.artist_id WHERE d.id = $1",
@@ -846,7 +878,7 @@ async fn plan_import(db: &PgPool, id: i64, content_path: &str) -> anyhow::Result
         }
     }
     let root = PathBuf::from(library::library_path(db).await?);
-    let upgrade: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM files WHERE release_group_id = $1)").bind(rg).fetch_one(db).await?;
+    let upgrade = !add && sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM files WHERE release_group_id = $1)").bind(rg).fetch_one(db).await?;
     let stage = staging_dir(db, id).await?;
     let stage2 = stage.clone();
     let template = library::setting(db, "library.rename_template").await?.unwrap_or_else(|| library::DEFAULT_TEMPLATE.into());
@@ -945,7 +977,7 @@ fn plan_files(
 }
 
 /// "03 - Numb" → 3; the track number a file name starts with, if any.
-fn leading_number(stem: &str) -> Option<i32> {
+pub(crate) fn leading_number(stem: &str) -> Option<i32> {
     let digits: String = stem.trim_start().chars().take_while(|c| c.is_ascii_digit()).collect();
     digits.parse().ok().filter(|&n| n > 0 && digits.len() <= 3)
 }
@@ -955,7 +987,8 @@ fn leading_number(stem: &str) -> Option<i32> {
 /// When the album already has files it's an upgrade: the files go to a staging folder instead and wait
 /// for Replace (Ok(Ok((msg, true)))), so the library is never touched without confirmation.
 async fn import(db: &PgPool, id: i64, content_path: &str, force: bool, choices: &[(String, String)]) -> anyhow::Result<Result<(String, bool), String>> {
-    let Plan { rg, album, upgrade, files, .. } = plan_with(db, id, content_path, choices).await?;
+    let plan = plan_with(db, id, content_path, choices).await?;
+    let (files, album) = (&plan.files, &plan.album);
     anyhow::ensure!(!files.is_empty(), "every file was skipped");
     let off = files.iter().filter(|f| f.off).count();
     if !force && off > 0 {
@@ -966,6 +999,11 @@ async fn import(db: &PgPool, id: i64, content_path: &str, force: bool, choices: 
     if !force && renamed > 0 {
         return Ok(Err(format!("{renamed} files would have had the same name and were renamed; check the new names before importing")));
     }
+    Ok(Ok(place(db, id, plan).await?))
+}
+
+/// Carries out a plan. Returns the message and whether it was staged as an upgrade.
+async fn place(db: &PgPool, id: i64, Plan { rg, upgrade, files, .. }: Plan) -> anyhow::Result<(String, bool)> {
     let (msg, staged, targets) = tokio::task::spawn_blocking(move || {
         link_all(&files)?;
         let dir = files[0].target.parent().map(|d| d.display().to_string()).unwrap_or_default();
@@ -982,11 +1020,9 @@ async fn import(db: &PgPool, id: i64, content_path: &str, force: bool, choices: 
     if upgrade {
         sqlx::query("UPDATE downloads SET staged = $2, targets = $3 WHERE id = $1").bind(id).bind(&staged).bind(&targets).execute(db).await?;
     } else {
-        // shortcut: a library scan already running when this lands may drop these rows (they get no pin then,
-        // only the normal matching); re-pin per path after scans if that shows up.
         pin(db, &targets, rg).await?;
     }
-    Ok(Ok((msg, upgrade)))
+    Ok((msg, upgrade))
 }
 
 /// Links each planned file to `to` and fixes its tags. On any error the files linked so far are removed

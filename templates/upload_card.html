@@ -1,0 +1,60 @@
+<form class="mb-5" hx-post="/upload/{{ batch }}/import" hx-target="this" hx-swap="outerHTML" hx-disabled-elt="find .buttons button" hx-disinherit="hx-disabled-elt" aria-live="polite">
+{% if let Some((state, message, a)) = done %}
+<div class="notification is-success" role="status">
+  <span class="icon"><i class="fas fa-check"></i></span>
+  {% if *state == "upgrade" %}<strong>{{ a.title }}</strong> is ready. Your current files stay until you click Replace on the <a href="/downloads">Downloads page</a>.
+  {% else %}Added to <a href="/albums/{{ a.id }}">{{ a.title }}</a> by {{ a.artist }}. {{ message }}{% endif %}
+</div>
+{% endif %}
+{% if !songs.is_empty() %}
+<div class="box">
+  {% for s in songs %}<input type="hidden" name="song" value="{{ s.id }}">{% endfor %}
+  {% if let Some(a) = album %}<input type="hidden" name="album" value="{{ a.id }}">{% endif %}
+  <div class="media mb-4">
+    <figure class="media-left image is-96x96 is-hidden-mobile">
+      <span class="icon is-overlay has-text-grey" style="width: 100%; height: 100%"><i class="fas fa-{% if album.is_some() %}compact-disc{% else %}circle-question{% endif %} fa-3x"></i></span>
+      {% if let Some(a) = album %}<img class="is-overlay" data-src="/covers/{{ a.mbid }}" alt="">{% endif %}
+    </figure>
+    <div class="media-content">
+      {% if let Some(a) = album %}
+      <p class="title is-4 mb-1">{{ a.title }}</p>
+      <p class="has-text-grey mb-3">{{ a.artist }}{% if !a.year.is_empty() %} · {{ a.year }}{% endif %}</p>
+      {% else %}
+      <p class="title is-4 mb-1">{% if tagged().is_empty() %}No album tag{% else %}{{ tagged() }}{% endif %}</p>
+      <p class="has-text-grey mb-3">{% if tagged().is_empty() %}Tick the songs of one album, pick it, and add them; the others stay here.{% else %}This album isn't in Zuppa. Pick another, or{% if let Some(artist) = artist() %} <a href="/artists?q={{ artist|urlencode }}" target="_blank">add {{ artist }}</a>{% else %} <a href="/artists" target="_blank">add the artist</a>{% endif %} and reload this page.{% endif %}</p>
+      {% endif %}
+      <div class="dropdown combo is-block">
+        <div class="control has-icons-left">
+          <input class="input is-small" type="search" name="q" autocomplete="off" placeholder="{% if album.is_some() %}Wrong album? Search for the right one{% else %}Search your albums by artist or title{% endif %}" aria-label="Search your albums by artist or title"
+            hx-get="/upload/{{ batch }}/albums" hx-trigger="input changed delay:300ms" hx-target="next .dropdown-content" hx-swap="innerHTML" hx-sync="this:replace">
+          <span class="icon is-small is-left"><i class="fas fa-magnifying-glass"></i></span>
+        </div>
+        <div class="dropdown-menu"><div class="dropdown-content" aria-live="polite"><p class="dropdown-item has-text-grey">Type an artist or album.</p></div></div>
+      </div>
+    </div>
+  </div>
+  {% if !error.is_empty() %}<div class="notification is-danger" role="alert">Nothing was added: {{ error }}</div>{% endif %}
+  <div class="table-container mb-4">
+    <table class="table is-fullwidth is-hoverable is-narrow">
+      <thead><tr><th style="width: 2.5rem"><input type="checkbox" aria-label="Tick all songs" onclick="tickAll(this)"{% if all_ticked() %} checked{% endif %}></th><th style="width: 3rem">#</th><th>Song</th><th>Format</th><th>Size</th></tr></thead>
+      <tbody>
+        {% for s in songs %}
+        <tr>
+          <td><input type="checkbox" name="file" value="{{ s.id }}" id="file-{{ s.id }}"{% if s.ticked %} checked{% endif %}></td>
+          <td>{% if let Some(n) = s.track() %}{{ n }}{% endif %}</td>
+          <td><label for="file-{{ s.id }}">{{ s.title() }}{% if s.there %} <span class="tag is-warning">Already in the album</span>{% endif %}<br><span class="is-size-7 has-text-grey text-break">{{ s.file }}</span></label></td>
+          <td><span class="tag">{{ s.format.to_uppercase() }}</span></td>
+          <td class="is-size-7">{{ crate::downloads::human_bytes(*s.size) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if has > 0 %}<p class="help mb-3">This album has {{ has }} {% if has == 1 %}file{% else %}files{% endif %}. Adding keeps them. Replacing swaps all of them for the ticked songs, once you confirm it on the Downloads page.</p>{% endif %}
+  <div class="buttons">
+    <button class="button is-primary" name="mode" value="add"{% if album.is_none() %} disabled{% endif %}><span class="icon"><i class="fas fa-plus"></i></span><span>Add ticked songs</span></button>
+    {% if has > 0 %}<button class="button" name="mode" value="replace"><span class="icon"><i class="fas fa-arrow-up"></i></span><span>Replace the album's files</span></button>{% endif %}
+  </div>
+</div>
+{% endif %}
+</form>
