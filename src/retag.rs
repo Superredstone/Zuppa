@@ -51,8 +51,10 @@ fn pair(t: &Tags, stem: &str, tracks: &[Track]) -> Option<(usize, bool)> {
         }
         equal_titles = same.len() > 1;
     }
+    // On another edition the same number can be another song.
+    let fits = |&i: &usize| t.title.as_deref().is_none_or(|title| alike(title, &tracks[i].title));
     // Between equal titles, a number alone must not pick a differently titled track.
-    if let Some(i) = by_number(&all, t.track).filter(|_| !equal_titles) {
+    if let Some(i) = by_number(&all, t.track).filter(|_| !equal_titles).filter(fits) {
         return Some((i, false));
     }
 
@@ -70,7 +72,33 @@ fn pair(t: &Tags, stem: &str, tracks: &[Track]) -> Option<(usize, bool)> {
         [] => by_number(&all, number_in_name(bare)),
         _ => by_number(&best, number_in_name(bare)),
     };
-    found.map(|i| (i, true))
+    found.filter(fits).map(|i| (i, true))
+}
+
+/// Whether a file's title can be this track's: no real title ("Track 03"), one inside the other, or half the letter
+/// pairs in common ("Untraveled" / "Untravelled"). What is in brackets, such as "(Live)" or "(X remix)", doesn't count.
+fn alike(title: &str, track: &str) -> bool {
+    let main = |s: &str| {
+        let mut depth = 0;
+        let outside = s.chars().filter(|c| {
+            depth += i32::from(matches!(c, '(' | '['));
+            let keep = depth <= 0;
+            depth -= i32::from(matches!(c, ')' | ']'));
+            keep
+        });
+        let main = words(&outside.collect::<String>());
+        if main.trim().is_empty() { words(s) } else { main }
+    };
+    let (a, b) = (main(title), main(track));
+    let no_title = a.trim().is_empty() || a.trim().strip_prefix("track ").is_some_and(|n| n.parse::<u32>().is_ok());
+    if no_title || a.contains(&b) || b.contains(&a) {
+        return true;
+    }
+    let pairs = |s: &str| s.chars().zip(s.chars().skip(1)).collect::<Vec<_>>();
+    let (a, mut b) = (pairs(a.trim()), pairs(b.trim()));
+    let total = a.len() + b.len();
+    let shared = a.iter().filter(|&x| b.iter().position(|y| y == x).map(|i| b.swap_remove(i)).is_some()).count();
+    shared * 4 >= total.max(1)
 }
 
 /// "Artist - Album - 00 - Artist - Album - 03 - Numb" → 3
@@ -119,6 +147,20 @@ struct Field {
 impl Field {
     fn changed(&self) -> bool {
         self.now != self.new
+    }
+
+    /// Worth listing in the whole library. Not: a missing ID, a title that differs only in case or punctuation,
+    /// another year (often the reissue's) or a missing disc number on a single disc.
+    fn matters(&self, several_discs: bool) -> bool {
+        let letters = |s: &str| words(s).replace(' ', "");
+        let trivial = match self.name {
+            "" => self.now.is_empty(),
+            "title" => !self.now.is_empty() && letters(&self.now) == letters(&self.new),
+            "year" => !self.now.is_empty(),
+            "disc" => self.now.is_empty() && !several_discs,
+            _ => false,
+        };
+        self.changed() && !trivial
     }
 
     /// What the form shows as the current value: all that a change or a hand edit replaces.
@@ -421,6 +463,11 @@ impl SongRow {
         self.fields.iter().any(Field::changed)
     }
 
+    fn matters(&self) -> bool {
+        let several_discs = self.songs.iter().any(|(key, _)| !key.starts_with("1-"));
+        self.fields.iter().any(|f| f.matters(several_discs))
+    }
+
     /// The IDs the row shows, "" for each one that isn't shown.
     fn ids(&self) -> String {
         let ids = self.fields.iter().filter(|f| !f.editable);
@@ -438,15 +485,15 @@ struct Card {
     failed: Option<&'static str>,
 }
 
-/// The files' album with those that need changes, or with `all` of them. None without files.
-async fn card(db: &PgPool, files: Vec<File>, all: bool) -> anyhow::Result<Option<Card>> {
+/// The files' album with those `listed`. None without files.
+async fn card(db: &PgPool, files: Vec<File>, listed: fn(&SongRow) -> bool) -> anyhow::Result<Option<Card>> {
     let Some(first) = files.first() else { return Ok(None) };
     let list = Tracklist::load(db, first.album_id).await?;
     let failed = if list.failed { Some(metadata::source_name(db).await?) } else { None };
     let card = tokio::task::spawn_blocking(move || {
         let mut rows: Vec<SongRow> = files.iter().map(|f| list.row(f, None)).collect();
+        rows.retain(|r| listed(r) || !r.error.is_empty());
         let changed = rows.iter().filter(|r| r.changed()).count();
-        rows.retain(|r| all || r.changed() || !r.error.is_empty());
         Card { album: list.album, rows, changed, files: files.len(), failed }
     });
     Ok(Some(card.await?))
@@ -480,7 +527,7 @@ async fn page(user: User, State(s): State<AppState>, Query(q): Query<PageQuery>)
         Albums { card: None, failed: None, next: Some(0) }
     } else {
         let files = files(&s.db, q.file, q.album.filter(|_| q.file.is_none())).await?;
-        let Some(card) = card(&s.db, files, q.file.is_some()).await? else {
+        let Some(card) = card(&s.db, files, if q.file.is_some() { |_| true } else { SongRow::changed }).await? else {
             return Ok(Redirect::to("/library/review").into_response());
         };
         Albums { card: Some(card), failed: None, next: None }
@@ -493,7 +540,7 @@ struct NextQuery {
     n: u32,
 }
 
-/// htmx fragment: the n-th album, unless its tags are fine, and the loader of the one after it.
+/// htmx fragment: the n-th album, unless no song of it matters, and the loader of the one after it.
 async fn next(_: User, State(s): State<AppState>, Query(q): Query<NextQuery>) -> Result<Response, AppError> {
     let album: Option<i64> = sqlx::query_scalar(
         "SELECT r.id FROM release_groups r JOIN artists a ON a.id = r.artist_id
@@ -506,7 +553,7 @@ async fn next(_: User, State(s): State<AppState>, Query(q): Query<NextQuery>) ->
     .await?;
     let Some(id) = album else { return render(Albums { card: None, failed: None, next: None }) };
     let next = Some(q.n + 1);
-    let card = async { card(&s.db, files(&s.db, None, album).await?, false).await }.await;
+    let card = async { card(&s.db, files(&s.db, None, album).await?, SongRow::matters).await }.await;
     render(match card {
         Ok(card) => Albums { card: card.filter(|c| !c.rows.is_empty() || c.failed.is_some()), failed: None, next },
         // One bad album must not keep the later ones out of reach.
@@ -591,7 +638,7 @@ mod tests {
         let by_id = Tags { mb_recording_id: Some("1-1".into()), ..tags("Aerodynamic", None) };
         assert_eq!(p(&by_id, "zzz"), Some((0, false)));
         assert_eq!(p(&tags("digital love!", Some(2)), "zzz"), Some((2, false)));
-        assert_eq!(p(&tags("aero", Some(2)), "zzz"), Some((1, false)));
+        assert_eq!(p(&tags("aerodinamic", Some(2)), "zzz"), Some((1, false)));
         assert_eq!(p(&Tags::default(), "x - 00 - Digital Love (2)"), Some((2, true)));
         assert_eq!(p(&Tags::default(), "Daft Punk - 02 - zzz"), Some((1, true)));
         assert_eq!(p(&Tags::default(), "zzz"), None);
@@ -627,6 +674,67 @@ mod tests {
         // A title without letters or digits names nothing.
         let dots = [track(1, 1, "..."), track(1, 2, "Song")];
         assert_eq!(pair(&tags("?", None), "zzz !", &dots), None);
+    }
+
+    /// On another edition the same number can be another song.
+    #[test]
+    fn a_number_alone_doesnt_pair_different_titles() {
+        let p = |title: &str, track_title: &str| pair(&tags(title, Some(3)), "Kid A - 03 - zzz", &[track(1, 3, track_title)]);
+        for (title, other) in [
+            ("The National Anthem (BBC Radio One Evening Session 15/11/00)", "Morning Bell"),
+            ("I'LL BE GONE (Vice Remix feat. Pusha T)", "Lies Greed Misery (Dirtyphonics remix)"),
+            ("All In the Family (feat. Fred Durst)", "[silence]"),
+            ("Milano", "You've Got a Friend"),
+            ("The Bends", "The Tourist"),
+        ] {
+            assert_eq!(p(title, other), None, "{title}");
+        }
+        for (title, same) in [
+            ("Roads Untraveled", "Roads Untravelled"),
+            ("Caterina - Aeroplano", "Aeroplano"),
+            ("Aerials", "Aerials / Arto"),
+            ("Heavy (One More Light Live)", "Heavy"),
+            ("Nord sud ovest est (Datura sonoro)", "Nord sud ovest est (Datura Sonora remix)"),
+            // No real title.
+            ("Track 03", "Morning Bell"),
+            ("", "Morning Bell"),
+        ] {
+            assert_eq!(p(title, same), Some((0, false)), "{title}");
+        }
+    }
+
+    /// The library's list leaves out what isn't worth a click per song; the album's page still shows it.
+    #[test]
+    fn the_library_lists_only_what_matters() {
+        let daft = album("Daft Punk", "2001", false);
+        let fine = || Tags {
+            artist: Some("Daft Punk".into()),
+            album_artist: Some("Daft Punk".into()),
+            album: Some("Discovery".into()),
+            disc: Some(1),
+            year: Some("2001".into()),
+            ..tags("Digital Love", Some(3))
+        };
+        let one_disc = [track(1, 3, "Digital Love")];
+        let two_discs = [track(1, 3, "Digital Love"), track(2, 1, "Aerodynamic")];
+        let matters = |t: &Tags, tracks: &[Track]| {
+            let fields = suggest(t, "zzz", &daft, Some(&tracks[0]), false);
+            assert!(!changed(&fields).is_empty());
+            fields.iter().any(|f| f.matters(tracks.iter().any(|x| x.disc > 1)))
+        };
+        assert!(!matters(&fine(), &one_disc), "only IDs missing");
+        assert!(!matters(&Tags { title: Some("digital love!".into()), ..fine() }, &one_disc));
+        assert!(!matters(&Tags { year: Some("2021".into()), ..fine() }, &one_disc));
+        assert!(!matters(&Tags { disc: None, ..fine() }, &one_disc));
+
+        assert!(matters(&Tags { disc: None, ..fine() }, &two_discs));
+        assert!(matters(&Tags { disc: Some(2), ..fine() }, &one_disc));
+        assert!(matters(&Tags { year: None, ..fine() }, &one_disc));
+        assert!(matters(&Tags { title: Some("Love".into()), ..fine() }, &one_disc));
+        assert!(matters(&Tags { title: None, ..fine() }, &one_disc));
+        assert!(matters(&Tags { artist: None, ..fine() }, &one_disc));
+        assert!(matters(&Tags { track: None, ..fine() }, &one_disc));
+        assert!(matters(&Tags { mb_release_group_id: Some("other".into()), ..fine() }, &one_disc));
     }
 
     #[test]
