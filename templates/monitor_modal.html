@@ -1,5 +1,6 @@
 {# Shared "how to monitor" dialog. Buttons open it with data-action, data-name, data-title, data-mbid,
    data-artist (album add), data-album-only (hides the option select and type filter), data-monitor-new ("true" ticks it),
+   data-monitor (the option to open on, "" = keep; absent = "all", without the keep option),
    data-types and data-exclude (the artist's own filter, comma-joined; absent = follows the default). #}
 <div class="modal" id="monitor-modal" data-default-types="{{ default_types }}" data-default-exclude="{{ default_exclude }}">
   <div class="modal-background"></div>
@@ -12,6 +13,7 @@
       <div class="field" id="monitor-option">
         <label class="label" for="monitor-select">Monitor</label>
         <div class="control"><div class="select is-fullwidth"><select name="monitor" id="monitor-select">
+          <option value="" id="monitor-keep">Keep current selection</option>
           <option value="all">All albums</option>
           <option value="future">Future albums only</option>
           <option value="missing">Missing albums (no files yet)</option>
@@ -20,7 +22,7 @@
           <option value="latest">Latest album</option>
           <option value="none">None</option>
         </select></div></div>
-        <p class="help">Applies to the albums the artist has now; albums not picked stop being monitored.</p>
+        <p class="help">Applies to the albums the artist has now; albums not picked stop being monitored.<span id="monitor-keep-help"> “Keep current selection” leaves them as they are, even if you change the release types below.</span></p>
       </div>
       <div class="field" id="monitor-filter">
         <input type="hidden" name="filter" id="monitor-filter-mode">
@@ -29,7 +31,7 @@
         <div class="mt-3" id="monitor-own">
           {% include "type_filter.html" %}
         </div>
-        <p class="help">Albums of other types, or with a skipped label, are never monitored, now or when a refresh finds them.</p>
+        <p class="help">The options above and later refreshes never pick albums of other types or with a skipped label.</p>
       </div>
       <div class="field">
         <label class="checkbox"><input type="checkbox" name="monitor_new" value="true" id="monitor-new"> Monitor new albums</label>
@@ -54,6 +56,10 @@ function askMonitor(b) {
   document.getElementById("monitor-artist").value = d.artist || "";
   document.getElementById("monitor-option").classList.toggle("is-hidden", albumOnly);
   document.getElementById("monitor-select").disabled = albumOnly;
+  const adding = d.monitor === undefined, keep = document.getElementById("monitor-keep");
+  keep.hidden = keep.disabled = adding;
+  document.getElementById("monitor-keep-help").classList.toggle("is-hidden", adding);
+  document.getElementById("monitor-select").value = adding ? "all" : d.monitor;
   document.getElementById("monitor-filter").classList.toggle("is-hidden", albumOnly);
   // Album-only adds leave the artist's filter alone: a disabled field is not sent.
   document.getElementById("monitor-filter-mode").disabled = albumOnly;

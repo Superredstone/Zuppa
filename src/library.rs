@@ -693,16 +693,7 @@ async fn set_monitoring(
             .await?;
     }
     if MONITOR_OPTIONS.contains(&option) {
-        let albums: Vec<Album> = sqlx::query_as(concat!(
-            "SELECT r.id, r.primary_type, r.first_release_date,
-                    EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id OR f.manual_release_group_id = r.id)
-             FROM release_groups r JOIN artists a ON a.id = r.artist_id
-             WHERE r.artist_id = $1 AND ",
-            type_ok!("r.primary_type", "r.secondary_types")
-        ))
-        .bind(artist)
-        .fetch_all(&mut *tx)
-        .await?;
+        let albums = pickable_albums(&mut *tx, artist).await?;
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
         sqlx::query("UPDATE release_groups SET monitored = id = ANY($2) WHERE artist_id = $1")
             .bind(artist)
@@ -718,6 +709,33 @@ pub(crate) const MONITOR_OPTIONS: &[&str] = &["all", "future", "missing", "exist
 
 /// (id, primary type, first release date, has files)
 type Album = (i64, String, String, bool);
+
+/// The artist's albums passing its type filter: the ones a monitoring option can pick.
+async fn pickable_albums(db: impl sqlx::PgExecutor<'_>, artist: i64) -> Result<Vec<Album>, sqlx::Error> {
+    sqlx::query_as(concat!(
+        "SELECT r.id, r.primary_type, r.first_release_date,
+                EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id OR f.manual_release_group_id = r.id)
+         FROM release_groups r JOIN artists a ON a.id = r.artist_id
+         WHERE r.artist_id = $1 AND ",
+        type_ok!("r.primary_type", "r.secondary_types")
+    ))
+    .bind(artist)
+    .fetch_all(db)
+    .await
+}
+
+/// The first option that picks exactly the `monitored` albums, so applying it changes nothing; "" when none does.
+fn current_option(monitored: &[i64], albums: &[Album], today: &str) -> &'static str {
+    if monitored.is_empty() {
+        return "none";
+    }
+    let sorted = |mut ids: Vec<i64>| {
+        ids.sort_unstable();
+        ids
+    };
+    let monitored = sorted(monitored.to_vec());
+    MONITOR_OPTIONS.iter().copied().find(|o| sorted(pick_monitored(o, albums, today)) == monitored).unwrap_or_default()
+}
 
 /// Ids of the albums `option` monitors. Dates are MusicBrainz text ("2019", "2019-05", "2019-05-02"),
 /// compared as strings against `today` ("YYYY-MM-DD"); a year-only date sorts before full dates of that year.
@@ -1080,6 +1098,8 @@ struct ArtistPage {
     albums: Vec<AlbumRow>,
     refreshed: Refreshed,
     monitor_new: bool,
+    /// Option the monitor dialog opens on (see `current_option`).
+    monitor_option: &'static str,
     /// Comma-joined for the monitor dialog; empty `monitor_types` and false `own_filter` = follows the default.
     own_filter: bool,
     monitor_types: String,
@@ -1166,9 +1186,11 @@ async fn artist(
     .bind(id)
     .fetch_all(&s.db)
     .await?;
-    let monitored = albums.iter().filter(|a| a.monitored).count();
+    let monitored: Vec<i64> = albums.iter().filter(|a| a.monitored).map(|a| a.id).collect();
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let monitor_option = current_option(&monitored, &pickable_albums(&s.db, id).await?, &today);
     let (default_types, default_exclude) = default_filter(&s.db).await?;
-    render(ArtistPage { user: Some(user), id, mbid, name, disambiguation, albums, refreshed, monitor_new, own_filter, monitor_types, exclude_secondary, default_types, default_exclude, monitored, source: metadata::source_name(&s.db).await? })
+    render(ArtistPage { user: Some(user), id, mbid, name, disambiguation, albums, refreshed, monitor_new, monitor_option, own_filter, monitor_types, exclude_secondary, default_types, default_exclude, monitored: monitored.len(), source: metadata::source_name(&s.db).await? })
 }
 
 #[derive(sqlx::FromRow)]
@@ -2549,6 +2571,25 @@ mod tests {
         // 2027 is not out yet; the 2024 tie goes to the lowest id.
         assert_eq!(p("latest"), [4]);
         assert_eq!(pick_monitored("first", &[], today), Vec::<i64>::new());
+    }
+
+    #[test]
+    fn current_option_matches_monitored() {
+        use super::current_option;
+        let a = |id, d: &str, f| (id, "Album".to_owned(), d.to_owned(), f);
+        let albums = [a(1, "2019", true), a(2, "2020", false), a(3, "2021", true), a(4, "2027", false)];
+        let c = |ids: &[i64]| current_option(ids, &albums, "2026-12-21");
+        assert_eq!(c(&[]), "none");
+        // Any order.
+        assert_eq!(c(&[4, 1, 3, 2]), "all");
+        assert_eq!(c(&[4]), "future");
+        assert_eq!(c(&[2, 4]), "missing");
+        assert_eq!(c(&[1, 3]), "existing");
+        assert_eq!(c(&[1]), "first");
+        assert_eq!(c(&[3]), "latest");
+        // Picked by hand, or a monitored album (9) the type filter leaves out.
+        assert_eq!(c(&[1, 2]), "");
+        assert_eq!(c(&[1, 2, 3, 4, 9]), "");
     }
 
     #[test]
