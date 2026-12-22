@@ -121,9 +121,11 @@ impl Field {
         self.now != self.new
     }
 
-    /// What the form shows as the current value: all that a change replaces, or a tag Zuppa can't parse.
+    /// What the form shows as the current value: all that a change or a hand edit replaces.
     fn shown(&self) -> &str {
-        if self.changed() || self.now.is_empty() { &self.full } else { &self.now }
+        // "07" says no more than 7, so it isn't worth a line under an unchanged field.
+        let same_number = self.full.parse::<i32>().is_ok_and(|n| self.now.parse() == Ok(n));
+        if same_number && !self.changed() { &self.now } else { &self.full }
     }
 
     /// What the form's input holds: nothing for a value `check` refuses (track 0), which leaves that tag as it is.
@@ -843,7 +845,12 @@ mod tests {
 
         assert!(!changed(&kept.fields).iter().any(|l| ["Artist", "Track", "Year"].contains(l)));
         let html = kept.to_string();
-        assert!(html.contains("Now: A3") && !html.contains("2013-05-02") && !html.contains("Pharrell"));
+        for now in ["A3", "2013-05-02", "Daft Punk; Pharrell"] {
+            assert!(html.contains(&format!("Now: {now}</p>")), "{now} in {html}");
+        }
+        // "07" is only another way to write 7.
+        let seven = Tags { track: Some(7), full: vec![("Track", "07".into())], ..Tags::default() };
+        assert_eq!(suggest(&seven, "x", &same_year.album, None, false)[4].shown(), "7");
         let html = row.to_string();
         for now in ["A3", "2013-05-02", "Daft Punk; Pharrell"] {
             assert!(html.contains(&format!("Now: <del>{now}</del>")), "{now} in {html}");
