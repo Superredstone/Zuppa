@@ -74,6 +74,8 @@ volumes:
 
 Torrents go to the first enabled qBittorrent that accepts them, Soulseek results to the slskd that found them. Finished downloads tagged as the album are hardlinked into the library under the rename template; the rest wait on the Downloads page for **Import anyway**.
 
+Torrents you added to qBittorrent yourself can be imported too: **Downloads → Import from qBittorrent**, pick the torrent, then the album (its artist must already be in Zuppa).
+
 ## 🛠️ Development
 
 ```bash
@@ -180,6 +182,7 @@ zuppa/
     library.rs     # artists, albums, scanning, matching, renaming
     custom.rs      # artists, albums and songs added by hand
     downloads.rs   # automatic search, download polling, import
+    external.rs    # import torrents added to qBittorrent outside Zuppa
     wanted.rs calendar.rs logs.rs  # their pages
     mcp.rs api.rs  # MCP server; Lidarr-like API for Prowlarr
     jobs.rs watch.rs version.rs    # job queue, file watcher, update check

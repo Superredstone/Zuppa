@@ -1,0 +1,20 @@
+{% if albums.is_empty() %}
+<div class="notification">{% if q.is_empty() %}No album in Zuppa looks like this torrent. Search for it above.{% else %}No albums match “{{ q }}”.{% endif %}</div>
+{% else %}
+<p class="heading">{% if q.is_empty() %}Suggested{% else %}Results{% endif %}</p>
+<div class="table-container">
+  <table class="table is-fullwidth is-hoverable">
+    <thead><tr><th>Album</th><th>Artist</th><th>Year</th><th></th></tr></thead>
+    <tbody>
+      {% for a in albums %}
+      <tr>
+        <td><a href="/albums/{{ a.id }}">{{ a.title }}</a>{% if a.has_files %} <span class="tag" title="Importing waits for you to replace the current files">Has files</span>{% endif %}</td>
+        <td>{{ a.artist }}</td>
+        <td>{{ a.year }}</td>
+        <td><button type="button" class="button is-small is-primary" aria-label="Import as {{ a.title }} by {{ a.artist }}" hx-post="/downloads/external/{{ client }}/{{ hash }}" hx-vals='{"album": {{ a.id }}}' hx-target="#import-error" hx-disabled-elt="#albums button"><span class="icon"><i class="fas fa-file-import"></i></span><span>Import as this</span></button></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}

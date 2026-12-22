@@ -1,8 +1,15 @@
 {% extends "base.html" %}
 {% block title %}Downloads · Zuppa{% endblock %}
 {% block content %}
-<h1 class="title">Downloads</h1>
-<p class="subtitle is-6 has-text-grey">Torrents Zuppa sent to qBittorrent. Finished ones are hardlinked into the library when their files are tagged as the album; the rest wait for you here.</p>
+<div class="level">
+  <div class="level-left"><div class="level-item is-flex-shrink-1"><div>
+    <h1 class="title">Downloads</h1>
+    <p class="subtitle is-6 has-text-grey">Downloads Zuppa sent or took over. Finished ones are hardlinked into the library when their files are tagged as the album; the rest wait for you here.</p>
+  </div></div></div>
+  <div class="level-right"><div class="level-item">
+    <a class="button" href="/downloads/external"><span class="icon"><i class="fas fa-file-import"></i></span><span>Import from qBittorrent</span></a>
+  </div></div>
+</div>
 {% for u in upgrades %}
 <div class="box">
   <p class="heading has-text-success mb-1"><span class="icon"><i class="fas fa-arrow-up"></i></span>Upgrade ready</p>
@@ -55,8 +62,9 @@
   <form class="modal-card" method="post" id="remove-form">
     <header class="modal-card-head"><p class="modal-card-title" id="remove-title"></p></header>
     <section class="modal-card-body">
-      <p><strong id="remove-name"></strong> is taken off the download client. <span id="remove-text"></span> Files already imported into the library stay.</p>
-      <div class="mt-3"><label class="checkbox"><input type="checkbox" name="delete_files" value="true"> Also delete the downloaded files (qBittorrent only)</label></div>
+      <p><strong id="remove-name"></strong> is taken off the download client<span id="remove-unless"> unless you leave it there</span>. <span id="remove-text"></span> Files already imported into the library stay.</p>
+      <div class="mt-3" id="remove-keep"><label class="checkbox"><input type="checkbox" name="keep" value="true" onchange="keepTorrent(this.checked)"> Leave the torrent in qBittorrent, e.g. to import it as another album</label></div>
+      <div class="mt-2"><label class="checkbox"><input type="checkbox" name="delete_files" value="true"> Also delete the downloaded files (qBittorrent only)</label></div>
       <div class="mt-2" id="remove-ignore"><label class="checkbox"><input type="checkbox" name="ignore" value="true"> Ignore this torrent: never download it again (the album can still be downloaded from another one)</label></div>
     </section>
     <footer class="modal-card-foot buttons is-justify-content-flex-end">
@@ -92,10 +100,17 @@ function askRemove(id, name, kind) {
   document.getElementById("remove-ok").textContent = ok;
   // Retry always ignores the release.
   document.getElementById("remove-ignore").classList.toggle("is-hidden", kind === "retry");
+  for (const id of ["remove-keep", "remove-unless"]) document.getElementById(id).classList.toggle("is-hidden", kind === "retry");
   document.getElementById("remove-form").reset();
+  keepTorrent(false);
   document.getElementById("remove-form").action = "/downloads/" + id + "/" + kind;
   document.getElementById("remove-name").textContent = name;
   document.getElementById("remove-modal").classList.add("is-active");
+}
+function keepTorrent(keep) {
+  const del = document.querySelector("#remove-form [name=delete_files]");
+  del.disabled = keep;
+  if (keep) del.checked = false;
 }
 function closeRemove() { document.getElementById("remove-modal").classList.remove("is-active"); }
 </script>

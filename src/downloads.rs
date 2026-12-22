@@ -336,12 +336,21 @@ struct RemoveForm {
     /// Keep it as failed and "Ignored", so searches never pick this torrent again, for any album.
     #[serde(default)]
     ignore: bool,
+    /// Leave it on the client, files included; Zuppa only forgets it.
+    #[serde(default)]
+    keep: bool,
 }
 
-/// Takes a download off its client (optionally with its data) and forgets it, so auto-search may grab the album again;
+/// Takes a download off its client (optionally with its data, or not at all with `keep`) and forgets it, so auto-search may grab the album again;
 /// with `ignore` it is kept as failed and "Ignored" instead, so that torrent is never sent again. Already imported library files are hardlinks and stay.
 async fn remove(_: User, State(s): State<AppState>, Path(id): Path<i64>, axum::Form(f): axum::Form<RemoveForm>) -> Result<Response, AppError> {
-    take_off(&s.db, id, f.delete_files).await?;
+    if f.keep {
+        if let Some((c, _)) = client_of(&s.db, id).await? {
+            c.connect().await?.release(id).await?;
+        }
+    } else {
+        take_off(&s.db, id, f.delete_files).await?;
+    }
     let sql = if f.ignore {
         "UPDATE downloads SET state = 'failed', message = 'Ignored' WHERE id = $1"
     } else {
@@ -366,11 +375,16 @@ async fn retry(_: User, State(s): State<AppState>, Path(id): Path<i64>, axum::Fo
     Ok(Redirect::to("/downloads").into_response())
 }
 
-/// Removes download `id` from its client; a client removed from Zuppa has nothing left to cancel.
-async fn take_off(db: &PgPool, id: i64, delete_files: bool) -> anyhow::Result<()> {
+/// The client download `id` was sent to, and its link; None when that client was removed from Zuppa.
+async fn client_of(db: &PgPool, id: i64) -> anyhow::Result<Option<(ClientRow, String)>> {
     let (client, link): (Option<i64>, String) =
         sqlx::query_as("SELECT client_id, link FROM downloads WHERE id = $1").bind(id).fetch_one(db).await?;
-    if let Some(c) = ClientRow::all(db).await?.into_iter().find(|c| Some(c.id) == client) {
+    Ok(ClientRow::all(db).await?.into_iter().find(|c| Some(c.id) == client).map(|c| (c, link)))
+}
+
+/// Removes download `id` from its client; a client removed from Zuppa has nothing left to cancel.
+async fn take_off(db: &PgPool, id: i64, delete_files: bool) -> anyhow::Result<()> {
+    if let Some((c, link)) = client_of(db, id).await? {
         c.connect().await?.remove(id, &link, delete_files).await?;
     }
     Ok(())
@@ -607,7 +621,7 @@ async fn check(db: &PgPool) -> anyhow::Result<()> {
 }
 
 /// Imports one download and saves the outcome in its row.
-async fn finish(db: &PgPool, id: i64, content_path: &str, force: bool, choices: &[(String, String)]) -> anyhow::Result<()> {
+pub(crate) async fn finish(db: &PgPool, id: i64, content_path: &str, force: bool, choices: &[(String, String)]) -> anyhow::Result<()> {
     let (state, message) = match import(db, id, content_path, force, choices).await {
         Ok(Ok((msg, true))) => ("upgrade", msg),
         Ok(Ok((msg, false))) => ("imported", msg),
@@ -879,7 +893,7 @@ fn link_all(files: &[Planned]) -> anyhow::Result<()> {
 
 /// A file belongs to the album when its MusicBrainz release-group tag is that album,
 /// or its album tag names it (ignoring case, accents and punctuation).
-fn belongs(t: &library::Tags, album: &str, mbid: &str) -> bool {
+pub(crate) fn belongs(t: &library::Tags, album: &str, mbid: &str) -> bool {
     t.mb_release_group_id.as_deref().is_some_and(|g| g.eq_ignore_ascii_case(mbid))
         || t.album.as_deref().is_some_and(|a| words(a) == words(album))
 }
