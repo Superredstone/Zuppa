@@ -43,8 +43,14 @@ struct ExternalPage {
 }
 
 async fn page(user: User, State(s): State<AppState>) -> Result<Response, AppError> {
+    let (torrents, errors) = all(&s.db).await?;
+    render(ExternalPage { user: Some(user), torrents, errors })
+}
+
+/// Every enabled qBittorrent's external torrents as (client id, torrent), and problems to show.
+async fn all(db: &PgPool) -> anyhow::Result<(Vec<(i64, Torrent)>, Vec<String>)> {
     let (mut torrents, mut errors) = (Vec::new(), Vec::new());
-    let clients: Vec<_> = ClientRow::enabled(&s.db).await?.into_iter().filter(ClientRow::takes_torrents).collect();
+    let clients: Vec<_> = ClientRow::enabled(db).await?.into_iter().filter(ClientRow::takes_torrents).collect();
     if clients.is_empty() {
         errors.push("No qBittorrent is set up; add one under Download clients.".into());
     }
@@ -54,7 +60,32 @@ async fn page(user: User, State(s): State<AppState>) -> Result<Response, AppErro
             Err(e) => errors.push(format!("{}: {e:#}", c.name)),
         }
     }
-    render(ExternalPage { user: Some(user), torrents, errors })
+    Ok((torrents, errors))
+}
+
+/// External torrents for MCP, 50 at a time from `offset`.
+pub(crate) async fn overview(db: &PgPool, offset: usize) -> anyhow::Result<serde_json::Value> {
+    let (torrents, errors) = all(db).await?;
+    let page: Vec<_> = torrents
+        .iter()
+        .skip(offset)
+        .take(50)
+        .map(|(client, t)| {
+            serde_json::json!({ "client_id": client, "client": t.client, "hash": t.hash, "name": t.name, "size": downloads::human_bytes(t.size),
+                                "status": t.status(), "progress_percent": t.percent() })
+        })
+        .collect();
+    Ok(serde_json::json!({ "found": torrents.len(), "torrents": page, "errors": errors }))
+}
+
+/// Albums an external torrent looks like, best first, for MCP.
+pub(crate) async fn suggestions(db: &PgPool, client: i64, hash: &str) -> anyhow::Result<serde_json::Value> {
+    let (_, t) = find(db, client, hash).await?;
+    Ok(suggest_for(t, every_album(db).await?)
+        .await?
+        .iter()
+        .map(|a| serde_json::json!({ "album_id": a.id, "artist": a.artist, "title": a.title, "year": a.year, "has_files": a.has_files }))
+        .collect())
 }
 
 /// The client's torrents that the Downloads page doesn't list.
@@ -126,22 +157,28 @@ struct AlbumList {
     albums: Vec<Album>,
 }
 
-/// htmx fragment: albums matching the search, or suggestions for the torrent when it's empty.
-async fn albums(_: User, State(s): State<AppState>, Path((client, hash)): Path<(i64, String)>, Query(f): Query<AlbumQuery>) -> Result<Response, AppError> {
-    let all: Vec<Album> = sqlx::query_as(
+async fn every_album(db: &PgPool) -> Result<Vec<Album>, sqlx::Error> {
+    sqlx::query_as(
         "SELECT r.id, r.mbid::text AS mbid, r.title, a.name AS artist, left(r.first_release_date, 4) AS year,
                 EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id) AS has_files
          FROM release_groups r JOIN artists a ON a.id = r.artist_id ORDER BY a.name, r.first_release_date, r.title",
     )
-    .fetch_all(&s.db)
-    .await?;
+    .fetch_all(db)
+    .await
+}
+
+async fn suggest_for(t: Torrent, albums: Vec<Album>) -> anyhow::Result<Vec<Album>> {
+    let tags = if t.done() { sample_tags(t.content_path).await? } else { Vec::new() };
+    Ok(suggest(&t.name, &tags, albums))
+}
+
+/// htmx fragment: albums matching the search, or suggestions for the torrent when it's empty.
+async fn albums(_: User, State(s): State<AppState>, Path((client, hash)): Path<(i64, String)>, Query(f): Query<AlbumQuery>) -> Result<Response, AppError> {
+    let all = every_album(&s.db).await?;
     let q = f.q.trim().to_owned();
     let albums = if q.is_empty() {
         match find(&s.db, client, &hash).await {
-            Ok((_, t)) => {
-                let tags = if t.done() { sample_tags(t.content_path).await? } else { Vec::new() };
-                suggest(&t.name, &tags, all)
-            }
+            Ok((_, t)) => suggest_for(t, all).await?,
             Err(e) => return render(ErrorNote { error: format!("{e:#}") }),
         }
     } else {
@@ -211,9 +248,22 @@ async fn import(_: User, State(s): State<AppState>, Path((client, hash)): Path<(
 
 /// Makes the torrent a download of `album` and, when finished, imports it now. Returns the page to show next.
 async fn take_over(db: &PgPool, client: i64, hash: &str, album: i64) -> anyhow::Result<String> {
+    let (id, t) = track(db, client, hash, album).await?;
+    if t.done() {
+        downloads::finish(db, id, &t.content_path, false, &[]).await?;
+        let state: String = sqlx::query_scalar("SELECT state FROM downloads WHERE id = $1").bind(id).fetch_one(db).await?;
+        if state == "review" {
+            return Ok(format!("/downloads/{id}/import"));
+        }
+    }
+    Ok("/downloads".into())
+}
+
+/// Makes the torrent a download of `album`, without importing it. One still downloading is imported when it finishes, like any other.
+pub(crate) async fn track(db: &PgPool, client: i64, hash: &str, album: i64) -> anyhow::Result<(i64, Torrent)> {
     // One at a time, or a double click would track the torrent twice.
     static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let lock = LOCK.lock().await;
+    let _lock = LOCK.lock().await;
     let (q, t) = find(db, client, hash).await?;
     // A finished one starts as 'review' so the regular check doesn't import it at the same time.
     let state = if t.done() { "review" } else { "downloading" };
@@ -228,15 +278,7 @@ async fn take_over(db: &PgPool, client: i64, hash: &str, album: i64) -> anyhow::
         sqlx::query("DELETE FROM downloads WHERE id = $1").bind(id).execute(db).await?;
         return Err(e.context("Could not tag the torrent in qBittorrent"));
     }
-    drop(lock);
-    if t.done() {
-        downloads::finish(db, id, &t.content_path, false, &[]).await?;
-        let state: String = sqlx::query_scalar("SELECT state FROM downloads WHERE id = $1").bind(id).fetch_one(db).await?;
-        if state == "review" {
-            return Ok(format!("/downloads/{id}/import"));
-        }
-    }
-    Ok("/downloads".into())
+    Ok((id, t))
 }
 
 #[cfg(test)]

@@ -154,6 +154,9 @@ Create a token under **Settings → MCP access** and point your assistant at `ht
 | `list_artists`, `list_albums`, `list_songs`, `list_files` | Read the library, down to file quality |
 | `wanted`, `downloads`, `calendar`, `logs` | See what is missing, downloading, coming up or failing |
 | `list_review`, `decide_review` | Settle files whose album is unsure |
+| `preview_import`, `import_download` | Check a finished download's files, then import them exactly as shown |
+| `list_external`, `suggest_external`, `track_external` | Take over torrents added outside Zuppa |
+| `preview_rename` | See what the Rename page would change |
 | `scan_library`, `refresh_artist` | Read the music folder or an artist's album list again |
 | `find_official_artist`, `find_official_album` | Search the online music database |
 | `add_official_artist`, `add_official_album` | Add an artist, or one album with its artist |
@@ -166,7 +169,7 @@ Create a token under **Settings → MCP access** and point your assistant at `ht
 | `edit_custom_artist`, `edit_custom_album`, `edit_custom_song` | Change custom items |
 | `remove_custom_artist`, `remove_custom_album`, `remove_custom_song` | Remove custom items |
 
-A **read-only** token only gets the tools that change nothing (the `list_*` and `find_*` tools, `wanted`, `downloads`, `calendar` and `logs`); any other token can use every tool. None can delete files, and official items can't be edited or removed. An artist that still has albums, or an album with an unfinished download, is not removed.
+A **read-only** token only gets the tools that change nothing (the `list_*`, `find_*`, `preview_*` and `suggest_*` tools, `wanted`, `downloads`, `calendar` and `logs`); any other token can use every tool. None can delete files, and official items can't be edited or removed. An artist that still has albums, or an album with an unfinished download, is not removed.
 
 ## 💡 Design notes
 

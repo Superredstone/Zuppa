@@ -16,7 +16,7 @@ use crate::{
     auth::User,
     calendar,
     custom::{self, AlbumForm, ArtistForm, SongForm},
-    downloads, library, logs, metadata, render, wanted,
+    downloads, external, library, logs, metadata, render, wanted,
 };
 
 const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -199,6 +199,13 @@ fn tools() -> Value {
         schema["properties"][key] = json!({ "type": "string", "enum": options, "description": what });
         schema
     };
+    // `args` plus the files an import leaves out.
+    let skipping = |props: &[(&str, &str, &str)], required: &[&str]| {
+        let mut schema = args(props, required);
+        schema["properties"]["skip"] = json!({ "type": "array", "items": { "type": "string" }, "description": "Files to leave out, as the `from` paths preview_import shows" });
+        schema
+    };
+    const EXTERNAL: &[(&str, &str, &str)] = &[("client_id", "integer", "From list_external"), ("hash", "string", "From list_external")];
     // `args` plus the two monitoring arguments.
     let monitoring = |props: &[(&str, &str, &str)], required: &[&str], new: &str| {
         let mut schema = args(props, required);
@@ -229,6 +236,18 @@ fn tools() -> Value {
           "inputSchema": args(&[("offset", "integer", "Files to leave out from the start, for the next page")], &[]), "annotations": { "readOnlyHint": true } },
         { "name": "decide_review", "description": "Settle one file from list_review: accept it as an album's, or skip it so Zuppa ignores the file from now on. Only accept what the path and tags clearly support, and only skip what the user wants ignored: it leaves the queue for good. Changes no files on disk; the Rename page then offers to rename accepted ones.",
           "inputSchema": options(args(&[("file_id", "integer", "File id from list_review"), ("album_id", "integer", "The album, needed to accept")], &["file_id", "action"]), "action", &["accept", "skip"], "What to do with the file") },
+        { "name": "preview_import", "description": "Show what importing a finished download would do, for downloads in state review or failed: where each file goes in the library, its tag changes, and whether it is tagged as another album. Changes no files. Returns the plan_id import_download needs.",
+          "inputSchema": skipping(&[("download_id", "integer", "Download id from downloads")], &["download_id"]), "annotations": { "readOnlyHint": true } },
+        { "name": "import_download", "description": "Import a download into the library exactly as preview_import showed it. Show the user the preview and get their OK first. Never replaces files: if the album already has some, the new ones wait for the user to choose Replace or Discard on the Downloads page.",
+          "inputSchema": skipping(&[("download_id", "integer", "Download id from downloads"), ("plan_id", "string", "From preview_import, called with the same skip")], &["download_id", "plan_id"]), "annotations": { "destructiveHint": false } },
+        { "name": "list_external", "description": "Torrents in qBittorrent that were added outside Zuppa, 50 at a time.",
+          "inputSchema": args(&[("offset", "integer", "Torrents to leave out from the start, for the next page")], &[]), "annotations": { "readOnlyHint": true } },
+        { "name": "suggest_external", "description": "Albums in Zuppa that a torrent from list_external looks like, best first, from its file tags and name. Empty if none fits: its artist may not be in Zuppa yet.",
+          "inputSchema": args(EXTERNAL, &["client_id", "hash"]), "annotations": { "readOnlyHint": true } },
+        { "name": "track_external", "description": "Make a torrent from list_external Zuppa's download of an album. A finished one is not imported yet: use preview_import. One still downloading is imported when it finishes, if its files are tagged as the album.",
+          "inputSchema": args(&[EXTERNAL[0], EXTERNAL[1], ALBUM], &["client_id", "hash", "album_id"]), "annotations": { "destructiveHint": false } },
+        { "name": "preview_rename", "description": "Files whose path or tags would change on Zuppa's Rename page, 50 at a time. Only the user can apply this, on that page.",
+          "inputSchema": args(&[("offset", "integer", "Files to leave out from the start, for the next page")], &[]), "annotations": { "readOnlyHint": true } },
         { "name": "scan_library", "description": "Read the music folder again in the background, to pick up added, changed and removed files. Zuppa already does this by itself when files appear or go. When it is done, logs has a message starting with `library scan`.", "inputSchema": none, "annotations": { "destructiveHint": false } },
         { "name": "refresh_artist", "description": "Fetch an official artist's album list again now. Albums the online music database no longer lists are removed from Zuppa, unless they have files or downloads.",
           "inputSchema": args(&[ARTIST], &["artist_id"]), "annotations": { "destructiveHint": false, "idempotentHint": true } },
@@ -318,6 +337,20 @@ fn monitor_option(args: &Value) -> Result<String, String> {
     }
 }
 
+/// An optional list of texts.
+fn texts(args: &Value, key: &str) -> Result<Vec<String>, String> {
+    let wrong = || format!("{key} must be a list of texts");
+    match &args[key] {
+        Value::Null => Ok(vec![]),
+        v => v.as_array().ok_or_else(wrong)?.iter().map(|t| t.as_str().map(str::to_owned).ok_or_else(wrong)).collect(),
+    }
+}
+
+/// Where a page of results starts.
+fn offset(args: &Value) -> Result<usize, String> {
+    usize::try_from(number(args, "offset")?.unwrap_or(0)).map_err(|_| "offset can't be negative".into())
+}
+
 fn needed<T>(value: Option<T>, key: &str) -> Result<T, String> {
     value.ok_or_else(|| format!("{key} is required"))
 }
@@ -397,10 +430,8 @@ async fn read_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, Stri
                 })
                 .collect())
         }
-        "list_review" => {
-            let offset = number(args, "offset")?.unwrap_or(0);
-            library::review_overview(db, usize::try_from(offset).map_err(|_| "offset can't be negative")?).await.map_err(sql)
-        }
+        "list_review" => library::review_overview(db, offset(args)?).await.map_err(sql),
+        "preview_rename" => library::rename_overview(db, offset(args)?).await.map_err(sql),
         _ => upkeep_tool(s, name, args).await,
     }
 }
@@ -446,6 +477,43 @@ async fn upkeep_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, St
                 return Err("This file isn't waiting for review; see list_review.".into());
             }
             if library::record_review(db, file, album).await.map_err(sql)? { Ok(json!("Saved.")) } else { Err("The file or album is gone.".into()) }
+        }
+        _ => import_tool(s, name, args).await,
+    }
+}
+
+/// Previews and runs imports, and takes over torrents added outside Zuppa.
+async fn import_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, String> {
+    let db = &s.db;
+    let e = |e: anyhow::Error| format!("{e:#}");
+    match name {
+        "preview_import" => downloads::preview_for_mcp(db, id(args, "download_id")?, &texts(args, "skip")?).await.map_err(e),
+        "import_download" => {
+            let (download, skip, plan) = (id(args, "download_id")?, texts(args, "skip")?, needed(text(args, "plan_id")?, "plan_id")?);
+            // Spawned so that a client hanging up can't stop it halfway.
+            let db = db.clone();
+            let done = tokio::spawn(async move { downloads::import_previewed(&db, download, &skip, &plan).await }).await;
+            let (state, message) = done.map_err(|e| e.to_string())?.map_err(e)?;
+            if state == "failed" { Err(message) } else { Ok(json!({ "state": state, "message": message })) }
+        }
+        "list_external" => external::overview(db, offset(args)?).await.map_err(e),
+        "suggest_external" => external::suggestions(db, id(args, "client_id")?, &needed(text(args, "hash")?, "hash")?).await.map_err(e),
+        "track_external" => {
+            let (client, hash, album) = (id(args, "client_id")?, needed(text(args, "hash")?, "hash")?, id(args, "album_id")?);
+            album_exists(db, album).await?;
+            let db = db.clone();
+            let done = tokio::spawn(async move {
+                let (id, t) = external::track(&db, client, &hash, album).await?;
+                if t.done() {
+                    // The Downloads page shows this next to its Import button.
+                    let sql = "UPDATE downloads SET message = 'Taken over; check the files before importing' WHERE id = $1 AND state = 'review'";
+                    sqlx::query(sql).bind(id).execute(&db).await?;
+                }
+                anyhow::Ok((id, t.done()))
+            });
+            let (id, finished) = done.await.map_err(|e| e.to_string())?.map_err(e)?;
+            let next = if finished { "Nothing is imported yet: call preview_import." } else { "Zuppa imports it when it finishes downloading." };
+            Ok(json!({ "download_id": id, "next": next }))
         }
         _ => official_tool(s, name, args).await,
     }
@@ -716,7 +784,8 @@ mod tests {
     fn read_only_tokens_cannot_change_anything() {
         let names: Vec<_> = allowed_tools(true).iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect();
         // A new tool must be added here on purpose before a read-only token can use it.
-        assert_eq!(names, ["list_artists", "list_albums", "list_songs", "wanted", "downloads", "calendar", "logs", "list_files", "list_review", "find_official_artist", "find_official_album", "list_releases"]);
+        assert_eq!(names, ["list_artists", "list_albums", "list_songs", "wanted", "downloads", "calendar", "logs", "list_files", "list_review", "preview_import", "list_external", "suggest_external",
+                           "preview_rename", "find_official_artist", "find_official_album", "list_releases"]);
         assert!(allowed(true, "wanted") && !allowed(true, "grab_release") && !allowed(true, "no_such_tool"));
         assert!(allowed(false, "grab_release"));
     }
@@ -761,6 +830,10 @@ mod tests {
         assert_eq!(number(&a, "none"), Ok(None));
         assert_eq!(number(&a, "big"), Err("big is too large".into()));
         assert_eq!(text(&a, "s"), Ok(Some("x".into())));
+        assert_eq!(texts(&json!({ "l": ["a", "b"] }), "l"), Ok(vec!["a".to_owned(), "b".into()]));
+        assert_eq!(texts(&a, "missing"), Ok(vec![]));
+        assert!(texts(&a, "s").is_err() && texts(&json!({ "l": [1] }), "l").is_err());
+        assert!(offset(&json!({ "offset": -1 })).is_err());
         assert_eq!(text(&a, "missing"), Ok(None));
         assert_eq!(text(&a, "n"), Err("n must be text".into()));
     }
