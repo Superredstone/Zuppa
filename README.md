@@ -165,6 +165,8 @@ Create a token under **Settings → MCP access** and point your assistant at `ht
 | `search_wanted` | Search for every wanted album in the background |
 | `list_releases`, `grab_release` | See an album's search results and download a specific one |
 | `retry_download` | Give up on a download and search for another release |
+| `list_covers`, `set_cover`, `list_photos`, `set_photo` | Pick another cover or artist photo from the ones found online |
+| `link_custom_artist` | Merge a custom artist into its official entry |
 | `add_custom_artist`, `add_custom_album`, `add_custom_song` | Add what MusicBrainz doesn't list yet |
 | `edit_custom_artist`, `edit_custom_album`, `edit_custom_song` | Change custom items |
 | `remove_custom_artist`, `remove_custom_album`, `remove_custom_song` | Remove custom items |
@@ -227,7 +229,7 @@ Config from env vars (`DATABASE_URL`, `LIBRARY_PATH`, ...); everything else in t
 - [x] **Extras:** file watching (`notify`) for manual drops into the library (finished downloads are found by polling the clients every 30s), cover art and artist photos saved into library folders that have none (or always, with a setting).
 - [x] **Custom items:** artists, albums, singles and songs added by hand before MusicBrainz lists them; they can be edited and removed, a custom album becomes the official one once a refresh finds it, and a custom artist can be linked to its official entry.
 - [x] **Release calendar:** monitored albums by month, plus an iCal feed.
-- [x] **MCP server:** AI assistants can read the library, add official artists and albums, set monitoring, search for albums, pick releases, retry downloads, and add, edit and remove custom items, with tokens that can expire or be read-only.
+- [x] **MCP server:** AI assistants can read the library, add official artists and albums, set monitoring, search for albums, pick releases, retry downloads, pick covers and artist photos, and add, edit, link and remove custom items, with tokens that can expire or be read-only.
 
 Milestones 2–4 already make Zuppa useful as a tagger/organizer without downloading.
 

@@ -198,7 +198,7 @@ async fn link(_: User, State(s): State<AppState>, Path(id): Path<i64>, Form(f): 
 
 /// Merges a custom artist into the official one `mbid`, added first if needed; returns the official artist's id.
 /// An album listed under both with the same type, title and year becomes one; the others move over as custom albums.
-async fn link_artist(db: &PgPool, id: i64, mbid: Uuid) -> anyhow::Result<i64> {
+pub(crate) async fn link_artist(db: &PgPool, id: i64, mbid: Uuid) -> anyhow::Result<i64> {
     const NOT_CUSTOM: &str = "Only custom artists can be linked to an official one.";
     const UNAVAILABLE: &str = "Could not load the official artist. Try again later.";
     let custom: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM artists WHERE id = $1 AND custom)").bind(id).fetch_one(db).await?;

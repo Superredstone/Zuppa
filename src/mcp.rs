@@ -271,6 +271,16 @@ fn tools() -> Value {
           "inputSchema": args(&[ALBUM, ("release_id", "string", "From list_releases for this album")], &["album_id", "release_id"]), "annotations": { "destructiveHint": false } },
         { "name": "retry_download", "description": "Give up on a download that is not imported yet: take it off its download client (its files stay on disk), skip that release from now on and search for another in the background. See downloads or wanted for the outcome.",
           "inputSchema": id("download_id", "Download id from downloads") },
+        { "name": "list_covers", "description": "Covers an official album can get, one per release that has one, with a url to look at. Pass a cover_id to set_cover.",
+          "inputSchema": args(&[ALBUM], &["album_id"]), "annotations": { "readOnlyHint": true } },
+        { "name": "set_cover", "description": "Use a cover from list_covers for an album. It replaces the current one, and a cover the user uploaded can't be brought back, so get their OK first. Changes the cover in Zuppa; cover files already in the album folder are only replaced if the user chose that in Settings.",
+          "inputSchema": args(&[ALBUM, ("cover_id", "string", "From list_covers for this album")], &["album_id", "cover_id"]), "annotations": { "destructiveHint": true, "idempotentHint": true } },
+        { "name": "list_photos", "description": "Photos an official artist can get, with a url to look at. Pass a url to set_photo.",
+          "inputSchema": args(&[ARTIST], &["artist_id"]), "annotations": { "readOnlyHint": true } },
+        { "name": "set_photo", "description": "Use a photo from list_photos for an artist. It replaces the current one, and a photo the user uploaded can't be brought back, so get their OK first. Changes the photo in Zuppa; photo files already in the artist folder are only replaced if the user chose that in Settings.",
+          "inputSchema": args(&[ARTIST, ("url", "string", "From list_photos for this artist; other addresses are refused")], &["artist_id", "url"]), "annotations": { "destructiveHint": true, "idempotentHint": true } },
+        { "name": "link_custom_artist", "description": "Merge a custom artist into its official entry, which is added if needed. Albums with the same type, title and year become one, the others move over as custom albums, and the custom artist is gone. Can't be undone, and many artists share a name: show the user the find_official_artist result and get their OK first. Files on disk are not changed. Returns the official artist's id.",
+          "inputSchema": args(&[ARTIST, ("artist_mbid", "string", "From find_official_artist")], &["artist_id", "artist_mbid"]), "annotations": { "destructiveHint": true } },
         { "name": "add_custom_artist", "description": "Add an artist by hand, only for one MusicBrainz doesn't list. Check list_artists first. Returns its id.",
           "inputSchema": args(&[("name", "string", "Artist name")], &["name"]), "annotations": { "destructiveHint": false } },
         { "name": "add_custom_album", "description": "Add an album, EP or single by hand to any artist, only for a release MusicBrainz doesn't list yet. Check list_albums first. It starts monitored, so from its release date Zuppa may search for it and download it automatically. Returns its id.",
@@ -543,7 +553,7 @@ async fn album_exists(db: &sqlx::PgPool, id: i64) -> Result<(), String> {
     if exists { Ok(()) } else { Err(NO_ALBUM.into()) }
 }
 
-/// Adds official items, sets monitoring, and picks and retries releases.
+/// Adds official items, sets monitoring, picks covers and photos, and picks and retries releases.
 async fn official_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, String> {
     let db = &s.db;
     let e = |e: anyhow::Error| format!("{e:#}");
@@ -646,11 +656,21 @@ async fn official_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, 
             downloads::retry_search(db, download, false).await.map_err(e)?;
             Ok(json!("Taken off the client; searching for another release."))
         }
+        "list_covers" => library::covers_overview(db, id(args, "album_id")?).await.map_err(e),
+        "set_cover" => {
+            let cover = needed(text(args, "cover_id")?, "cover_id")?.parse().map_err(|_| "cover_id must be an id from list_covers")?;
+            library::pick_cover(db, id(args, "album_id")?, cover).await.map(|()| json!("Saved.")).map_err(e)
+        }
+        "list_photos" => library::photos_overview(db, id(args, "artist_id")?).await.map_err(e),
+        "set_photo" => {
+            let url = needed(text(args, "url")?, "url")?;
+            library::pick_photo(db, id(args, "artist_id")?, &url).await.map(|()| json!("Saved.")).map_err(e)
+        }
         _ => custom_tool(s, name, args).await,
     }
 }
 
-/// Lists songs, and adds, edits and removes custom items.
+/// Lists songs, and adds, edits, links and removes custom items.
 async fn custom_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, String> {
     let db = &s.db;
     let e = |e: anyhow::Error| format!("{e:#}");
@@ -670,6 +690,13 @@ async fn custom_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, St
             let artist = id(args, "artist_id")?;
             let f = ArtistForm { name: needed(text(args, "name")?, "name")? };
             custom::update_artist(db, artist, &f).await.map(|()| json!("Saved.")).map_err(e)
+        }
+        "link_custom_artist" => {
+            let (artist, official) = (id(args, "artist_id")?, mbid(args, "artist_mbid")?);
+            // Spawned so that a client hanging up can't stop it halfway.
+            let db = db.clone();
+            let done = tokio::spawn(async move { custom::link_artist(&db, artist, official).await }).await;
+            done.map_err(|e| e.to_string())?.map(|id| json!({ "artist_id": id })).map_err(e)
         }
         "add_custom_album" => {
             let artist = id(args, "artist_id")?;
@@ -785,7 +812,7 @@ mod tests {
         let names: Vec<_> = allowed_tools(true).iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect();
         // A new tool must be added here on purpose before a read-only token can use it.
         assert_eq!(names, ["list_artists", "list_albums", "list_songs", "wanted", "downloads", "calendar", "logs", "list_files", "list_review", "preview_import", "list_external", "suggest_external",
-                           "preview_rename", "find_official_artist", "find_official_album", "list_releases"]);
+                           "preview_rename", "find_official_artist", "find_official_album", "list_releases", "list_covers", "list_photos"]);
         assert!(allowed(true, "wanted") && !allowed(true, "grab_release") && !allowed(true, "no_such_tool"));
         assert!(allowed(false, "grab_release"));
     }

@@ -323,7 +323,7 @@ pub(crate) fn image_error(m: &str) -> Response {
 }
 
 /// Checks the image and keeps it as the manual image under `key`; `Err` is the message to show.
-async fn save_manual(db: &PgPool, key: String, data: &[u8]) -> Result<Result<&'static str, &'static str>, AppError> {
+async fn save_manual(db: &PgPool, key: String, data: &[u8]) -> anyhow::Result<Result<&'static str, &'static str>> {
     if data.len() > MAX_COVER {
         return Ok(Err("The image is larger than 10 MB."));
     }
@@ -452,6 +452,10 @@ async fn write_image(db: &PgPool, dir: &std::path::Path, is_artist: bool, id: &U
     Ok(true)
 }
 
+fn release_cover(release: impl std::fmt::Display) -> String {
+    format!("https://coverartarchive.org/release/{release}/front-500")
+}
+
 /// Sets the album cover from a picked release (`choice`) or an uploaded `file`; with `write`, also replaces
 /// `cover.jpg`/`.png` in the album folders.
 async fn set_cover(_: User, State(s): State<AppState>, Path(id): Path<i64>, form: axum::extract::Multipart) -> Result<Response, AppError> {
@@ -460,7 +464,7 @@ async fn set_cover(_: User, State(s): State<AppState>, Path(id): Path<i64>, form
         (Some(d), _) => d,
         (None, Some(r)) => {
             let Ok(r) = r.parse::<Uuid>() else { return Ok(image_error("Unknown release.")) };
-            match mb::download(&format!("https://coverartarchive.org/release/{r}/front-500")).await? {
+            match mb::download(&release_cover(r)).await? {
                 Some((d, _)) => d,
                 None => return Ok(image_error("That release has no front cover.")),
             }
@@ -558,6 +562,61 @@ async fn set_photo(_: User, State(s): State<AppState>, Path(id): Path<i64>, form
         crate::notify::library_changed(&s.db);
     }
     Ok(([("HX-Redirect", format!("/artists/{id}"))], "").into_response())
+}
+
+/// The id the images of an album or artist are found by. Custom ones have none: their id is made up.
+fn official(row: Option<(Uuid, bool)>, what: &str) -> anyhow::Result<Uuid> {
+    match row {
+        Some((mbid, false)) => Ok(mbid),
+        Some(_) => anyhow::bail!("This {what} was added by hand, so there are no images to pick from. The user can upload one on its page."),
+        None => anyhow::bail!("No {what} has this {what}_id"),
+    }
+}
+
+async fn official_album(db: &PgPool, id: i64) -> anyhow::Result<Uuid> {
+    official(sqlx::query_as("SELECT mbid, custom FROM release_groups WHERE id = $1").bind(id).fetch_optional(db).await?, "album")
+}
+
+async fn official_artist(db: &PgPool, id: i64) -> anyhow::Result<Uuid> {
+    official(sqlx::query_as("SELECT mbid, custom FROM artists WHERE id = $1").bind(id).fetch_optional(db).await?, "artist")
+}
+
+/// Covers an album can get, for MCP.
+pub(crate) async fn covers_overview(db: &PgPool, id: i64) -> anyhow::Result<serde_json::Value> {
+    let covers = mb::cover_releases(&official_album(db, id).await?.to_string()).await?;
+    Ok(covers
+        .iter()
+        .map(|c| {
+            serde_json::json!({ "cover_id": c.id, "title": c.title, "release_date": c.date, "country": c.country, "url": release_cover(&c.id) })
+        })
+        .collect())
+}
+
+/// Sets one of the covers `covers_overview` lists, in Zuppa only: replacing files in the album folders takes the web page.
+pub(crate) async fn pick_cover(db: &PgPool, id: i64, cover: Uuid) -> anyhow::Result<()> {
+    let mbid = official_album(db, id).await?;
+    let listed = mb::cover_releases(&mbid.to_string()).await?.iter().any(|c| c.id.parse() == Ok(cover));
+    anyhow::ensure!(listed, "This album has no cover with this cover_id; see list_covers");
+    keep_image(db, format!("cover:{mbid}"), &release_cover(cover)).await
+}
+
+/// Photos an artist can get, for MCP.
+pub(crate) async fn photos_overview(db: &PgPool, id: i64) -> anyhow::Result<serde_json::Value> {
+    let photos = photo_candidates(&official_artist(db, id).await?).await;
+    Ok(photos.iter().map(|(kind, url)| serde_json::json!({ "kind": kind, "url": url })).collect())
+}
+
+/// Sets one of the photos `photos_overview` lists, in Zuppa only. Any other URL is refused, so the server never fetches it.
+pub(crate) async fn pick_photo(db: &PgPool, id: i64, url: &str) -> anyhow::Result<()> {
+    let mbid = official_artist(db, id).await?;
+    let listed = photo_candidates(&mbid).await.iter().any(|(_, u)| u == url);
+    anyhow::ensure!(listed, "This artist has no photo with this url; see list_photos");
+    keep_image(db, format!("artist:{mbid}"), url).await
+}
+
+async fn keep_image(db: &PgPool, key: String, url: &str) -> anyhow::Result<()> {
+    let (data, _) = mb::download(url).await?.context("That image is no longer available")?;
+    save_manual(db, key, &data).await?.map(|_| ()).map_err(anyhow::Error::msg)
 }
 
 async fn add_artist(_: User, State(s): State<AppState>, Form(f): Form<AddForm>) -> Result<Response, AppError> {
