@@ -204,6 +204,29 @@
       toast(t.dataset.toast, t.content.textContent.trim());
       t.remove();
     }));
+    // <img data-src> loads near the viewport, 3 at a time: a cover not cached yet can take seconds, and browsers
+    // allow about 6 connections per site, so more would leave none for clicks. Images that fail are removed.
+    const imageQueue = new Set();
+    let imagesLoading = 0;
+    function loadImages() {
+      for (const i of imageQueue) {
+        if (imagesLoading >= 3) return;
+        imageQueue.delete(i);
+        imageSeen.unobserve(i);
+        if (!i.isConnected) continue;
+        const done = () => { imagesLoading--; loadImages(); };
+        i.addEventListener("load", done, { once: true });
+        i.addEventListener("error", () => { i.remove(); done(); }, { once: true });
+        imagesLoading++;
+        i.src = i.dataset.src;
+      }
+    }
+    // Scrolling past an image that is still waiting takes it out of the queue.
+    const imageSeen = new IntersectionObserver(entries => {
+      entries.forEach(e => e.isIntersecting ? imageQueue.add(e.target) : imageQueue.delete(e.target));
+      loadImages();
+    }, { rootMargin: "600px" });
+    document.addEventListener("htmx:load", e => e.detail.elt.querySelectorAll("img[data-src]").forEach(i => imageSeen.observe(i)));
     // A Test click's failure is action feedback too; errors after a full-page Save stay inline.
     document.addEventListener("htmx:afterSwap", e => {
       if (e.detail.target.id !== "test-result") return;
