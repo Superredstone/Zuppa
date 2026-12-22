@@ -2693,7 +2693,7 @@ async fn apply(_: User, State(s): State<AppState>) -> Result<Response, AppError>
 
 pub(crate) fn apply_one(r: &PreviewRow) -> anyhow::Result<()> {
     use lofty::{prelude::*, tag::Tag};
-    // One at a time, so two writes of the same song can't share its temporary file.
+    // One at a time, as writes in the same folder share the name of their temporary file.
     static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let from = std::path::Path::new(&r.from);
@@ -2775,10 +2775,10 @@ fn tag_key(name: &str) -> anyhow::Result<lofty::tag::ItemKey> {
 fn save_swapped(tf: &lofty::file::TaggedFile, path: &std::path::Path) -> anyhow::Result<()> {
     use lofty::{config::WriteOptions, prelude::*, probe::Probe};
     use std::os::unix::fs::{MetadataExt, chown};
-    // After the whole name, so that x.flac and x.mp3 differ and scans, which go by extension, skip it.
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".zuppa-tmp");
-    let tmp = std::path::Path::new(&tmp);
+    // Short, as the song's name may already have the longest length, and without an extension, so scans skip it.
+    let tmp = &path.with_file_name(".zuppa-tmp");
+    // A crash can leave one, which may be read-only.
+    let _ = std::fs::remove_file(tmp);
     let res = (|| {
         std::fs::copy(path, tmp).context("copying the song")?;
         // The mode came along. Owner and group are best effort: only root may set any.
@@ -2972,6 +2972,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(root.join("a/b")).unwrap();
         std::fs::write(root.join("a/b/1.FLAC"), b"x").unwrap();
         std::fs::write(root.join("a/cover.jpg"), b"x").unwrap();
+        std::fs::write(root.join("a/.zuppa-tmp"), b"x").unwrap();
         std::fs::write(root.join("2.mp3"), b"xy").unwrap();
         let mut out = Vec::new();
         super::walk(&root, &mut out).unwrap();
@@ -3112,6 +3113,26 @@ pub(crate) mod tests {
         std::fs::remove_file(&p).unwrap();
         assert!(res.is_err());
         assert_eq!(before, after);
+    }
+
+    /// The temporary file must fit beside the longest possible name, also when a crash left one behind.
+    #[test]
+    fn apply_one_tags_the_longest_file_name() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("zuppa-long-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(format!("{}.mp3", "x".repeat(251)));
+        write_mp3(&p);
+        let leftover = dir.join(".zuppa-tmp");
+        std::fs::write(&leftover, [1; 9000]).unwrap();
+        std::fs::set_permissions(&leftover, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let tags = vec![("Title", String::new(), "New".into())];
+        let res = super::apply_one(&super::PreviewRow { from: p.to_str().unwrap().into(), to: None, tags, confidence: 1.0 });
+        let title = super::read_tags(&p).title;
+        let files = std::fs::read_dir(&dir).unwrap().count();
+        std::fs::remove_dir_all(&dir).unwrap();
+        res.unwrap();
+        assert_eq!((title.as_deref(), files), (Some("New"), 1));
     }
 
     /// A file tagged only in a secondary format keeps what it had once the primary tag is created.
