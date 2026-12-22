@@ -27,12 +27,12 @@
             <label class="radio is-block mb-2">
               <input type="radio" name="source" value="skyhook" {% if source != "musicbrainz" %}checked{% endif %}>
               SkyHook
-              <span class="help mt-0">MusicBrainz data with artist images, much faster. The metadata server run by the Lidarr project.</span>
+              <span class="help mt-0">MusicBrainz data with artist images, much faster. The metadata server run by the Lidarr project. <a href="https://opencollective.com/Lidarr#backer" target="_blank" rel="noopener">Donate to Lidarr</a></span>
             </label>
             <label class="radio is-block ml-0">
               <input type="radio" name="source" value="musicbrainz" {% if source == "musicbrainz" %}checked{% endif %}>
               MusicBrainz
-              <span class="help mt-0">Official API, limited to one request per second. Images come from Wikidata.</span>
+              <span class="help mt-0">Official API, limited to one request per second. Images come from Wikidata. <a href="https://metabrainz.org/donate" target="_blank" rel="noopener">Donate to MetaBrainz</a></span>
             </label>
           </div>
         </div>
