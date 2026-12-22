@@ -11,7 +11,12 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{AppError, AppState, auth::User, render};
+use crate::{
+    AppError, AppState,
+    auth::User,
+    custom::{self, AlbumForm, ArtistForm, SongForm},
+    render,
+};
 
 const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -164,23 +169,149 @@ fn tools() -> Value {
     let id = |key: &str, what: &str| {
         json!({ "type": "object", "properties": { key: { "type": "integer", "description": what } }, "required": [key] })
     };
+    // A custom-item tool: (name, type, description) per argument.
+    let args = |props: &[(&str, &str, &str)], required: &[&str]| {
+        let props: serde_json::Map<String, Value> =
+            props.iter().map(|(n, t, d)| (n.to_string(), json!({ "type": t, "description": d }))).collect();
+        json!({ "type": "object", "properties": props, "required": required })
+    };
+    const ARTIST: (&str, &str, &str) = ("artist_id", "integer", "Artist id from list_artists");
+    const ALBUM: (&str, &str, &str) = ("album_id", "integer", "Album id from list_albums");
+    const TYPE: (&str, &str, &str) = ("type", "string", "Album, EP or Single");
+    const DATE: (&str, &str, &str) = ("release_date", "string", "YYYY-MM-DD");
+    const LENGTH: (&str, &str, &str) = ("length", "string", "minutes:seconds, like 3:05; empty for unknown");
     json!([
-        { "name": "list_artists", "description": "Artists in Zuppa with album, monitored and wanted counts.", "inputSchema": none },
-        { "name": "list_albums", "description": "An artist's albums: id, title, type, release date, monitored, file count.", "inputSchema": id("artist_id", "Artist id from list_artists") },
+        { "name": "list_artists", "description": "Artists in Zuppa with album, monitored and wanted counts. `custom` ones were added by hand.", "inputSchema": none },
+        { "name": "list_albums", "description": "An artist's albums: id, title, type, release date, monitored, file count. `custom` ones were added by hand.", "inputSchema": id("artist_id", "Artist id from list_artists") },
+        { "name": "list_songs", "description": "An album's tracklist: disc, number, title, length. `custom` ones were added by hand.", "inputSchema": args(&[ALBUM], &["album_id"]), "annotations": { "readOnlyHint": true } },
         { "name": "wanted", "description": "Monitored, released albums with no files yet.", "inputSchema": none },
         { "name": "downloads", "description": "The 50 most recent downloads with their state and message.", "inputSchema": none },
         { "name": "search_album", "description": "Search indexers for an album now and send the best result to a download client.", "inputSchema": id("album_id", "Album id from list_albums or wanted") },
+        { "name": "add_custom_artist", "description": "Add an artist by hand, only for one MusicBrainz doesn't list. Check list_artists first. Returns its id.",
+          "inputSchema": args(&[("name", "string", "Artist name")], &["name"]), "annotations": { "destructiveHint": false } },
+        { "name": "add_custom_album", "description": "Add an album, EP or single by hand to any artist, only for a release MusicBrainz doesn't list yet. Check list_albums first. It starts monitored, so from its release date Zuppa may search for it and download it automatically. Returns its id.",
+          "inputSchema": args(&[ARTIST, ("title", "string", "Album title"), TYPE, DATE], &["artist_id", "title", "type", "release_date"]), "annotations": { "destructiveHint": false } },
+        { "name": "add_custom_song", "description": "Add one song to any album's tracklist. Check list_songs first.",
+          "inputSchema": args(&[ALBUM, ("number", "integer", "Track number"), ("title", "string", "Song title"), ("disc", "integer", "Disc number, 1 if left out"), LENGTH], &["album_id", "number", "title"]), "annotations": { "destructiveHint": false } },
+        { "name": "edit_custom_artist", "description": "Rename a custom artist. Files on disk keep their names until the user applies the change on Zuppa's Rename page.",
+          "inputSchema": args(&[ARTIST, ("name", "string", "New name")], &["artist_id", "name"]) },
+        { "name": "edit_custom_album", "description": "Change a custom album; what is left out stays as it is. Files on disk keep their names until the user applies the change on Zuppa's Rename page.",
+          "inputSchema": args(&[ALBUM, ("title", "string", "New title"), TYPE, DATE], &["album_id"]) },
+        { "name": "edit_custom_song", "description": "Change a custom song, found by its current disc and number; what is left out stays as it is.",
+          "inputSchema": args(&[ALBUM, ("disc", "integer", "Current disc number"), ("number", "integer", "Current track number"), ("title", "string", "New title"), LENGTH,
+                                ("new_disc", "integer", "Disc to move it to"), ("new_number", "integer", "Track number to move it to")], &["album_id", "disc", "number"]) },
     ])
+}
+
+/// A required id argument.
+fn id(args: &Value, key: &str) -> Result<i64, String> {
+    match &args[key] {
+        Value::Null => Err(format!("{key} is required")),
+        v => v.as_i64().ok_or_else(|| format!("{key} must be a whole number")),
+    }
+}
+
+/// An optional disc or track number.
+fn number(args: &Value, key: &str) -> Result<Option<i32>, String> {
+    if args[key].is_null() {
+        return Ok(None);
+    }
+    i32::try_from(id(args, key)?).map(Some).map_err(|_| format!("{key} is too large"))
+}
+
+fn text(args: &Value, key: &str) -> Result<Option<String>, String> {
+    match &args[key] {
+        Value::Null => Ok(None),
+        v => v.as_str().map(|t| Some(t.to_owned())).ok_or_else(|| format!("{key} must be text")),
+    }
+}
+
+fn needed<T>(value: Option<T>, key: &str) -> Result<T, String> {
+    value.ok_or_else(|| format!("{key} is required"))
+}
+
+/// Refuses an edit that names none of its editable arguments (e.g. a misspelled one), instead of reporting success.
+fn changes(args: &Value, keys: &[&str]) -> Result<(), String> {
+    if keys.iter().any(|k| !args[*k].is_null()) { Ok(()) } else { Err(format!("Give at least one of: {}", keys.join(", "))) }
+}
+
+/// Lists songs, and adds, edits and removes custom items.
+async fn custom_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, String> {
+    let db = &s.db;
+    let e = |e: anyhow::Error| format!("{e:#}");
+    match name {
+        "list_songs" => {
+            let album = id(args, "album_id")?;
+            custom::load_tracklist(db, album).await.map_err(e)?;
+            rows(s, "SELECT disc, position AS number, title, custom,
+                       (length_ms / 60000) || ':' || lpad((length_ms / 1000 % 60)::text, 2, '0') AS length
+                     FROM tracks WHERE release_group_id = $1 ORDER BY disc, position", Some(album)).await
+        }
+        "add_custom_artist" => {
+            let f = ArtistForm { name: needed(text(args, "name")?, "name")? };
+            custom::create_artist(db, &f).await.map(|id| json!({ "artist_id": id })).map_err(e)
+        }
+        "edit_custom_artist" => {
+            let artist = id(args, "artist_id")?;
+            let f = ArtistForm { name: needed(text(args, "name")?, "name")? };
+            custom::update_artist(db, artist, &f).await.map(|()| json!("Saved.")).map_err(e)
+        }
+        "add_custom_album" => {
+            let artist = id(args, "artist_id")?;
+            let f = AlbumForm {
+                title: needed(text(args, "title")?, "title")?,
+                kind: needed(text(args, "type")?, "type")?,
+                date: needed(text(args, "release_date")?, "release_date")?,
+            };
+            custom::create_album(db, artist, &f).await.map(|id| json!({ "album_id": id })).map_err(e)
+        }
+        "edit_custom_album" => {
+            let album = id(args, "album_id")?;
+            changes(args, &["title", "type", "release_date"])?;
+            let now = custom::album(db, album).await.map_err(e)?;
+            let f = AlbumForm {
+                title: text(args, "title")?.unwrap_or(now.title),
+                kind: text(args, "type")?.unwrap_or(now.kind),
+                date: text(args, "release_date")?.unwrap_or(now.date),
+            };
+            custom::update_album(db, album, &f).await.map(|()| json!("Saved.")).map_err(e)
+        }
+        "add_custom_song" => {
+            let album = id(args, "album_id")?;
+            let f = SongForm {
+                disc: number(args, "disc")?.unwrap_or(1),
+                position: needed(number(args, "number")?, "number")?,
+                title: needed(text(args, "title")?, "title")?,
+                length: text(args, "length")?.unwrap_or_default(),
+            };
+            custom::create_song(db, album, &f).await.map(|()| json!({ "disc": f.disc, "number": f.position })).map_err(e)
+        }
+        "edit_custom_song" => {
+            let album = id(args, "album_id")?;
+            let at = (needed(number(args, "disc")?, "disc")?, needed(number(args, "number")?, "number")?);
+            changes(args, &["title", "length", "new_disc", "new_number"])?;
+            let songs = custom::songs(db, album).await.map_err(|e| e.to_string())?;
+            let now = songs.into_iter().find(|c| (c.disc, c.position) == at).ok_or(custom::NOT_CUSTOM_SONG)?;
+            let f = SongForm {
+                disc: number(args, "new_disc")?.unwrap_or(now.disc),
+                position: number(args, "new_number")?.unwrap_or(now.position),
+                length: text(args, "length")?.unwrap_or_else(|| now.length()),
+                title: text(args, "title")?.unwrap_or(now.title),
+            };
+            custom::update_song(db, album, at, &f).await.map(|()| json!("Saved.")).map_err(e)
+        }
+        _ => Err(format!("Unknown tool: {name}")),
+    }
 }
 
 /// Runs a tool; failures come back as `isError` results so the model sees them.
 async fn call(s: &AppState, name: &str, args: &Value) -> Value {
     let out = match name {
-        "list_artists" => rows(s, "SELECT a.id, a.name, count(r.id) AS albums, count(r.id) FILTER (WHERE r.monitored) AS monitored,
+        "list_artists" => rows(s, "SELECT a.id, a.name, a.custom, count(r.id) AS albums, count(r.id) FILTER (WHERE r.monitored) AS monitored,
                    count(r.id) FILTER (WHERE r.monitored AND NOT EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id)) AS wanted
                  FROM artists a LEFT JOIN release_groups r ON r.artist_id = a.id GROUP BY a.id ORDER BY a.sort_name", None).await,
         "list_albums" => match args["artist_id"].as_i64() {
-            Some(a) => rows(s, "SELECT r.id, r.title, r.primary_type, r.first_release_date, r.monitored,
+            Some(a) => rows(s, "SELECT r.id, r.title, r.primary_type, r.first_release_date, r.monitored, r.custom,
                        (SELECT count(*) FROM files f WHERE f.release_group_id = r.id) AS files
                      FROM release_groups r WHERE r.artist_id = $1 ORDER BY r.first_release_date", Some(a)).await,
             None => Err("artist_id is required".into()),
@@ -200,7 +331,7 @@ async fn call(s: &AppState, name: &str, args: &Value) -> Value {
                 .map(|_| json!("Search finished; call wanted or downloads to see the outcome.")),
             None => Err("album_id is required".into()),
         },
-        _ => Err(format!("Unknown tool: {name}")),
+        _ => custom_tool(s, name, args).await,
     };
     match out {
         Ok(v) => json!({ "content": [{ "type": "text", "text": v.to_string() }] }),
@@ -221,10 +352,37 @@ async fn rows(s: &AppState, sql: &str, arg: Option<i64>) -> Result<Value, String
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn tools_have_schemas() {
-        for t in super::tools().as_array().unwrap() {
-            assert_eq!(t["inputSchema"]["type"], "object", "{}", t["name"]);
+        for t in tools().as_array().unwrap() {
+            let schema = &t["inputSchema"];
+            assert_eq!(schema["type"], "object", "{}", t["name"]);
+            for r in schema["required"].as_array().into_iter().flatten() {
+                assert!(schema["properties"].get(r.as_str().unwrap()).is_some(), "{} requires unknown {r}", t["name"]);
+            }
         }
+    }
+
+    #[test]
+    fn arguments_are_checked() {
+        let a = json!({ "n": 3, "s": "x", "none": null, "text_number": "3", "half": 1.5, "big": 3_000_000_000_i64 });
+        assert_eq!(id(&a, "n"), Ok(3));
+        assert_eq!(id(&a, "missing"), Err("missing is required".into()));
+        for bad in ["text_number", "half"] {
+            assert_eq!(id(&a, bad), Err(format!("{bad} must be a whole number")));
+        }
+        assert_eq!(number(&a, "none"), Ok(None));
+        assert_eq!(number(&a, "big"), Err("big is too large".into()));
+        assert_eq!(text(&a, "s"), Ok(Some("x".into())));
+        assert_eq!(text(&a, "missing"), Ok(None));
+        assert_eq!(text(&a, "n"), Err("n must be text".into()));
+    }
+
+    #[test]
+    fn edits_need_something_to_change() {
+        assert!(changes(&json!({ "album_id": 1, "title": "x" }), &["title", "type"]).is_ok());
+        assert_eq!(changes(&json!({ "album_id": 1, "name": "x", "title": null }), &["title", "type"]), Err("Give at least one of: title, type".into()));
     }
 }

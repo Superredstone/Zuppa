@@ -51,8 +51,31 @@ fn length_ms(s: &str) -> Result<Option<i32>, &'static str> {
         .ok_or("Write the length as minutes:seconds, like 3:05.")
 }
 
-fn hx_redirect(to: String) -> Response {
-    ([("HX-Redirect", to)], "").into_response()
+/// A request turned down for a reason the user can act on; other errors are failures.
+#[derive(Debug)]
+struct Refused(&'static str);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+fn refuse<T>(why: &'static str) -> anyhow::Result<T> {
+    Err(Refused(why).into())
+}
+
+/// Answers a form: the page to go to, or the refusal shown inside the dialog.
+fn answer(r: anyhow::Result<String>) -> Result<Response, AppError> {
+    match r {
+        Ok(to) => Ok(([("HX-Redirect", to)], "").into_response()),
+        Err(e) => match e.downcast_ref::<Refused>() {
+            Some(Refused(why)) => Ok(image_error(why)),
+            None => Err(e.into()),
+        },
+    }
 }
 
 /// Marks an image as looked up and missing, so it is never requested; an uploaded one replaces it.
@@ -62,13 +85,13 @@ async fn no_image(tx: &mut sqlx::PgConnection, key: String) -> Result<(), sqlx::
 }
 
 #[derive(Deserialize)]
-struct ArtistForm {
-    name: String,
+pub(crate) struct ArtistForm {
+    pub(crate) name: String,
 }
 
-/// The checked name, or the message to show; `except` is the artist being edited (0 for a new one).
-async fn check_artist<'a>(db: &PgPool, except: i64, f: &'a ArtistForm) -> Result<Result<&'a str, &'static str>, sqlx::Error> {
-    let Some(name) = required(&f.name) else { return Ok(Err("Enter a name.")) };
+/// The checked name; `except` is the artist being edited (0 for a new one).
+async fn check_artist<'a>(db: &PgPool, except: i64, f: &'a ArtistForm) -> anyhow::Result<&'a str> {
+    let Some(name) = required(&f.name) else { return refuse("Enter a name.") };
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM artists WHERE id <> $2 AND norm_name(name) = norm_name($1) AND norm_name($1) <> '')",
     )
@@ -76,16 +99,18 @@ async fn check_artist<'a>(db: &PgPool, except: i64, f: &'a ArtistForm) -> Result
     .bind(except)
     .fetch_one(db)
     .await?;
-    Ok(if exists { Err("An artist with this name is already in your library.") } else { Ok(name) })
+    if exists { refuse("An artist with this name is already in your library.") } else { Ok(name) }
 }
 
 async fn add_artist(_: User, State(s): State<AppState>, Form(f): Form<ArtistForm>) -> Result<Response, AppError> {
-    let name = match check_artist(&s.db, 0, &f).await? {
-        Ok(n) => n,
-        Err(e) => return Ok(image_error(e)),
-    };
+    answer(create_artist(&s.db, &f).await.map(|id| format!("/artists/{id}")))
+}
+
+/// Returns the new artist's id.
+pub(crate) async fn create_artist(db: &PgPool, f: &ArtistForm) -> anyhow::Result<i64> {
+    let name = check_artist(db, 0, f).await?;
     let mbid = Uuid::new_v4();
-    let mut tx = s.db.begin().await?;
+    let mut tx = db.begin().await?;
     let id: i64 = sqlx::query_scalar("INSERT INTO artists (mbid, name, sort_name, custom) VALUES ($1, $2, $2, true) RETURNING id")
         .bind(mbid)
         .bind(name)
@@ -93,8 +118,8 @@ async fn add_artist(_: User, State(s): State<AppState>, Form(f): Form<ArtistForm
         .await?;
     no_image(&mut tx, format!("artist:{mbid}")).await?;
     tx.commit().await?;
-    match_files(&s.db).await?;
-    Ok(hx_redirect(format!("/artists/{id}")))
+    match_files(db).await?;
+    Ok(id)
 }
 
 /// Keeps the accepted file matches of these albums through a rename: most were found by the old name.
@@ -112,37 +137,37 @@ async fn pin_files(tx: &mut sqlx::PgConnection, albums: &[i64], below: f32) -> R
 }
 
 async fn edit_artist(_: User, State(s): State<AppState>, Path(id): Path<i64>, Form(f): Form<ArtistForm>) -> Result<Response, AppError> {
-    let name = match check_artist(&s.db, id, &f).await? {
-        Ok(n) => n,
-        Err(e) => return Ok(image_error(e)),
-    };
-    let below = review_below(&s.db).await?;
-    let mut tx = s.db.begin().await?;
+    answer(update_artist(&s.db, id, &f).await.map(|()| format!("/artists/{id}")))
+}
+
+pub(crate) async fn update_artist(db: &PgPool, id: i64, f: &ArtistForm) -> anyhow::Result<()> {
+    let name = check_artist(db, id, f).await?;
+    let below = review_below(db).await?;
+    let mut tx = db.begin().await?;
     let done = sqlx::query("UPDATE artists SET name = $2, sort_name = $2 WHERE id = $1 AND custom").bind(id).bind(name).execute(&mut *tx).await?;
     if done.rows_affected() == 0 {
-        return Ok(image_error("Only custom artists can be edited."));
+        return refuse("Only custom artists can be edited.");
     }
     let albums: Vec<i64> = sqlx::query_scalar("SELECT id FROM release_groups WHERE artist_id = $1").bind(id).fetch_all(&mut *tx).await?;
     pin_files(&mut tx, &albums, below).await?;
     tx.commit().await?;
-    match_files(&s.db).await?;
-    Ok(hx_redirect(format!("/artists/{id}")))
+    Ok(match_files(db).await?)
 }
 
-#[derive(Deserialize)]
-struct AlbumForm {
-    title: String,
-    kind: String,
-    date: String,
+#[derive(Deserialize, sqlx::FromRow)]
+pub(crate) struct AlbumForm {
+    pub(crate) title: String,
+    pub(crate) kind: String,
+    pub(crate) date: String,
 }
 
-/// The checked title and date, or the message to show; `except` is the album being edited (0 for a new one).
-async fn check_album<'a>(db: &PgPool, artist: i64, except: i64, f: &'a AlbumForm) -> Result<Result<(&'a str, String), &'static str>, sqlx::Error> {
-    let Some(title) = required(&f.title) else { return Ok(Err("Enter a title.")) };
+/// The checked title and date; `except` is the album being edited (0 for a new one).
+async fn check_album<'a>(db: &PgPool, artist: i64, except: i64, f: &'a AlbumForm) -> anyhow::Result<(&'a str, String)> {
+    let Some(title) = required(&f.title) else { return refuse("Enter a title.") };
     if !TYPES.contains(&f.kind.as_str()) {
-        return Ok(Err("Pick a type."));
+        return refuse("Pick a type: Album, EP or Single.");
     }
-    let Some(date) = release_date(&f.date) else { return Ok(Err("Enter the release date.")) };
+    let Some(date) = release_date(&f.date) else { return refuse("Enter the release date as YYYY-MM-DD.") };
     // The year keeps a second self-titled album possible; an undated one may be the same album.
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM release_groups WHERE artist_id = $1 AND id <> $5 AND primary_type = $3
@@ -155,17 +180,22 @@ async fn check_album<'a>(db: &PgPool, artist: i64, except: i64, f: &'a AlbumForm
     .bind(except)
     .fetch_one(db)
     .await?;
-    Ok(if exists { Err("This artist already has that album.") } else { Ok((title, date)) })
+    if exists { refuse("This artist already has that album.") } else { Ok((title, date)) }
 }
 
-/// Adds a monitored album to any artist.
 async fn add_album(_: User, State(s): State<AppState>, Path(artist): Path<i64>, Form(f): Form<AlbumForm>) -> Result<Response, AppError> {
-    let (title, date) = match check_album(&s.db, artist, 0, &f).await? {
-        Ok(c) => c,
-        Err(e) => return Ok(image_error(e)),
-    };
+    answer(create_album(&s.db, artist, &f).await.map(|id| format!("/albums/{id}")))
+}
+
+/// Adds a monitored album to any artist; returns its id.
+pub(crate) async fn create_album(db: &PgPool, artist: i64, f: &AlbumForm) -> anyhow::Result<i64> {
+    let known: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM artists WHERE id = $1)").bind(artist).fetch_one(db).await?;
+    if !known {
+        return refuse("There is no artist with this id.");
+    }
+    let (title, date) = check_album(db, artist, 0, f).await?;
     let mbid = Uuid::new_v4();
-    let mut tx = s.db.begin().await?;
+    let mut tx = db.begin().await?;
     // tracks_fetched: there is no tracklist to ask a source for.
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO release_groups (mbid, artist_id, title, primary_type, first_release_date, monitored, tracks_fetched, custom)
@@ -180,21 +210,32 @@ async fn add_album(_: User, State(s): State<AppState>, Path(artist): Path<i64>, 
     .await?;
     no_image(&mut tx, format!("cover:{mbid}")).await?;
     tx.commit().await?;
-    match_files(&s.db).await?;
-    Ok(hx_redirect(format!("/albums/{id}")))
+    match_files(db).await?;
+    Ok(id)
 }
 
 async fn edit_album(_: User, State(s): State<AppState>, Path(id): Path<i64>, Form(f): Form<AlbumForm>) -> Result<Response, AppError> {
-    const OFFICIAL: &str = "This album can't be edited: it is now an official one, or was removed. Reload the page.";
+    answer(update_album(&s.db, id, &f).await.map(|()| format!("/albums/{id}")))
+}
+
+const NOT_CUSTOM_ALBUM: &str = "Only custom albums can be changed: this one is official or was removed.";
+
+/// A custom album's current values.
+pub(crate) async fn album(db: &PgPool, id: i64) -> anyhow::Result<AlbumForm> {
+    sqlx::query_as("SELECT title, primary_type AS kind, first_release_date AS date FROM release_groups WHERE id = $1 AND custom")
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+        .map_or_else(|| refuse(NOT_CUSTOM_ALBUM), Ok)
+}
+
+pub(crate) async fn update_album(db: &PgPool, id: i64, f: &AlbumForm) -> anyhow::Result<()> {
     let current: Option<(i64, String)> =
-        sqlx::query_as("SELECT artist_id, title FROM release_groups WHERE id = $1 AND custom").bind(id).fetch_optional(&s.db).await?;
-    let Some((artist, old)) = current else { return Ok(image_error(OFFICIAL)) };
-    let (title, date) = match check_album(&s.db, artist, id, &f).await? {
-        Ok(c) => c,
-        Err(e) => return Ok(image_error(e)),
-    };
-    let below = review_below(&s.db).await?;
-    let mut tx = s.db.begin().await?;
+        sqlx::query_as("SELECT artist_id, title FROM release_groups WHERE id = $1 AND custom").bind(id).fetch_optional(db).await?;
+    let Some((artist, old)) = current else { return refuse(NOT_CUSTOM_ALBUM) };
+    let (title, date) = check_album(db, artist, id, f).await?;
+    let below = review_below(db).await?;
+    let mut tx = db.begin().await?;
     // `custom` again: a refresh may have made it official since.
     let done = sqlx::query("UPDATE release_groups SET title = $2, primary_type = $3, first_release_date = $4 WHERE id = $1 AND custom")
         .bind(id)
@@ -204,14 +245,13 @@ async fn edit_album(_: User, State(s): State<AppState>, Path(id): Path<i64>, For
         .execute(&mut *tx)
         .await?;
     if done.rows_affected() == 0 {
-        return Ok(image_error(OFFICIAL));
+        return refuse(NOT_CUSTOM_ALBUM);
     }
     if old != title {
         pin_files(&mut tx, &[id], below).await?;
     }
     tx.commit().await?;
-    match_files(&s.db).await?;
-    Ok(hx_redirect(format!("/albums/{id}")))
+    Ok(match_files(db).await?)
 }
 
 /// Removes a custom album; its files stay on disk and become unmatched.
@@ -225,23 +265,23 @@ async fn remove_album(_: User, State(s): State<AppState>, Path(id): Path<i64>) -
 }
 
 #[derive(Deserialize)]
-struct SongForm {
-    disc: i32,
-    position: i32,
-    title: String,
-    length: String,
+pub(crate) struct SongForm {
+    pub(crate) disc: i32,
+    pub(crate) position: i32,
+    pub(crate) title: String,
+    pub(crate) length: String,
 }
 
 const SONG_TAKEN: &str = "That disc and number is already used.";
 
 impl SongForm {
-    /// The checked title and length, or the message to show.
-    fn check(&self) -> Result<(&str, Option<i32>), &'static str> {
-        let title = required(&self.title).ok_or("Enter a title.")?;
+    /// The checked title and length.
+    fn check(&self) -> anyhow::Result<(&str, Option<i32>)> {
+        let Some(title) = required(&self.title) else { return refuse("Enter a title.") };
         if self.disc < 1 || self.position < 1 {
-            return Err("Disc and number start at 1.");
+            return refuse("Disc and number start at 1.");
         }
-        Ok((title, length_ms(&self.length)?))
+        Ok((title, length_ms(&self.length).map_err(Refused)?))
     }
 }
 
@@ -264,18 +304,26 @@ pub(crate) async fn songs(db: &PgPool, album: i64) -> Result<Vec<Song>, sqlx::Er
     sqlx::query_as("SELECT disc, position, title, length_ms FROM tracks WHERE release_group_id = $1 AND custom").bind(album).fetch_all(db).await
 }
 
-/// Adds a song to any album's tracklist.
 async fn add_song(_: User, State(s): State<AppState>, Path(id): Path<i64>, Form(f): Form<SongForm>) -> Result<Response, AppError> {
-    let (title, length) = match f.check() {
-        Ok(c) => c,
-        Err(e) => return Ok(image_error(e)),
-    };
-    let mbid: String = sqlx::query_scalar("SELECT mbid::text FROM release_groups WHERE id = $1").bind(id).fetch_one(&s.db).await?;
-    // The official songs first, so a number they use is refused here instead of hiding the official one later.
-    if let Err(e) = cached_tracklist(&s.db, id, &mbid).await {
+    answer(create_song(&s.db, id, &f).await.map(|()| format!("/albums/{id}")))
+}
+
+/// Stores the album's official tracklist if that hasn't happened yet.
+pub(crate) async fn load_tracklist(db: &PgPool, album: i64) -> anyhow::Result<()> {
+    let mbid: Option<String> = sqlx::query_scalar("SELECT mbid::text FROM release_groups WHERE id = $1").bind(album).fetch_optional(db).await?;
+    let Some(mbid) = mbid else { return refuse("There is no album with this id.") };
+    if let Err(e) = cached_tracklist(db, album, &mbid).await {
         tracing::warn!("tracklist for {mbid}: {e:#}");
-        return Ok(image_error("Could not load the album's tracklist. Try again later."));
+        return refuse("Could not load the album's tracklist. Try again later.");
     }
+    Ok(())
+}
+
+/// Adds a song to any album's tracklist.
+pub(crate) async fn create_song(db: &PgPool, id: i64, f: &SongForm) -> anyhow::Result<()> {
+    let (title, length) = f.check()?;
+    // The official songs first, so a number they use is refused here instead of hiding the official one later.
+    load_tracklist(db, id).await?;
     let added = sqlx::query(
         "INSERT INTO tracks (release_group_id, disc, position, title, recording_id, length_ms, custom)
          VALUES ($1, $2, $3, $4, $5, $6, true) ON CONFLICT DO NOTHING",
@@ -286,13 +334,10 @@ async fn add_song(_: User, State(s): State<AppState>, Path(id): Path<i64>, Form(
     .bind(title)
     .bind(Uuid::new_v4().to_string())
     .bind(length)
-    .execute(&s.db)
+    .execute(db)
     .await?
     .rows_affected();
-    if added == 0 {
-        return Ok(image_error(SONG_TAKEN));
-    }
-    Ok(hx_redirect(format!("/albums/{id}")))
+    if added == 0 { refuse(SONG_TAKEN) } else { Ok(()) }
 }
 
 async fn edit_song(
@@ -301,27 +346,31 @@ async fn edit_song(
     Path((id, disc, position)): Path<(i64, i32, i32)>,
     Form(f): Form<SongForm>,
 ) -> Result<Response, AppError> {
-    let (title, length) = match f.check() {
-        Ok(c) => c,
-        Err(e) => return Ok(image_error(e)),
-    };
+    answer(update_song(&s.db, id, (disc, position), &f).await.map(|()| format!("/albums/{id}")))
+}
+
+pub(crate) const NOT_CUSTOM_SONG: &str = "Only custom songs can be changed: this one is official or was removed.";
+
+/// Saves the custom song now at `at` (disc, number).
+pub(crate) async fn update_song(db: &PgPool, album: i64, at: (i32, i32), f: &SongForm) -> anyhow::Result<()> {
+    let (title, length) = f.check()?;
     let done = sqlx::query(
         "UPDATE tracks SET disc = $4, position = $5, title = $6, length_ms = $7
          WHERE release_group_id = $1 AND disc = $2 AND position = $3 AND custom",
     )
-    .bind(id)
-    .bind(disc)
-    .bind(position)
+    .bind(album)
+    .bind(at.0)
+    .bind(at.1)
     .bind(f.disc)
     .bind(f.position)
     .bind(title)
     .bind(length)
-    .execute(&s.db)
+    .execute(db)
     .await;
     match done {
-        Ok(d) if d.rows_affected() == 0 => Ok(image_error("This song can't be edited: it was removed or replaced by the official tracklist. Reload the page.")),
-        Ok(_) => Ok(hx_redirect(format!("/albums/{id}"))),
-        Err(sqlx::Error::Database(e)) if e.is_unique_violation() => Ok(image_error(SONG_TAKEN)),
+        Ok(d) if d.rows_affected() == 0 => refuse(NOT_CUSTOM_SONG),
+        Ok(_) => Ok(()),
+        Err(sqlx::Error::Database(e)) if e.is_unique_violation() => refuse(SONG_TAKEN),
         Err(e) => Err(e.into()),
     }
 }
