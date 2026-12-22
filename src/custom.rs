@@ -254,14 +254,50 @@ pub(crate) async fn update_album(db: &PgPool, id: i64, f: &AlbumForm) -> anyhow:
     Ok(match_files(db).await?)
 }
 
-/// Removes a custom album; its files stay on disk and become unmatched.
+/// The page asks before removing, so this also drops a download in progress.
 async fn remove_album(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
-    let artist: Option<i64> =
-        sqlx::query_scalar("DELETE FROM release_groups WHERE id = $1 AND custom RETURNING artist_id").bind(id).fetch_optional(&s.db).await?;
-    if artist.is_some() {
-        match_files(&s.db).await?;
-    }
+    let artist = delete_album(&s.db, id, true).await?;
     Ok(Redirect::to(&artist.map_or(format!("/albums/{id}"), |a| format!("/artists/{a}"))).into_response())
+}
+
+/// Removes a custom album, without `force` only if no download of it is unfinished; returns its artist, None if
+/// nothing was removed. Its files stay on disk and become unmatched.
+async fn delete_album(db: &PgPool, id: i64, force: bool) -> anyhow::Result<Option<i64>> {
+    let artist = sqlx::query_scalar(
+        "DELETE FROM release_groups r WHERE id = $1 AND custom
+           AND ($2 OR NOT EXISTS (SELECT 1 FROM downloads d WHERE d.release_group_id = r.id AND d.state NOT IN ('imported', 'failed')))
+         RETURNING artist_id",
+    )
+    .bind(id)
+    .bind(force)
+    .fetch_optional(db)
+    .await?;
+    if artist.is_some() {
+        match_files(db).await?;
+    }
+    Ok(artist)
+}
+
+/// For callers that can't ask the user first.
+pub(crate) async fn delete_idle_album(db: &PgPool, id: i64) -> anyhow::Result<()> {
+    if delete_album(db, id, false).await?.is_some() {
+        return Ok(());
+    }
+    album(db, id).await?;
+    refuse("This album has a download that is running or waiting for the user. Finish or remove it on the Downloads page first.")
+}
+
+/// For callers that can't ask the user first: only an artist without albums goes.
+pub(crate) async fn delete_empty_artist(db: &PgPool, id: i64) -> anyhow::Result<()> {
+    let done = sqlx::query("DELETE FROM artists a WHERE id = $1 AND custom AND NOT EXISTS (SELECT 1 FROM release_groups r WHERE r.artist_id = a.id)")
+        .bind(id)
+        .execute(db)
+        .await?;
+    if done.rows_affected() > 0 {
+        return Ok(());
+    }
+    let custom: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM artists WHERE id = $1 AND custom)").bind(id).fetch_one(db).await?;
+    refuse(if custom { "This artist still has albums. Remove them first." } else { "Only custom artists can be removed." })
 }
 
 #[derive(Deserialize)]
@@ -375,15 +411,20 @@ pub(crate) async fn update_song(db: &PgPool, album: i64, at: (i32, i32), f: &Son
     }
 }
 
-/// Takes a custom song off the tracklist; its file stays.
 async fn remove_song(_: User, State(s): State<AppState>, Path((id, disc, position)): Path<(i64, i32, i32)>) -> Result<Response, AppError> {
-    sqlx::query("DELETE FROM tracks WHERE release_group_id = $1 AND disc = $2 AND position = $3 AND custom")
-        .bind(id)
-        .bind(disc)
-        .bind(position)
-        .execute(&s.db)
-        .await?;
+    delete_song(&s.db, id, (disc, position)).await?;
     Ok(Redirect::to(&format!("/albums/{id}")).into_response())
+}
+
+/// Takes the custom song at `at` (disc, number) off the tracklist, false if there is none; its file stays.
+pub(crate) async fn delete_song(db: &PgPool, album: i64, at: (i32, i32)) -> Result<bool, sqlx::Error> {
+    let done = sqlx::query("DELETE FROM tracks WHERE release_group_id = $1 AND disc = $2 AND position = $3 AND custom")
+        .bind(album)
+        .bind(at.0)
+        .bind(at.1)
+        .execute(db)
+        .await?;
+    Ok(done.rows_affected() > 0)
 }
 
 #[cfg(test)]
