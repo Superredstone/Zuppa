@@ -1,7 +1,7 @@
 <div class="box p-3 mb-2 wanted-row" data-cat="{{ i.cat }}" data-text="{{ i.text() }}">
   <div class="is-flex is-flex-wrap-wrap is-align-items-center is-gap-2">
     <a href="/albums/{{ i.id }}-{{ crate::library::slug(i.title) }}" class="is-flex-shrink-0">
-      <figure class="image is-64x64"><img src="/covers/{{ i.mbid }}" alt="" loading="lazy" onerror="this.remove()"></figure>
+      <figure class="image is-64x64"><img data-src="/covers/{{ i.mbid }}" alt=""></figure>
     </a>
     <div class="wanted-info">
       <p><a class="has-text-weight-semibold" href="/albums/{{ i.id }}-{{ crate::library::slug(i.title) }}">{{ i.title }}</a>{% if !i.year.is_empty() %} <span class="has-text-grey">· {{ i.year }}</span>{% endif %}</p>

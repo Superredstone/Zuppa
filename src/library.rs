@@ -172,11 +172,16 @@ struct AddForm {
 /// Name and albums come from MusicBrainz, not the form.
 /// Artist photo, fetched once and kept in `images`; 404 so the `<img>` hides itself.
 async fn artist_image(_: User, headers: axum::http::HeaderMap, State(s): State<AppState>, Path(mbid): Path<Uuid>) -> Result<Response, AppError> {
-    cached_image(&headers, load_photo(&s.db, &mbid).await?)
+    cached_image(&headers, detached(async move { load_photo(&s.db, &mbid).await }).await?)
 }
 
 async fn album_cover(_: User, headers: axum::http::HeaderMap, State(s): State<AppState>, Path(mbid): Path<Uuid>) -> Result<Response, AppError> {
-    cached_image(&headers, load_cover(&s.db, &mbid).await?)
+    cached_image(&headers, detached(async move { load_cover(&s.db, &mbid).await }).await?)
+}
+
+/// Runs to the end even if the caller goes away, so a download still gets cached when the browser leaves the page.
+async fn detached<T: Send + 'static>(work: impl Future<Output = anyhow::Result<T>> + Send + 'static) -> anyhow::Result<T> {
+    tokio::spawn(work).await?
 }
 
 async fn load_photo(db: &PgPool, mbid: &Uuid) -> anyhow::Result<Option<Vec<u8>>> {
@@ -2491,6 +2496,21 @@ async fn save_template(_: User, State(s): State<AppState>, Form(f): Form<Templat
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn detached_work_outlives_its_caller() {
+        let (go, wait) = tokio::sync::oneshot::channel::<()>();
+        let (done, finished) = tokio::sync::oneshot::channel();
+        let work = super::detached(async move {
+            wait.await?;
+            let _ = done.send(());
+            Ok(())
+        });
+        // The timeout drops the caller, like a closed connection drops its handler.
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(20), work).await.is_err());
+        go.send(()).expect("work was cancelled");
+        finished.await.expect("work did not finish");
+    }
+
     #[test]
     fn tag_check_by_totals() {
         use crate::library::{TagCheck, tag_check};

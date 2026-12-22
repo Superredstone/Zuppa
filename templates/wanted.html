@@ -78,7 +78,7 @@
 {% for g in groups %}
 <details class="mb-4 wanted-group" open>
   <summary class="is-clickable is-flex is-align-items-center is-gap-2 mb-2">
-    <figure class="image is-32x32"><img class="is-rounded" src="/artists/photo/{{ g.mbid }}" alt="" loading="lazy" onerror="this.remove()"></figure>
+    <figure class="image is-32x32"><img class="is-rounded" data-src="/artists/photo/{{ g.mbid }}" alt=""></figure>
     <a class="title is-6 mb-0" href="/artists/{{ g.artist_id }}">{{ g.artist }}</a>
     <span class="tag is-rounded">{{ g.items.len() }}</span>
   </summary>
