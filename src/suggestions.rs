@@ -15,6 +15,7 @@ use uuid::Uuid;
 use crate::{
     AppError, AppState,
     auth::User,
+    library::setting,
     profiles::Choices,
     render,
     similar::{self, SOURCES, Similar},
@@ -31,7 +32,14 @@ macro_rules! counts {
     };
 }
 
-/// Asks the sources about monitored artists: new ones within a minute, the others every 7 days.
+/// Settings key: "on" lets Zuppa ask the sources. Off by default, as it tells them which artists the user has.
+pub(crate) const ENABLED: &str = "suggestions.enabled";
+
+pub(crate) async fn enabled(db: &PgPool) -> Result<bool, sqlx::Error> {
+    Ok(setting(db, ENABLED).await?.as_deref() == Some("on"))
+}
+
+/// While turned on, asks the sources about monitored artists: new ones within a minute, the others every 7 days.
 pub fn start(db: PgPool) {
     tokio::spawn(async move {
         loop {
@@ -62,6 +70,10 @@ async fn fetch_due(db: &PgPool) -> anyhow::Result<bool> {
     for (source, label) in SOURCES {
         let (due, mut failed, mut last) = (due(db, source).await?, 0, None);
         for (artist, mbid) in &due {
+            // Checked each time, so turning it off stops a run.
+            if !enabled(db).await? {
+                return Ok(false);
+            }
             match similar::fetch(source, db, mbid).await {
                 Ok(found) => store(db, *artist, source, &found).await?,
                 Err(e) => {
@@ -172,6 +184,7 @@ async fn list(db: &PgPool) -> Result<List, sqlx::Error> {
 #[template(path = "suggestions.html")]
 struct SuggestionsPage {
     user: Option<User>,
+    enabled: bool,
     list: List,
     sources: String,
     profiles: Choices,
@@ -179,7 +192,7 @@ struct SuggestionsPage {
 
 async fn page(user: User, State(s): State<AppState>) -> Result<Response, AppError> {
     let sources = SOURCES.iter().map(|s| s.1).collect::<Vec<_>>().join(", ");
-    render(SuggestionsPage { user: Some(user), list: list(&s.db).await?, sources, profiles: Choices::load(&s.db).await? })
+    render(SuggestionsPage { user: Some(user), enabled: enabled(&s.db).await?, list: list(&s.db).await?, sources, profiles: Choices::load(&s.db).await? })
 }
 
 #[derive(Template)]
@@ -239,6 +252,18 @@ mod tests {
         store(&db, a, "one", &[]).await.unwrap();
         assert_eq!(names(&db, false).await, ["Far", "Both"]);
         assert_eq!(names(&db, true).await, ["Close"]);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn off_until_turned_on(db: PgPool) {
+        artist(&db, "A", true, false).await;
+        assert!(!enabled(&db).await.unwrap());
+        // A lookup would leave a row, or fail and return true.
+        assert!(!fetch_due(&db).await.unwrap());
+        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM similar_fetches").fetch_one(&db).await.unwrap(), 0);
+        crate::library::set_setting(&db, ENABLED, "on").await.unwrap();
+        assert!(enabled(&db).await.unwrap());
     }
 
     #[sqlx::test]
