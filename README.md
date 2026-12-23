@@ -32,6 +32,7 @@ Find music, download it through torrents (qBittorrent) or Soulseek (slskd), then
 - 🏷️ **Fix tags** of a song, an album or the whole library: see every change, edit it, and accept song by song
 - ⏱️ **Automatic search** for wanted albums (optional, off by default)
 - 📅 **Release calendar** for monitored albums, with an iCal feed
+- 💡 **Artist suggestions** similar to the ones you monitor, from Deezer
 - 🤖 **MCP server** so AI assistants can browse, add, download and import music and look after the library ([details](#-mcp))
 - 🔌 **REST API** with versions and its own keys, for scripts and dashboards ([reference](docs/APIs.md))
 - 📚 **Scan and fix** an existing library; files dropped into it are picked up automatically
@@ -134,6 +135,7 @@ One binary and one container, plus Postgres. Workers run as tokio tasks; no micr
 - `files`: path, format, bitrate, tags, fingerprint, matched `release_group_id` and `match_confidence`
 - `downloads`: what was sent to which client for which album, and its state
 - `download_clients`, `indexers`, `formats`, `quality_profiles`, `metadata_profiles`, `notifications`, `mcp_tokens`: what you set up in the UI
+- `similar_artists`: what each source of similar artists answered for a monitored artist; `hidden_suggestions` are the ones you don't want
 - `images`: cached and uploaded covers and artist photos
 - `jobs`: background work such as library scans
 - `logs`, `settings`, `users`, `sessions`
@@ -150,7 +152,7 @@ Wanted albums and the review queue are not tables: they are queries over monitor
 
 ## 🖥️ UI pages (htmx partials)
 
-Home · Artists · Artist detail (album monitor toggles) · Album detail (tracklist, search) · Wanted (missing, upgrades, incomplete) · Calendar · Library · **Review queue** · Rename · Retag · Downloads (live status via `hx-trigger="every 3s"`) · Settings (paths, rename template, download clients, indexers, formats, quality profiles, notifications, media servers, API keys, MCP access) · Logs.
+Home · Artists · Artist detail (album monitor toggles) · Album detail (tracklist, search) · Wanted (missing, upgrades, incomplete) · Calendar · Suggestions (similar artists) · Library · **Review queue** · Rename · Retag · Downloads (live status via `hx-trigger="every 3s"`) · Settings (paths, rename template, download clients, indexers, formats, quality profiles, notifications, media servers, API keys, MCP access) · Logs.
 
 ## 🔌 API
 
@@ -295,12 +297,13 @@ zuppa/
     external.rs    # import torrents added to qBittorrent outside Zuppa
     upload.rs      # music uploaded from the browser
     tags.rs        # tags of artists and indexers
-    wanted.rs calendar.rs logs.rs  # their pages
+    wanted.rs calendar.rs suggestions.rs logs.rs  # their pages
     mcp.rs rest.rs # MCP server; REST API running the same tools
     api/           # Lidarr's API, for Prowlarr and other Lidarr programs
     jobs.rs watch.rs version.rs    # job queue, file watcher, update check
     sources/       # torznab, qbittorrent, slskd
     metadata/      # skyhook, musicbrainz, acoustid
+    similar/       # sources of similar artists: deezer
     notify/        # ntfy, Discord, email, webhook, media servers
   templates/       # askama pages and htmx partials
   static/          # vendored htmx, Bulma, Font Awesome (no CDNs)
@@ -329,6 +332,7 @@ Config from env vars (`DATABASE_URL`, `LIBRARY_PATH`, ...); everything else in t
 - [x] **Custom items:** artists, albums, singles and songs added by hand before MusicBrainz lists them; they can be edited and removed, a custom album becomes the official one once a refresh finds it, and a custom artist can be linked to its official entry.
 - [x] **Manual upload:** songs and album folders from the browser, grouped by their tags, each group added to the album you confirm.
 - [x] **Release calendar:** monitored albums by month, plus an iCal feed.
+- [x] **Suggestions:** artists similar to the monitored ones, those most of them point to first; new sources plug in as one file.
 - [x] **MCP server:** AI assistants can read the library, add official artists and albums, set monitoring, search for albums, pick releases, retry and import downloads, take over external torrents, settle the review queue, pick covers and artist photos, and add, edit, link and remove custom items, with tokens that can expire or be read-only.
 - [x] **Retag:** tags suggested from the album's tracklist for a song, an album or the library, written only for the songs you accept.
 

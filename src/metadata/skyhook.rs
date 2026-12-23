@@ -25,6 +25,8 @@ struct LArtist {
     disambiguation: String,
     #[serde(default)]
     images: Vec<Image>,
+    #[serde(default)]
+    links: Vec<Link>,
     #[serde(rename = "Albums", default)]
     albums: Vec<Album>,
 }
@@ -35,6 +37,11 @@ struct Image {
     kind: String,
     #[serde(rename = "Url")]
     url: String,
+}
+
+#[derive(Deserialize)]
+struct Link {
+    target: String,
 }
 
 #[derive(Deserialize)]
@@ -118,13 +125,18 @@ pub async fn album(mbid: &uuid::Uuid) -> anyhow::Result<AlbumHit> {
     Ok(get::<Hit>(&format!("album/{mbid}"), &[]).await?.into())
 }
 
-/// The artist and its official albums, EPs and singles.
+pub async fn artist_links(mbid: &uuid::Uuid) -> anyhow::Result<Vec<String>> {
+    let a: LArtist = get(&format!("artist/{mbid}"), &[]).await?;
+    Ok(a.links.into_iter().map(|l| l.target).collect())
+}
+
 /// Every image SkyHook has for the artist, as (kind, URL): Poster, Fanart, Banner, Logo...
 pub async fn artist_images(mbid: &uuid::Uuid) -> anyhow::Result<Vec<(String, String)>> {
     let a: LArtist = get(&format!("artist/{mbid}"), &[]).await?;
     Ok(a.images.into_iter().map(|i| (i.kind, i.url)).collect())
 }
 
+/// The artist and its official albums, EPs and singles.
 pub async fn artist(mbid: &uuid::Uuid) -> anyhow::Result<(Artist, Vec<ReleaseGroup>)> {
     let mut a: LArtist = get(&format!("artist/{mbid}"), &[]).await?;
     let groups = std::mem::take(&mut a.albums)

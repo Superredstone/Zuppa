@@ -16,7 +16,9 @@ mod retag;
 mod root_folders;
 mod settings;
 mod setup;
+mod similar;
 mod sources;
+mod suggestions;
 mod tags;
 mod upload;
 mod version;
@@ -93,6 +95,7 @@ async fn main() -> anyhow::Result<()> {
     library::fill_tracklists(db.clone());
     library::write_images(db.clone());
     watch::start(db.clone());
+    suggestions::start(db.clone());
 
     let state = AppState { db };
     let app = Router::new()
@@ -114,6 +117,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(logs::routes())
         .merge(wanted::routes())
         .merge(calendar::routes())
+        .merge(suggestions::routes())
         .merge(mcp::routes())
         .merge(api::routes(state.clone()))
         .merge(rest::routes())

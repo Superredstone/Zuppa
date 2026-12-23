@@ -1,0 +1,42 @@
+{% if list.monitored == 0 %}
+<div class="notification">Monitor some <a href="/artists">artists</a> first; suggestions are based on them.</div>
+{% else if list.waiting > 0 %}
+<div class="notification is-info is-light" role="status">{{ list.waiting }} of your {{ list.monitored }} monitored artists still to look up. This runs in the background; reload the page later to see more.</div>
+{% else if list.shown.is_empty() %}
+<div class="notification">No suggestions right now.</div>
+{% endif %}
+<div class="columns is-multiline is-mobile">
+  {% for s in list.shown %}
+  <div class="column is-half-mobile is-one-third-tablet is-one-quarter-desktop is-2-widescreen">
+    <div class="card is-equal">
+      <div class="card-image"><figure class="image is-square"><img data-src="/artists/photo/{{ s.mbid }}" alt=""></figure></div>
+      <div class="card-content p-3">
+        <p class="has-text-weight-semibold one-line" title="{{ s.name }}"><a href="https://musicbrainz.org/artist/{{ s.mbid }}" target="_blank" rel="noopener">{{ s.name }}</a></p>
+        <p class="is-size-7 has-text-grey">Because you have {% for (id, name) in s.because() %}{% if !loop.first %}, {% endif %}<a href="/artists/{{ id }}">{{ name }}</a>{% endfor %}{% if s.more() > 0 %} and {{ s.more() }} more{% endif %}</p>
+      </div>
+      <div class="buttons p-3 pt-0">
+        <button type="button" class="button is-small is-primary" aria-label="Add {{ s.name }}" onclick="askMonitor(this)"
+          data-action="/artists" data-title="Add artist" data-submit="Add artist" data-name="{{ s.name }}" data-mbid="{{ s.mbid }}" data-monitor-new="true"><span class="icon"><i class="fas fa-plus"></i></span><span>Add</span></button>
+        <button type="button" class="button is-small" title="Not interested" aria-label="Not interested in {{ s.name }}"
+          hx-post="/suggestions/{{ s.mbid }}" hx-vals='{"hidden": true}' hx-target="#suggestions" hx-disabled-elt="this"><span class="icon"><i class="fas fa-eye-slash"></i></span></button>
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% if !list.hidden.is_empty() %}
+<details class="box">
+  <summary>Not interested ({{ list.hidden.len() }})</summary>
+  <table class="table is-fullwidth is-hoverable mt-3">
+    <tbody>
+      {% for s in list.hidden %}
+      <tr>
+        <td>{{ s.name }}</td>
+        <td class="has-text-right"><button type="button" class="button is-small" aria-label="Suggest {{ s.name }} again"
+          hx-post="/suggestions/{{ s.mbid }}" hx-vals='{"hidden": false}' hx-target="#suggestions" hx-disabled-elt="this"><span class="icon"><i class="fas fa-rotate-left"></i></span><span>Suggest again</span></button></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</details>
+{% endif %}
