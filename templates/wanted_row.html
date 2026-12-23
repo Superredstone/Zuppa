@@ -20,14 +20,14 @@
       <a class="button is-small mb-0" href="/albums/{{ i.id }}-{{ crate::library::slug(i.title) }}?show=missing">
         <span class="icon"><i class="fas fa-eye"></i></span><span>Missing tracks</span></a>
       <button class="button is-small mb-0" title="See every result and pick one yourself" hx-get="/albums/{{ i.id }}/search" hx-target="#search-results">
-        <span class="icon"><i class="fas fa-list"></i></span><span>Choose…</span></button>
+        <span class="icon"><i class="fas fa-list"></i></span><span>Choose</span></button>
       {% else if i.cat != "upcoming" && i.cat != "downloading" %}
       <button class="button is-small is-primary mb-0" title="Search every indexer now and send the best usable result"
         hx-post="/wanted/{{ i.id }}/find?tab={{ i.tab }}" hx-target="closest .wanted-row" hx-swap="outerHTML"
         hx-disabled-elt="this" hx-on::before-request="this.classList.add('is-loading')">
         <span class="icon"><i class="fas fa-bolt"></i></span><span>Find it</span></button>
       <button class="button is-small mb-0" title="See every result and pick one yourself" hx-get="/albums/{{ i.id }}/search" hx-target="#search-results">
-        <span class="icon"><i class="fas fa-list"></i></span><span>Choose…</span></button>
+        <span class="icon"><i class="fas fa-list"></i></span><span>Choose</span></button>
       {% else if i.cat == "downloading" %}
       <a class="button is-small mb-0" href="/downloads"><span class="icon"><i class="fas fa-circle-down"></i></span><span>Downloads</span></a>
       {% endif %}

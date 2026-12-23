@@ -41,7 +41,7 @@
           </form>
           <div class="select is-small">
             <select name="preset" aria-label="Size preset for {{ f.name }}" hx-post="/settings/formats/{{ f.id }}/size" hx-trigger="change" hx-target="#formats">
-              <option value="" selected disabled>Preset…</option>
+              <option value="" selected disabled>Preset</option>
               {% for (label, min, max) in PRESETS %}<option value="{{ min }}|{{ max }}">{{ label }}</option>{% endfor %}
             </select>
           </div>
