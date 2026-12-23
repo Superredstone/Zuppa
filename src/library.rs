@@ -477,7 +477,6 @@ pub(crate) fn write_images(db: PgPool) {
 }
 
 async fn write_all_images(db: &PgPool) -> anyhow::Result<usize> {
-    let root = library_path(db).await?;
     let files: Vec<(String, Uuid, Uuid)> = sqlx::query_as(
         "SELECT f.path, r.mbid, a.mbid FROM files f
          JOIN release_groups r ON r.id = coalesce(f.manual_release_group_id, f.release_group_id)
@@ -488,7 +487,8 @@ async fn write_all_images(db: &PgPool) -> anyhow::Result<usize> {
     .fetch_all(db)
     .await?;
     let mut written = 0;
-    for (dir, is_artist, id) in image_dirs(std::path::Path::new(&root), &files) {
+    let roots = root_paths(db).await?;
+    for (dir, is_artist, id) in roots.iter().flat_map(|root| image_dirs(root.as_ref(), &files)) {
         // One failing image must not stop the rest; it is retried after the next scan.
         match write_image(db, &dir, is_artist, &id).await {
             Ok(w) => written += usize::from(w),
@@ -563,15 +563,15 @@ async fn photo_candidates(mbid: &Uuid) -> Vec<(String, String)> {
     out
 }
 
-/// Artist folders: the folders holding its album folders, never the library root itself.
+/// Artist folders: the folders holding its album folders, never a root folder itself.
 async fn artist_dirs(db: &PgPool, id: i64) -> Result<Vec<std::path::PathBuf>, sqlx::Error> {
-    let root = std::path::PathBuf::from(library_path(db).await?);
+    let roots = root_paths(db).await?;
     let albums: Vec<i64> = sqlx::query_scalar("SELECT id FROM release_groups WHERE artist_id = $1").bind(id).fetch_all(db).await?;
     let mut dirs = Vec::new();
     for a in albums {
         dirs.extend(album_dirs(db, a).await?.into_iter().filter_map(|d| d.parent().map(std::path::Path::to_path_buf)));
     }
-    dirs.retain(|d| d.starts_with(&root) && *d != root);
+    dirs.retain(|d| roots.iter().map(std::path::Path::new).any(|root| d.starts_with(root) && d != root));
     dirs.sort();
     dirs.dedup();
     Ok(dirs)
@@ -694,6 +694,7 @@ pub(crate) async fn add_official_artist(db: &PgPool, mbid: Uuid, monitor: &str, 
     match_files(db).await?;
     // Re-adding an artist already there keeps the monitoring chosen before.
     if new {
+        settle_roots(db, &[id]).await?;
         set_monitoring(db, id, monitor, monitor_new, filter).await?;
     }
     Ok((id, new))
@@ -725,7 +726,26 @@ pub(crate) async fn add_official_album(db: &PgPool, artist: Uuid, mbid: Uuid, mo
         .fetch_optional(db)
         .await?;
     match_files(db).await?;
+    if new {
+        settle_roots(db, &[artist]).await?;
+    }
     Ok((artist, album))
+}
+
+/// Gives newly added artists the root folder holding most of their files; those without any keep theirs.
+/// Runs after `match_files`; files that match no album count by the artist ID or name in their tags.
+async fn settle_roots(db: &PgPool, artists: &[i64]) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE artists a SET root_folder_id = coalesce(
+             (SELECT root_folder_of(f.path) FROM files f LEFT JOIN release_groups r ON r.id = f.release_group_id
+              WHERE r.artist_id = a.id OR (r.id IS NULL AND (f.mb_artist_id = a.mbid OR norm_name(coalesce(f.album_artist, f.artist)) = norm_name(a.name)))
+              GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT 1), root_folder_id)
+         WHERE id = ANY($1)",
+    )
+    .bind(artists)
+    .execute(db)
+    .await
+    .map(drop)
 }
 
 /// Adds the artist and its albums unless already added; returns its id and whether it was new.
@@ -1261,20 +1281,21 @@ async fn lookup_artist(db: &PgPool, skyhook: bool, name: &str) -> Result<(Option
 async fn add_confident_artists(db: &PgPool) -> anyhow::Result<usize> {
     let names: Vec<(String, i64)> = sqlx::query_as(suggestions_sql!()).fetch_all(db).await?;
     let skyhook = metadata::use_skyhook(db).await?;
-    let mut added = 0;
+    let mut added = Vec::new();
     for (name, _) in names {
         let Some(a) = lookup_artist(db, skyhook, &name).await?.0 else { continue };
         let Ok(id) = Uuid::parse_str(&a.id) else { continue };
         // One failing artist must not stop the rest.
         match insert_artist(db, id).await {
-            Ok(_) => added += 1,
+            Ok((id, _)) => added.push(id),
             Err(e) => tracing::warn!("auto-adding {name}: {e:#}"),
         }
     }
-    if added > 0 {
+    if !added.is_empty() {
         match_files(db).await?;
+        settle_roots(db, &added).await?;
     }
-    Ok(added)
+    Ok(added.len())
 }
 
 /// Loaded by htmx a page at a time: one metadata search per name (MusicBrainz is throttled to 1/s).
@@ -2039,7 +2060,7 @@ async fn toggle_monitor(_: User, State(s): State<AppState>, Path(id): Path<i64>)
 #[template(path = "library.html")]
 struct LibraryPage {
     user: Option<User>,
-    path: String,
+    paths: Vec<String>,
     scan: ScanStatus,
     /// Tag names of unmatched files whose artist is not added yet.
     suggestions: i64,
@@ -2094,7 +2115,7 @@ pub(crate) async fn set_setting(db: &PgPool, key: &str, value: &str) -> Result<(
 async fn library(user: User, State(s): State<AppState>) -> Result<Response, AppError> {
     render(LibraryPage {
         user: Some(user),
-        path: library_path(&s.db).await?,
+        paths: root_paths(&s.db).await?,
         scan: ScanStatus::load(&s.db).await?,
         suggestions: sqlx::query_scalar(concat!("SELECT count(*) FROM (", suggestions_sql!(), ") x")).fetch_one(&s.db).await?,
     })
@@ -2117,10 +2138,12 @@ async fn scan_library(_: User, State(s): State<AppState>) -> Result<Response, Ap
 
 /// The `library_scan` job: scans, then AcoustID-matches, and records the outcome in `library.last_scan`.
 pub(crate) async fn run_scan(db: &PgPool) -> anyhow::Result<()> {
-    let path = library_path(db).await?;
-    let (msg, result) = match scan(db, path.into()).await {
-        Ok(n) => {
+    let (msg, result) = match scan_all(db).await {
+        Ok((n, failed)) => {
             let mut msg = format!("{n} audio files found at {}.", chrono::Local::now().format("%Y-%m-%d %H:%M"));
+            for e in failed {
+                msg += &format!(" Skipped {e}.");
+            }
             match add_tagged_artists(db).await {
                 Ok(0) => {}
                 Ok(k) => msg += &format!(" {k} artists added from MusicBrainz IDs in tags."),
@@ -2153,18 +2176,19 @@ async fn add_tagged_artists(db: &PgPool) -> anyhow::Result<usize> {
     )
     .fetch_all(db)
     .await?;
-    let mut added = 0;
+    let mut added = Vec::new();
     for id in ids {
         // One unknown or failing ID must not stop the rest.
         match insert_artist(db, id).await {
-            Ok(_) => added += 1,
+            Ok((id, _)) => added.push(id),
             Err(e) => tracing::warn!("adding tagged artist {id}: {e:#}"),
         }
     }
-    if added > 0 {
+    if !added.is_empty() {
         match_files(db).await?;
+        settle_roots(db, &added).await?;
     }
-    Ok(added)
+    Ok(added.len())
 }
 
 /// What an album's tag totals say about its completeness, before any tracklist is fetched.
@@ -2347,10 +2371,38 @@ pub(crate) fn refetch_progress() -> Option<(&'static str, usize, usize)> {
     })
 }
 
-const DEFAULT_PATH: &str = "/data/music";
+/// The first root folder: the default for artists, where uploads wait, and the one `LIBRARY_PATH` sets.
+const MAIN_ROOT: i64 = 1;
 
+/// Path of the first root folder.
 pub(crate) async fn library_path(db: &PgPool) -> Result<String, sqlx::Error> {
-    Ok(setting(db, "library.path").await?.unwrap_or_else(|| DEFAULT_PATH.into()))
+    sqlx::query_scalar("SELECT path FROM root_folders WHERE id = $1").bind(MAIN_ROOT).fetch_one(db).await
+}
+
+/// Paths of all root folders, the first one first.
+pub(crate) async fn root_paths(db: &PgPool) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT path FROM root_folders ORDER BY id").fetch_all(db).await
+}
+
+/// Changes the path of the first root folder. Refused when it would hold another one or be inside it,
+/// as every file belongs to one root folder.
+pub(crate) async fn set_library_path(db: &PgPool, path: &str) -> anyhow::Result<()> {
+    let path = match path.trim().trim_end_matches('/') {
+        "" => "/",
+        p => p,
+    };
+    let others: Vec<String> = sqlx::query_scalar("SELECT path FROM root_folders WHERE id <> $1").bind(MAIN_ROOT).fetch_all(db).await?;
+    if others.iter().any(|o| nested(path, o)) {
+        return crate::custom::refuse("This folder is, holds or is inside another root folder. Pick a separate one.");
+    }
+    sqlx::query("UPDATE root_folders SET path = $2 WHERE id = $1").bind(MAIN_ROOT).bind(path).execute(db).await?;
+    Ok(())
+}
+
+/// One folder is the other or is inside it.
+fn nested(a: &str, b: &str) -> bool {
+    let (a, b) = (std::path::Path::new(a), std::path::Path::new(b));
+    a.starts_with(b) || b.starts_with(a)
 }
 
 /// Creates the library folder at startup so a fresh install can scan right away.
@@ -2535,10 +2587,30 @@ fn first_uuid(v: Option<String>) -> Option<Uuid> {
     Uuid::parse_str(v?.split(|c: char| !(c.is_ascii_hexdigit() || c == '-')).next()?).ok()
 }
 
-/// Syncs the `files` table with the audio files and their tags under `root`. Fails when there are none but
-/// some were known, as when the drive isn't mounted: deleting the rows would lose the user's review decisions.
+/// Scans every root folder: (files found, why folders were skipped). One that fails keeps its rows and doesn't
+/// stop the others; an error only when all fail.
+async fn scan_all(db: &PgPool) -> anyhow::Result<(usize, Vec<String>)> {
+    let roots: Vec<(i64, String)> = sqlx::query_as("SELECT id, path FROM root_folders ORDER BY id").fetch_all(db).await?;
+    let (mut found, mut failed) = (0, Vec::new());
+    for (id, path) in &roots {
+        match scan(db, *id, path.into()).await {
+            Ok(n) => found += n,
+            Err(e) if roots.len() == 1 => return Err(e),
+            Err(e) => {
+                tracing::warn!("scanning {path}: {e:#}");
+                failed.push(format!("{path}: {e:#}"));
+            }
+        }
+    }
+    anyhow::ensure!(failed.len() < roots.len(), "{}", failed.join("; "));
+    Ok((found, failed))
+}
+
+/// Syncs the `files` table with the audio files and their tags under `root`, the folder of root folder `id`.
+/// Fails when there are none but some were known, as when the drive isn't mounted: deleting the rows would lose
+/// the user's review decisions.
 // shortcut: re-reads every file's tags on each scan; skip files whose size/mtime are unchanged once libraries get large.
-async fn scan(db: &PgPool, root: std::path::PathBuf) -> anyhow::Result<usize> {
+async fn scan(db: &PgPool, id: i64, root: std::path::PathBuf) -> anyhow::Result<usize> {
     let started: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT now()").fetch_one(db).await?;
     let (found, unread) = tokio::task::spawn_blocking(move || {
         let mut out = Vec::new();
@@ -2555,7 +2627,11 @@ async fn scan(db: &PgPool, root: std::path::PathBuf) -> anyhow::Result<usize> {
     .await??;
     let n = found.len();
     if n == 0 {
-        let known: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM files WHERE seen_at < $1)").bind(started).fetch_one(db).await?;
+        let known: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM files WHERE seen_at < $1 AND root_folder_of(path) = $2)")
+            .bind(started)
+            .bind(id)
+            .fetch_one(db)
+            .await?;
         anyhow::ensure!(
             !known,
             "no audio files found, but the library had some. Nothing was changed; check that the music folder is mounted and its path is right"
@@ -2617,11 +2693,15 @@ async fn scan(db: &PgPool, root: std::path::PathBuf) -> anyhow::Result<usize> {
     .await?;
     // Every file seen above has a newer seen_at, and so do files imported while the folder was being read.
     // Files in folders that could not be read may still be there.
-    sqlx::query("DELETE FROM files WHERE seen_at < $1 AND NOT EXISTS (SELECT 1 FROM UNNEST($2::text[]) d WHERE starts_with(path, d || '/'))")
-        .bind(started)
-        .bind(&unread)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "DELETE FROM files WHERE seen_at < $1 AND root_folder_of(path) = $3
+           AND NOT EXISTS (SELECT 1 FROM UNNEST($2::text[]) d WHERE starts_with(path, d || '/'))",
+    )
+    .bind(started)
+    .bind(&unread)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     match_files(db).await?;
     Ok(n)
@@ -2741,6 +2821,8 @@ fn strip_rendered(marked: &str, ext: &str, stem: &str) -> String {
 #[derive(sqlx::FromRow)]
 struct PreviewFile {
     path: String,
+    /// The root folder it goes to.
+    root: String,
     format: String,
     title: Option<String>,
     track: Option<i32>,
@@ -2782,6 +2864,9 @@ pub(crate) struct Scope {
     artist: Option<i64>,
     /// Comma-separated ids.
     artists: Option<String>,
+    /// Rename also moves files to their artist's root folder; otherwise each stays in the one it is in.
+    #[serde(default, rename = "move")]
+    relocate: bool,
 }
 
 impl Scope {
@@ -2817,9 +2902,18 @@ async fn scope_view(db: &PgPool, scope: &Scope) -> Result<Option<ScopeView>, sql
     Ok(Some(ScopeView { only: "the selected artists", href: "/artists".into(), name, query: format!("?artists={list}") }))
 }
 
+/// `scope_view` for the Rename page, whose links also keep whether files change root folder.
+async fn rename_view(db: &PgPool, scope: &Scope) -> Result<Option<ScopeView>, sqlx::Error> {
+    let mut view = scope_view(db, scope).await?;
+    if let Some(v) = view.as_mut().filter(|_| scope.relocate) {
+        v.query += "&move=true";
+    }
+    Ok(view)
+}
+
 /// Read-only: shows what renaming and retagging matched files would do; nothing is written.
 async fn preview(user: User, State(s): State<AppState>, Query(only): Query<Scope>) -> Result<Response, AppError> {
-    let scope = scope_view(&s.db, &only).await?;
+    let scope = rename_view(&s.db, &only).await?;
     let (template, matched, rows) = plan(&s.db, only).await?;
     let last_apply = setting(&s.db, "library.last_apply").await?.unwrap_or_default();
     render(PreviewPage { user: Some(user), template, matched, rows, last_apply, scope })
@@ -2828,21 +2922,24 @@ async fn preview(user: User, State(s): State<AppState>, Query(only): Query<Scope
 /// Computes the preview, of the files in `scope`: (template, matched file count, files that would change).
 pub(crate) async fn plan(db: &PgPool, scope: Scope) -> Result<(String, usize, Vec<PreviewRow>), sqlx::Error> {
     let s = db;
-    let root = library_path(s).await?;
+    // Only for picked artists or an album: the links of the whole library's page don't carry it.
+    let relocate = scope.relocate && (scope.album.is_some() || scope.artist_ids().is_some());
     let template = setting(s, "library.rename_template").await?.unwrap_or_else(|| DEFAULT_TEMPLATE.into());
     let files: Vec<PreviewFile> = sqlx::query_as(
-        "SELECT f.path, f.format, f.title, f.track, f.disc, coalesce(f.album_artist, f.artist) AS file_artist,
+        "SELECT f.path, d.path AS root, f.format, f.title, f.track, f.disc, coalesce(f.album_artist, f.artist) AS file_artist,
                 f.album AS file_album, a.name AS artist, r.title AS album, r.first_release_date, f.match_confidence,
                 greatest((SELECT count(DISTINCT disc) FROM tracks t WHERE t.release_group_id = r.id),
                          (SELECT max(g.disc) FROM files g WHERE g.release_group_id = r.id), 1)::int AS discs,
                 (SELECT t.format FROM tracks t WHERE t.release_group_id = r.id AND t.disc = coalesce(f.disc, 1) LIMIT 1) AS disc_format
          FROM files f JOIN release_groups r ON r.id = f.release_group_id JOIN artists a ON a.id = r.artist_id
+         JOIN root_folders d ON d.id = CASE WHEN $4 THEN a.root_folder_id ELSE root_folder_of(f.path) END
          WHERE f.match_confidence >= $1 AND ($2::bigint IS NULL OR r.id = $2) AND ($3::bigint[] IS NULL OR a.id = ANY($3))
          ORDER BY a.sort_name, r.first_release_date, f.disc, f.track, f.path",
     )
     .bind(review_below(s).await?)
     .bind(scope.album)
     .bind(scope.artist_ids())
+    .bind(relocate)
     .fetch_all(s)
     .await?;
     let matched = files.len();
@@ -2865,7 +2962,7 @@ pub(crate) async fn plan(db: &PgPool, scope: Scope) -> Result<(String, usize, Ve
                 None => strip_rendered(&render_path(&template, &fields(TITLE_MARK), &f.format), &f.format, &stem),
             };
             let rel = render_path(&template, &fields(&title), &f.format);
-            let to = std::path::Path::new(&root).join(rel).to_string_lossy().into_owned();
+            let to = std::path::Path::new(&f.root).join(rel).to_string_lossy().into_owned();
             let mut tags = Vec::new();
             for (name, cur, new) in [("Album artist", &f.file_artist, &f.artist), ("Album", &f.file_album, &f.album)] {
                 if cur.as_deref() != Some(new.as_str()) {
@@ -3179,7 +3276,7 @@ async fn decide(
 }
 
 async fn apply(_: User, State(s): State<AppState>, Query(only): Query<Scope>) -> Result<Response, AppError> {
-    let query = scope_view(&s.db, &only).await?.map(|v| v.query).unwrap_or_default();
+    let query = rename_view(&s.db, &only).await?.map(|v| v.query).unwrap_or_default();
     let db = s.db.clone();
     // Spawned so that leaving the page can't stop it between the files and the database.
     tokio::spawn(async move { apply_all(&db, only).await }).await??;
@@ -3297,10 +3394,48 @@ pub(crate) fn apply_one(r: &PreviewRow) -> anyhow::Result<()> {
         let to = std::path::Path::new(to);
         let dir = to.parent().context("no parent folder")?;
         std::fs::create_dir_all(dir).with_context(|| format!("creating folder {}", dir.display()))?;
-        // shortcut: rename fails across filesystems; add copy+delete if libraries ever span mounts.
-        std::fs::rename(from, to).context("moving")?;
+        match std::fs::rename(from, to) {
+            Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => copy_over(from, to).context("moving to another disk")?,
+            r => r.context("moving")?,
+        }
     }
     Ok(())
+}
+
+/// Moves a file to another disk: `from` is only deleted once the copy is on that disk and reads back the same.
+fn copy_over(from: &std::path::Path, to: &std::path::Path) -> anyhow::Result<()> {
+    // Without an extension, so a scan skips it.
+    let tmp = to.with_file_name(".zuppa-move");
+    let res = (|| {
+        std::fs::copy(from, &tmp)?;
+        let copy = std::fs::File::open(&tmp)?;
+        copy.set_modified(from.metadata()?.modified()?)?;
+        copy.sync_all()?;
+        anyhow::ensure!(same_content(from, &tmp)?, "the copy differs from the file");
+        // Unlike a rename, fails when something took the name meanwhile.
+        std::fs::hard_link(&tmp, to)?;
+        Ok(())
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    res?;
+    std::fs::remove_file(from).with_context(|| format!("copied to {}, but deleting the original failed", to.display()))
+}
+
+fn same_content(a: &std::path::Path, b: &std::path::Path) -> std::io::Result<bool> {
+    use std::io::{BufRead, BufReader};
+    let (mut a, mut b) = (BufReader::new(std::fs::File::open(a)?), BufReader::new(std::fs::File::open(b)?));
+    loop {
+        let (x, y) = (a.fill_buf()?, b.fill_buf()?);
+        let n = x.len().min(y.len());
+        if x[..n] != y[..n] {
+            return Ok(false);
+        }
+        if n == 0 {
+            return Ok(x.is_empty() && y.is_empty());
+        }
+        a.consume(n);
+        b.consume(n);
+    }
 }
 
 /// The tags `apply_one` can write.
@@ -3385,7 +3520,7 @@ pub(crate) mod tests {
     fn library_polls_only_the_scan_status() {
         use askama::Template;
         let scan = |scanning| super::ScanStatus { last_scan: "Done.".into(), scanning, formats: vec![], tagged: (1, 1, 1, 1) };
-        let page = |scanning| super::LibraryPage { user: None, path: "/m".into(), scan: scan(scanning), suggestions: 1 }.render().unwrap();
+        let page = |scanning| super::LibraryPage { user: None, paths: vec!["/m".into()], scan: scan(scanning), suggestions: 1 }.render().unwrap();
         let polled = scan(true).render().unwrap();
         assert!(polled.starts_with(r#"<div class="block" hx-get="/library/scan" hx-trigger="every 3s" hx-swap="outerHTML">"#));
         // Swapping the suggestions would reset the user's choices and repeat slow lookups.
@@ -4174,14 +4309,147 @@ mod slug_tests {
     async fn scan_of_an_empty_folder_keeps_rows(db: PgPool) {
         let root = std::env::temp_dir().join(format!("zuppa-empty-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
-        let new_library = scan(&db, root.clone()).await;
+        let new_library = scan(&db, 1, root.clone()).await;
         let (_, album) = add_album(&db, true, false, true).await;
         add_file(&db, album).await;
-        let unmounted = scan(&db, root.clone()).await;
+        let unmounted = scan(&db, 1, root.clone()).await;
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(new_library.unwrap(), 0);
         assert!(unmounted.is_err());
         assert_eq!(paths(&db).await, [format!("/m/{album}.mp3")]);
+    }
+
+    /// Two root folders under a fresh `dir`, the second one with id 2.
+    async fn two_roots(db: &PgPool, dir: &str) -> [std::path::PathBuf; 2] {
+        let dir = std::env::temp_dir().join(format!("zuppa-{dir}-{}", std::process::id()));
+        // The second name starts with the first: only whole folder names may count.
+        let roots = [dir.join("m"), dir.join("m 2")];
+        for r in &roots {
+            std::fs::create_dir_all(r).unwrap();
+        }
+        set_library_path(db, roots[0].to_str().unwrap()).await.unwrap();
+        sqlx::query("INSERT INTO root_folders (id, name, path) VALUES (2, 'Two', $1)").bind(roots[1].to_str().unwrap()).execute(db).await.unwrap();
+        roots
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn an_unmounted_root_folder_keeps_its_rows_while_others_are_scanned(db: PgPool) {
+        let roots = two_roots(&db, "roots").await;
+        let p = |root: usize, name: &str| roots[root].join(name).to_str().unwrap().to_owned();
+        std::fs::write(p(0, "seen.mp3"), b"x").unwrap();
+        // The last one is left from an earlier path of the first root folder.
+        for path in [p(0, "gone.mp3"), p(1, "kept.mp3"), "/old/gone.mp3".into()] {
+            sqlx::query("INSERT INTO files (path, size, format) VALUES ($1, 1, 'mp3')").bind(path).execute(&db).await.unwrap();
+        }
+        let empty = scan_all(&db).await.unwrap();
+        let after_empty = paths(&db).await;
+        std::fs::remove_dir_all(&roots[1]).unwrap();
+        let missing = scan_all(&db).await.unwrap();
+        let after_missing = paths(&db).await;
+        std::fs::remove_dir_all(&roots[0]).unwrap();
+        let none = scan_all(&db).await;
+        std::fs::remove_dir_all(roots[0].parent().unwrap()).unwrap();
+        for (found, failed) in [empty, missing] {
+            assert_eq!((found, failed.len()), (1, 1));
+            assert!(failed[0].starts_with(roots[1].to_str().unwrap()));
+        }
+        assert_eq!(after_empty, [p(1, "kept.mp3"), p(0, "seen.mp3")]);
+        assert_eq!(after_missing, after_empty);
+        assert!(none.is_err());
+        assert_eq!(paths(&db).await, after_empty);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn root_folders_cannot_overlap(db: PgPool) {
+        sqlx::query("INSERT INTO root_folders (name, path) VALUES ('Two', '/data/two')").execute(&db).await.unwrap();
+        for path in ["/data/two", "/data/two/", "/data/two/a", "/data", "/"] {
+            assert!(set_library_path(&db, path).await.is_err(), "{path}");
+        }
+        assert_eq!(library_path(&db).await.unwrap(), "/data/music");
+        set_library_path(&db, " /data/two and more/ ").await.unwrap();
+        assert_eq!(root_paths(&db).await.unwrap(), ["/data/two and more", "/data/two"]);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn migration_keeps_the_library_path(db: PgPool) {
+        for (old, new) in [(Some("/srv/music/"), "/srv/music"), (Some("/"), "/"), (None, "/data/music")] {
+            sqlx::raw_sql("ALTER TABLE artists DROP COLUMN root_folder_id; DROP FUNCTION root_folder_of; DROP TABLE root_folders").execute(&db).await.unwrap();
+            if let Some(old) = old {
+                set_setting(&db, "library.path", old).await.unwrap();
+            }
+            sqlx::raw_sql(include_str!("../migrations/0040_root_folders.sql")).execute(&db).await.unwrap();
+            assert_eq!(library_path(&db).await.unwrap(), new);
+        }
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn new_artists_go_where_their_files_are(db: PgPool) {
+        sqlx::query("INSERT INTO root_folders (id, name, path) VALUES (2, 'Two', '/two')").execute(&db).await.unwrap();
+        let (matched, album) = add_album(&db, true, false, true).await;
+        let (tagged, _) = add_album(&db, true, false, true).await;
+        let (without, _) = add_album(&db, true, false, true).await;
+        sqlx::query("UPDATE artists SET name = id::text").execute(&db).await.unwrap();
+        for (path, rg) in [("/two/1", Some(album)), ("/two/2", Some(album)), ("/data/music/3", Some(album)), ("/two/4", None)] {
+            sqlx::query(
+                "INSERT INTO files (path, size, format, release_group_id, mb_artist_id) VALUES ($1, 1, 'mp3', $2, (SELECT mbid FROM artists WHERE id = $3))",
+            )
+            .bind(path)
+            .bind(rg)
+            .bind(tagged)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+        settle_roots(&db, &[matched, tagged, without]).await.unwrap();
+        let roots: Vec<i64> = sqlx::query_scalar("SELECT root_folder_id FROM artists ORDER BY id").fetch_all(&db).await.unwrap();
+        assert_eq!(roots, [2, 2, 1]);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn rename_changes_root_folder_only_when_asked(db: PgPool) {
+        sqlx::query("INSERT INTO root_folders (id, name, path) VALUES (2, 'Two', '/two')").execute(&db).await.unwrap();
+        let (artist, album) = add_album(&db, true, false, true).await;
+        sqlx::query("INSERT INTO files (path, size, format, title, release_group_id, match_confidence) VALUES ('/two/x.mp3', 1, 'mp3', 'T', $1, 1.0)")
+            .bind(album)
+            .execute(&db)
+            .await
+            .unwrap();
+        let to = async |scope: Scope| plan(&db, scope).await.unwrap().2[0].to.clone().unwrap();
+        let only = Scope { artist: Some(artist), ..Default::default() };
+        assert!(to(only.clone()).await.starts_with("/two/A/"));
+        assert!(to(Scope { relocate: true, ..only.clone() }).await.starts_with("/data/music/A/"));
+        assert!(to(Scope { relocate: true, ..Default::default() }).await.starts_with("/two/A/"), "never the whole library");
+        let view = rename_view(&db, &Scope { relocate: true, ..only }).await.unwrap().unwrap();
+        assert_eq!(view.query, format!("?artist={artist}&move=true"));
+        // The page's links must read back as the same scope.
+        let uri = format!("/{}", view.query).parse().unwrap();
+        assert!(Query::<Scope>::try_from_uri(&uri).unwrap().relocate);
+    }
+
+    #[test]
+    fn copy_over_moves_without_overwriting() {
+        let dir = std::env::temp_dir().join(format!("zuppa-move-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, to, taken) = (dir.join("a.mp3"), dir.join("b.mp3"), dir.join("c.mp3"));
+        // Longer than the buffers that compare it.
+        let music = vec![7u8; 100_000];
+        std::fs::write(&from, &music).unwrap();
+        std::fs::write(&taken, b"other").unwrap();
+        let time = from.metadata().unwrap().modified().unwrap();
+        let refused = copy_over(&from, &taken).is_err();
+        let untouched = std::fs::read(&from).unwrap() == music && std::fs::read(&taken).unwrap() == b"other";
+        copy_over(&from, &to).unwrap();
+        let moved = std::fs::read(&to).unwrap() == music && !from.exists() && to.metadata().unwrap().modified().unwrap() == time;
+        let differs = !same_content(&to, &taken).unwrap();
+        let left = std::fs::read_dir(&dir).unwrap().count();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(refused && untouched && moved && differs);
+        assert_eq!(left, 2, "no temporary file stays");
     }
 
     /// Files in a folder that can't be read keep their rows; deleted ones elsewhere don't, even in a folder with a similar name.
@@ -4200,7 +4468,7 @@ mod slug_tests {
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
         // Root reads any folder, so there is nothing to test.
         let is_root = std::fs::read_dir(&locked).is_ok();
-        let scanned = scan(&db, root.clone()).await;
+        let scanned = scan(&db, 1, root.clone()).await;
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(scanned.unwrap(), 1);
@@ -4216,7 +4484,7 @@ mod slug_tests {
         const FILES: i32 = 50;
         let root = std::env::temp_dir().join(format!("zuppa-rename-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
-        set_setting(&db, "library.path", root.to_str().unwrap()).await.unwrap();
+        set_library_path(&db, root.to_str().unwrap()).await.unwrap();
         let (_, album) = add_album(&db, true, false, true).await;
         let old = |i: i32| root.join(format!("{i}.mp3"));
         for i in 1..=FILES {

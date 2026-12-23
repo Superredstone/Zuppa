@@ -44,7 +44,7 @@
 
 <div class="box">
   <form method="post" action="/library" class="level">
-    <div class="level-left"><div class="level-item"><span class="icon"><i class="fas fa-folder"></i></span><span class="text-break">{{ path }}</span></div></div>
+    <div class="level-left"><div class="level-item"><span class="icon"><i class="fas fa-folder"></i></span><span class="text-break">{{ paths.join(", ") }}</span></div></div>
     <div class="level-right"><div class="level-item">
       <a class="button" href="/settings"><span class="icon"><i class="fas fa-gear"></i></span><span>Settings</span></a>
       <button class="button is-primary ml-2"{% if scan.scanning %} disabled{% endif %}><span class="icon"><i class="fas fa-rotate"></i></span><span>Scan</span></button>

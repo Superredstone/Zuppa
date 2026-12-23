@@ -49,11 +49,11 @@ async fn main() -> anyhow::Result<()> {
     let db = PgPool::connect(&std::env::var("DATABASE_URL")?).await?;
     sqlx::migrate!().run(&db).await?;
     logs::start(db.clone(), log_rx);
-    // LIBRARY_PATH (music folder) wins over the path saved on the settings page.
+    // LIBRARY_PATH (the first root folder) wins over the path saved on the settings page.
     if let Ok(path) = std::env::var("LIBRARY_PATH")
         && !path.trim().is_empty()
     {
-        library::set_setting(&db, "library.path", path.trim()).await?;
+        library::set_library_path(&db, &path).await.map_err(|e| e.context("LIBRARY_PATH"))?;
     }
     library::ensure_root(&db).await?;
     // Set env vars win over the setup pages, so containers can be configured up front; not connection-tested.

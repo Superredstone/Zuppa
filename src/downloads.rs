@@ -104,7 +104,7 @@ async fn replace_files(db: &PgPool, id: i64) -> anyhow::Result<()> {
     let (rg, staged, targets): (i64, Vec<String>, Vec<String>) =
         sqlx::query_as("SELECT release_group_id, staged, targets FROM downloads WHERE id = $1 AND state = 'upgrade'").bind(id).fetch_one(db).await?;
     let old: Vec<String> = sqlx::query_scalar("SELECT path FROM files WHERE release_group_id = $1").bind(rg).fetch_all(db).await?;
-    let stage_dir = staging_dir(db, id).await?;
+    let stage_dir = staged_dir(db, id).await?;
     // Committed after the files have moved, so that only the commit itself can still fail then.
     let mut tx = db.begin().await?;
     sqlx::query("DELETE FROM files WHERE path = ANY($1)").bind(&old).execute(&mut *tx).await?;
@@ -197,7 +197,7 @@ async fn discard(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Res
 /// Rejected upgrade: deletes the staged copy only and keeps the release as failed so it isn't grabbed again.
 async fn discard_files(db: &PgPool, id: i64) -> anyhow::Result<()> {
     let _lock = IMPORTING.lock().await;
-    let dir = staging_dir(db, id).await?;
+    let dir = staged_dir(db, id).await?;
     tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&dir) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).with_context(|| format!("deleting {}", dir.display())),
         _ => Ok(()),
@@ -212,8 +212,32 @@ async fn discard_files(db: &PgPool, id: i64) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Root folder of the download's artist.
+async fn root_dir(db: &PgPool, id: i64) -> sqlx::Result<PathBuf> {
+    let path: String = sqlx::query_scalar(
+        "SELECT f.path FROM downloads d JOIN release_groups r ON r.id = d.release_group_id JOIN artists a ON a.id = r.artist_id
+         JOIN root_folders f ON f.id = a.root_folder_id WHERE d.id = $1",
+    )
+    .bind(id)
+    .fetch_one(db)
+    .await?;
+    Ok(path.into())
+}
+
+/// Where an upgrade is staged: in the artist's root folder, so that Replace only has to move files on one disk.
 async fn staging_dir(db: &PgPool, id: i64) -> anyhow::Result<PathBuf> {
-    Ok(PathBuf::from(library::library_path(db).await?).join(library::UPGRADES_DIR).join(id.to_string()))
+    Ok(root_dir(db, id).await?.join(library::UPGRADES_DIR).join(id.to_string()))
+}
+
+/// Where the upgrade waiting for a decision was staged; the artist may have got another root folder since.
+async fn staged_dir(db: &PgPool, id: i64) -> anyhow::Result<PathBuf> {
+    let file: Option<String> = sqlx::query_scalar("SELECT staged[1] FROM downloads WHERE id = $1").bind(id).fetch_optional(db).await?.flatten();
+    let dir = file.as_deref().and_then(|f| std::path::Path::new(f).parent());
+    // The folder gets deleted, so it must be one of ours.
+    match dir.filter(|d| d.ends_with(std::path::Path::new(library::UPGRADES_DIR).join(id.to_string()))) {
+        Some(d) => Ok(d.to_owned()),
+        None => staging_dir(db, id).await,
+    }
 }
 
 /// Pins files to the album the user picked, like a review-queue decision: they count as the
@@ -966,7 +990,7 @@ async fn plan_import(db: &PgPool, id: i64, content_path: &str, add: bool) -> any
             Err(e) => tracing::warn!("Could not fetch the release date of {album}, importing without a year: {e:#}"),
         }
     }
-    let root = PathBuf::from(library::library_path(db).await?);
+    let root = root_dir(db, id).await?;
     let upgrade = !add && sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM files WHERE release_group_id = $1)").bind(rg).fetch_one(db).await?;
     let stage = staging_dir(db, id).await?;
     let stage2 = stage.clone();
@@ -1373,7 +1397,7 @@ mod tests {
         std::fs::create_dir_all(&src).unwrap();
         let song = src.join("01 - Song.mp3");
         std::fs::write(&song, b"music").unwrap();
-        crate::library::set_setting(&db, "library.path", dir.join("lib").to_str().unwrap()).await.unwrap();
+        crate::library::set_library_path(&db, dir.join("lib").to_str().unwrap()).await.unwrap();
         let artist: i64 =
             sqlx::query_scalar("INSERT INTO artists (mbid, name, sort_name) VALUES (gen_random_uuid(), 'A', 'A') RETURNING id").fetch_one(&db).await.unwrap();
         let rg: i64 = sqlx::query_scalar(
@@ -1410,12 +1434,59 @@ mod tests {
         assert_eq!(left, (b"music".to_vec(), b"music".to_vec()));
     }
 
+    /// Imports go to the artist's root folder, and a staged upgrade is found again after that one changed.
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn imports_into_the_artists_root_folder(db: sqlx::PgPool) {
+        let dir = std::env::temp_dir().join(format!("zuppa-import-root-{}", std::process::id()));
+        let (src, one, two) = (dir.join("src"), dir.join("one"), dir.join("two"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("01 - Song.mp3"), b"music").unwrap();
+        crate::library::set_library_path(&db, one.to_str().unwrap()).await.unwrap();
+        sqlx::query("INSERT INTO root_folders (id, name, path) VALUES (2, 'Two', $1)").bind(two.to_str().unwrap()).execute(&db).await.unwrap();
+        let rg: i64 = sqlx::query_scalar(
+            "WITH a AS (INSERT INTO artists (mbid, name, sort_name, root_folder_id) VALUES (gen_random_uuid(), 'A', 'A', 2) RETURNING id)
+             INSERT INTO release_groups (artist_id, mbid, title, first_release_date) SELECT id, gen_random_uuid(), 'B', '2000' FROM a RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let mut results = Vec::new();
+        for upgrade in [false, true, true] {
+            sqlx::query("UPDATE artists SET root_folder_id = 2").execute(&db).await.unwrap();
+            let id: i64 = sqlx::query_scalar("INSERT INTO downloads (release_group_id, title, state) VALUES ($1, 'T', 'review') RETURNING id")
+                .bind(rg)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+            let mut plan = super::plan_import(&db, id, src.to_str().unwrap(), false).await.unwrap();
+            // Not real music, so it can't be tagged.
+            plan.files[0].tags.clear();
+            let (to, target) = (plan.files[0].to.clone(), plan.files[0].target.clone());
+            assert_eq!(super::place(&db, id, plan).await.unwrap().1, upgrade);
+            results.push(to.starts_with(&two) && target.starts_with(&two) && to.exists());
+            if upgrade {
+                sqlx::query("UPDATE downloads SET state = 'upgrade' WHERE id = $1").bind(id).execute(&db).await.unwrap();
+                sqlx::query("UPDATE artists SET root_folder_id = 1").execute(&db).await.unwrap();
+                // First Discard, then Replace.
+                if results.len() == 2 {
+                    super::discard_files(&db, id).await.unwrap();
+                } else {
+                    super::replace_files(&db, id).await.unwrap();
+                }
+                results.push(!to.parent().unwrap().exists() && target.exists());
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(results, [true; 5]);
+    }
+
     /// A Replace that fails, on a move or on saving, puts everything back, and works once the cause is gone (#72).
     #[sqlx::test]
     #[ignore = "needs DATABASE_URL"]
     async fn failed_replace_keeps_the_album(db: sqlx::PgPool) {
         let root = std::env::temp_dir().join(format!("zuppa-replace-{}", std::process::id()));
-        crate::library::set_setting(&db, "library.path", root.to_str().unwrap()).await.unwrap();
+        crate::library::set_library_path(&db, root.to_str().unwrap()).await.unwrap();
         let artist: i64 =
             sqlx::query_scalar("INSERT INTO artists (mbid, name, sort_name) VALUES (gen_random_uuid(), 'A', 'A') RETURNING id").fetch_one(&db).await.unwrap();
         let rg: i64 = sqlx::query_scalar("INSERT INTO release_groups (artist_id, mbid, title) VALUES ($1, gen_random_uuid(), 'B') RETURNING id")
