@@ -776,6 +776,7 @@ async fn search_one(db: &PgPool, quality: &crate::sources::torznab::Quality, id:
             Ok(()) => format!("Sent “{}”", r.title),
             Err(e) => format!("Found “{}” but sending it failed: {e:#}", r.title),
         },
+        None if errors.iter().any(|e| e == library::NO_FIT) => library::NO_FIT.into(),
         None => nothing_usable(total, rejected.as_ref().map(|(t, w)| (t.as_str(), w.as_str())), worst.is_some(), errors.len()),
     };
     sqlx::query("UPDATE release_groups SET last_search_at = now(), last_search_note = $2 WHERE id = $1").bind(id).bind(&note).execute(db).await?;
@@ -1341,6 +1342,29 @@ mod tests {
     }
 
     /// Staging clears what a cut-off import left, and importing a staged upgrade again changes nothing.
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn search_note_names_the_tags(db: sqlx::PgPool) {
+        let artist: i64 =
+            sqlx::query_scalar("INSERT INTO artists (mbid, name, sort_name) VALUES (gen_random_uuid(), 'A', 'A') RETURNING id").fetch_one(&db).await.unwrap();
+        let rg: i64 = sqlx::query_scalar("INSERT INTO release_groups (artist_id, mbid, title) VALUES ($1, gen_random_uuid(), 'B') RETURNING id")
+            .bind(artist)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO tags (id, label) VALUES (1, 'rock');
+             INSERT INTO indexers (id, name, url) VALUES (1, 'rock', 'http://x/api');
+             INSERT INTO indexer_tags VALUES (1, 1);",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        assert_eq!(super::search_album_now(&db, rg).await.unwrap(), crate::library::NO_FIT);
+        let note: Option<String> = sqlx::query_scalar("SELECT last_search_note FROM release_groups WHERE id = $1").bind(rg).fetch_one(&db).await.unwrap();
+        assert_eq!(note.as_deref(), Some(crate::library::NO_FIT));
+    }
+
     #[sqlx::test]
     #[ignore = "needs DATABASE_URL"]
     async fn finish_stages_once(db: sqlx::PgPool) {
