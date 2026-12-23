@@ -42,6 +42,8 @@ pub fn routes() -> Router<AppState> {
         .route("/artists/suggest", get(suggest_artists))
         .route("/artists/refresh", post(refresh_all))
         .route("/artists/refresh/progress", get(refresh_progress))
+        .route("/artists/selected/refresh", post(refresh_selected))
+        .route("/artists/selected/monitor", post(monitor_selected))
         .route("/artists/{id}", get(artist))
         .route("/artists/{id}/refresh", post(refresh_artist))
         .route("/artists/{id}/delete", post(delete_artist))
@@ -114,8 +116,10 @@ struct ArtistsPage {
     q: String,
     artists: Vec<ArtistRow>,
     chips: Vec<Chip>,
-    /// Every tag, for the filter's dropdown.
+    /// Labels of `tags`, for the filter's dropdown.
     types: Vec<String>,
+    /// Every tag, none ticked, for the selected artists' Tags dialog.
+    tags: Vec<(i64, String, bool)>,
     results: Vec<mb::Artist>,
     albums: Vec<mb::AlbumHit>,
     album_search: bool,
@@ -189,12 +193,14 @@ async fn artists(user: User, State(s): State<AppState>, Query(sq): Query<SearchQ
     }
     let (default_types, default_exclude) = default_filter(&s.db).await?;
     let chips = chips(&[("monitored", "Monitored"), ("unmonitored", "Not monitored"), ("missing", "Missing albums")], artists.iter().map(ArtistRow::cats));
+    let tags = crate::tags::choices(&s.db, &[]).await?;
     render(ArtistsPage {
         user: Some(user),
         q,
         artists,
         chips,
-        types: sqlx::query_scalar("SELECT label FROM tags ORDER BY label").fetch_all(&s.db).await?,
+        types: tags.iter().map(|t| t.1.clone()).collect(),
+        tags,
         results,
         albums,
         album_search,
@@ -724,7 +730,7 @@ struct MonitorForm {
 }
 
 /// The dialog's type filter: `filter` is "default" (follow the settings) or "own" (use `types`/`exclude`,
-/// comma-joined); absent keeps the artist's.
+/// comma-joined); absent or empty keeps the artist's.
 #[derive(Deserialize)]
 struct FilterForm {
     filter: Option<String>,
@@ -741,7 +747,8 @@ impl FilterForm {
     fn parse(&self) -> Filter {
         match self.filter.as_deref()? {
             "own" => Some(Some((known(&self.types, TYPES), known(&self.exclude, SECONDARY_TYPES)))),
-            _ => Some(None),
+            "default" => Some(None),
+            _ => None,
         }
     }
 }
@@ -788,7 +795,16 @@ async fn monitor_artist(_: User, State(s): State<AppState>, Path(id): Path<i64>,
 /// (`None` keeps the saved one). Albums failing the type filter are never picked.
 pub(crate) async fn set_monitoring(db: &PgPool, artist: i64, option: &str, monitor_new: bool, filter: Filter) -> anyhow::Result<()> {
     let mut tx = db.begin().await?;
-    sqlx::query("UPDATE artists SET monitor_new = $2 WHERE id = $1").bind(artist).bind(monitor_new).execute(&mut *tx).await?;
+    apply_monitoring(&mut tx, artist, option, Some(monitor_new), filter).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// `set_monitoring` inside a transaction; a `monitor_new` of None keeps the saved one too.
+async fn apply_monitoring(tx: &mut sqlx::PgConnection, artist: i64, option: &str, monitor_new: Option<bool>, filter: Filter) -> anyhow::Result<()> {
+    if let Some(new) = monitor_new {
+        sqlx::query("UPDATE artists SET monitor_new = $2 WHERE id = $1").bind(artist).bind(new).execute(&mut *tx).await?;
+    }
     if let Some(own) = filter {
         let (types, exclude) = own.unzip();
         sqlx::query("UPDATE artists SET monitor_types = $2, exclude_secondary = $3 WHERE id = $1")
@@ -807,8 +823,35 @@ pub(crate) async fn set_monitoring(db: &PgPool, artist: i64, option: &str, monit
             .execute(&mut *tx)
             .await?;
     }
-    tx.commit().await?;
     Ok(())
+}
+
+/// "3,1,x" → [1, 3]: the ids of the artists selected on the Artists page. Sorted, so that two changes lock rows in the same order.
+pub(crate) fn id_list(s: &str) -> Vec<i64> {
+    let mut ids: Vec<i64> = s.split(',').filter_map(|i| i.trim().parse().ok()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+#[derive(Deserialize)]
+struct MonitorSelected {
+    ids: String,
+    monitor: String,
+    /// "true" or "false"; empty keeps each artist's.
+    monitor_new: String,
+    #[serde(flatten)]
+    filter: FilterForm,
+}
+
+/// Changes the monitoring of several artists, all or none.
+async fn monitor_selected(_: User, State(s): State<AppState>, Form(f): Form<MonitorSelected>) -> Result<Response, AppError> {
+    let mut tx = s.db.begin().await?;
+    for id in id_list(&f.ids) {
+        apply_monitoring(&mut tx, id, &f.monitor, f.monitor_new.parse().ok(), f.filter.parse()).await?;
+    }
+    tx.commit().await?;
+    crate::custom::answer(Ok("/artists".into()))
 }
 
 pub(crate) const MONITOR_OPTIONS: &[&str] = &["all", "future", "missing", "existing", "first", "latest", "none"];
@@ -1341,6 +1384,28 @@ async fn refresh_all(_: User, State(s): State<AppState>) -> Result<Response, App
     let db = s.db.clone();
     tokio::spawn(async move {
         if let Err(e) = refresh_due(&db).await {
+            tracing::warn!("Artist refresh failed: {e:#}");
+        }
+    });
+    render(RefreshProgress { p: Some((0, 0)), skyhook: metadata::use_skyhook(&s.db).await? })
+}
+
+#[derive(Deserialize)]
+struct Selected {
+    ids: String,
+}
+
+/// Marks the selected artists due, then refreshes them in the background, after the current run if one is going.
+async fn refresh_selected(_: User, State(s): State<AppState>, Form(f): Form<Selected>) -> Result<Response, AppError> {
+    let marked = sqlx::query("UPDATE artists SET refreshed_at = NULL WHERE id = ANY($1) AND NOT custom").bind(id_list(&f.ids)).execute(&s.db).await?;
+    if marked.rows_affected() == 0 {
+        let why = r#"<div id="refresh-progress" class="notification is-warning" role="status">Nothing to refresh: custom artists have no online source.</div>"#;
+        return Ok(axum::response::Html(why).into_response());
+    }
+    let db = s.db.clone();
+    tokio::spawn(async move {
+        let _running = REFRESH_RUNNING.lock().await;
+        if let Err(e) = refresh_due_locked(&db).await {
             tracing::warn!("Artist refresh failed: {e:#}");
         }
     });
@@ -2665,38 +2730,51 @@ struct PreviewPage {
     scope: Option<ScopeView>,
 }
 
-/// Limits the Review and Rename pages to one album or artist; empty for the whole library.
-#[derive(Deserialize, Default, Clone, Copy)]
+/// Limits the Review and Rename pages to one album, one artist or several; empty for the whole library.
+#[derive(Deserialize, Default, Clone)]
 pub(crate) struct Scope {
     album: Option<i64>,
     artist: Option<i64>,
+    /// Comma-separated ids.
+    artists: Option<String>,
 }
 
-/// The album or artist a page is limited to, for its links.
+impl Scope {
+    /// None for every artist. A list without a valid id is an empty one, never the whole library.
+    fn artist_ids(&self) -> Option<Vec<i64>> {
+        self.artist.map(|id| vec![id]).or_else(|| self.artists.as_deref().map(id_list))
+    }
+}
+
+/// What a page is limited to, for its links.
 struct ScopeView {
-    kind: &'static str,
-    /// The album's or artist's page.
+    /// "this album"
+    only: &'static str,
+    /// The album's or artist's page, or the list of artists.
     href: String,
     name: String,
     /// Keeps the scope in links to the Review and Rename pages.
     query: String,
 }
 
-async fn scope_view(db: &PgPool, scope: Scope) -> Result<Option<ScopeView>, sqlx::Error> {
-    let (kind, id, name) = if let Some(id) = scope.album {
+async fn scope_view(db: &PgPool, scope: &Scope) -> Result<Option<ScopeView>, sqlx::Error> {
+    if let Some(id) = scope.album {
         let (artist, album) = album_names(db, id).await?;
-        ("album", id, format!("{artist} · {album}"))
-    } else if let Some(id) = scope.artist {
-        ("artist", id, sqlx::query_scalar("SELECT name FROM artists WHERE id = $1").bind(id).fetch_one(db).await?)
-    } else {
-        return Ok(None);
-    };
-    Ok(Some(ScopeView { kind, href: format!("/{kind}s/{id}"), name, query: format!("?{kind}={id}") }))
+        return Ok(Some(ScopeView { only: "this album", href: format!("/albums/{id}"), name: format!("{artist} · {album}"), query: format!("?album={id}") }));
+    }
+    let Some(ids) = scope.artist_ids() else { return Ok(None) };
+    if let [id] = ids[..] {
+        let name = sqlx::query_scalar("SELECT name FROM artists WHERE id = $1").bind(id).fetch_one(db).await?;
+        return Ok(Some(ScopeView { only: "this artist", href: format!("/artists/{id}"), name, query: format!("?artist={id}") }));
+    }
+    let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+    let name = format!("{} selected artists", ids.len());
+    Ok(Some(ScopeView { only: "the selected artists", href: "/artists".into(), name, query: format!("?artists={list}") }))
 }
 
 /// Read-only: shows what renaming and retagging matched files would do; nothing is written.
 async fn preview(user: User, State(s): State<AppState>, Query(only): Query<Scope>) -> Result<Response, AppError> {
-    let scope = scope_view(&s.db, only).await?;
+    let scope = scope_view(&s.db, &only).await?;
     let (template, matched, rows) = plan(&s.db, only).await?;
     let last_apply = setting(&s.db, "library.last_apply").await?.unwrap_or_default();
     render(PreviewPage { user: Some(user), template, matched, rows, last_apply, scope })
@@ -2714,12 +2792,12 @@ pub(crate) async fn plan(db: &PgPool, scope: Scope) -> Result<(String, usize, Ve
                          (SELECT max(g.disc) FROM files g WHERE g.release_group_id = r.id), 1)::int AS discs,
                 (SELECT t.format FROM tracks t WHERE t.release_group_id = r.id AND t.disc = coalesce(f.disc, 1) LIMIT 1) AS disc_format
          FROM files f JOIN release_groups r ON r.id = f.release_group_id JOIN artists a ON a.id = r.artist_id
-         WHERE f.match_confidence >= $1 AND ($2::bigint IS NULL OR r.id = $2) AND ($3::bigint IS NULL OR a.id = $3)
+         WHERE f.match_confidence >= $1 AND ($2::bigint IS NULL OR r.id = $2) AND ($3::bigint[] IS NULL OR a.id = ANY($3))
          ORDER BY a.sort_name, r.first_release_date, f.disc, f.track, f.path",
     )
     .bind(review_below(s).await?)
     .bind(scope.album)
-    .bind(scope.artist)
+    .bind(scope.artist_ids())
     .fetch_all(s)
     .await?;
     let matched = files.len();
@@ -2809,12 +2887,12 @@ async fn review_rows(db: &PgPool, scope: Scope) -> Result<Vec<ReviewRow>, sqlx::
                            ) n ON f.release_group_id IS NULL
          WHERE ((f.release_group_id IS NOT NULL AND f.match_confidence < $1) OR (f.release_group_id IS NULL AND NOT f.ignored))
            AND ($2::bigint IS NULL OR f.release_group_id = $2)
-           AND ($3::bigint IS NULL OR a.id = $3 OR $3 = ANY(n.ids))
+           AND ($3::bigint[] IS NULL OR a.id = ANY($3) OR n.ids && $3)
          ORDER BY f.release_group_id IS NULL, coalesce(a.sort_name, n.sort_name), r.title, f.path",
     )
     .bind(below)
     .bind(scope.album)
-    .bind(scope.artist)
+    .bind(scope.artist_ids())
     .fetch_all(db)
     .await
 }
@@ -2868,7 +2946,7 @@ pub(crate) async fn in_review(db: &PgPool, file: i64) -> Result<bool, sqlx::Erro
 }
 
 async fn review(user: User, State(s): State<AppState>, Query(only): Query<Scope>) -> Result<Response, AppError> {
-    let scope = scope_view(&s.db, only).await?;
+    let scope = scope_view(&s.db, &only).await?;
     let rows = review_rows(&s.db, only).await?;
     let artist_ids: Vec<i64> = rows.iter().flat_map(|r| r.artist_ids.iter().copied()).collect();
     let artists = sqlx::query_as("SELECT id, name FROM artists WHERE id = ANY($1) ORDER BY sort_name").bind(&artist_ids).fetch_all(&s.db).await?;
@@ -2936,10 +3014,10 @@ async fn decide(
 }
 
 async fn apply(_: User, State(s): State<AppState>, Query(only): Query<Scope>) -> Result<Response, AppError> {
+    let query = scope_view(&s.db, &only).await?.map(|v| v.query).unwrap_or_default();
     let db = s.db.clone();
     // Spawned so that leaving the page can't stop it between the files and the database.
     tokio::spawn(async move { apply_all(&db, only).await }).await??;
-    let query = scope_view(&s.db, only).await?.map(|v| v.query).unwrap_or_default();
     Ok(Redirect::to(&format!("/library/preview{query}")).into_response())
 }
 
@@ -4002,6 +4080,85 @@ mod slug_tests {
         let moved = (1..=FILES).filter(|i| !old(*i).exists()).count();
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!((moved, saved), (FILES as usize, i64::from(FILES)));
+    }
+
+    #[test]
+    fn scope_never_widens() {
+        let of = |artists: Option<&str>| Scope { artists: artists.map(str::to_owned), ..Default::default() }.artist_ids();
+        assert_eq!(of(None), None);
+        assert_eq!(of(Some("3, 1,x,3")), Some(vec![1, 3]));
+        assert_eq!(of(Some("")), Some(vec![]));
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn rename_and_review_keep_to_the_selected_artists(db: PgPool) {
+        let mut artists = Vec::new();
+        for _ in 0..3 {
+            let (artist, album) = add_album(&db, true, false, true).await;
+            add_file(&db, album).await;
+            artists.push(artist);
+        }
+        let scope = |ids: &[i64]| Scope { artists: Some(ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")), ..Default::default() };
+        // (confidence, whether the files are up for renaming; else they wait for review)
+        for (confidence, rename) in [(1.0f32, true), (0.5, false)] {
+            sqlx::query("UPDATE files SET match_confidence = $1").bind(confidence).execute(&db).await.unwrap();
+            for ids in [&artists[..2], &artists[..1], &[]] {
+                let found = (plan(&db, scope(ids)).await.unwrap().1, review_rows(&db, scope(ids)).await.unwrap().len());
+                assert_eq!(found, if rename { (ids.len(), 0) } else { (0, ids.len()) }, "{ids:?}");
+            }
+        }
+        let view = scope_view(&db, &scope(&artists[..2])).await.unwrap().unwrap();
+        assert_eq!(view.query, format!("?artists={},{}", artists[0], artists[1]));
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn monitoring_selected_artists_keeps_what_is_not_picked(db: PgPool) {
+        let (a, _) = add_album(&db, false, false, true).await;
+        let (b, _) = add_album(&db, false, false, true).await;
+        let (other, _) = add_album(&db, false, false, true).await;
+        sqlx::query("UPDATE release_groups SET primary_type = 'Album'").execute(&db).await.unwrap();
+        sqlx::query("UPDATE artists SET monitor_new = true, monitor_types = '{Album}', exclude_secondary = '{}' WHERE id = $1")
+            .bind(a)
+            .execute(&db)
+            .await
+            .unwrap();
+        let post = async |monitor: &str, new: &str, filter: &str| {
+            let filter = FilterForm { filter: Some(filter.into()), types: "Album,EP".into(), exclude: String::new() };
+            let form = MonitorSelected { ids: format!("{b},{a}"), monitor: monitor.into(), monitor_new: new.into(), filter };
+            assert!(monitor_selected(User { username: "u".into() }, State(AppState { db: db.clone() }), Form(form)).await.is_ok());
+        };
+        let state = async |id: i64| -> (bool, Option<Vec<String>>, bool) {
+            sqlx::query_as(
+                "SELECT monitor_new, monitor_types, (SELECT bool_or(monitored) FROM release_groups WHERE artist_id = a.id) FROM artists a WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_one(&db)
+            .await
+            .unwrap()
+        };
+        let own = |types: &[&str]| Some(types.iter().map(|t| t.to_string()).collect::<Vec<_>>());
+        let untouched = state(other).await;
+        let b_new = state(b).await.0;
+        post("all", "", "").await;
+        assert_eq!((state(a).await, state(b).await), ((true, own(&["Album"]), true), (b_new, None, true)));
+        post("", "false", "own").await;
+        assert_eq!((state(a).await, state(b).await), ((false, own(&["Album", "EP"]), true), (false, own(&["Album", "EP"]), true)));
+        post("none", "", "default").await;
+        assert_eq!((state(a).await, state(b).await), ((false, None, false), (false, None, false)));
+        assert_eq!(state(other).await, untouched);
+    }
+
+    /// Only a custom artist, as an official one would be fetched from the internet.
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn refreshing_selected_custom_artists_does_nothing(db: PgPool) {
+        let (artist, _) = add_album(&db, false, true, true).await;
+        let form = Form(Selected { ids: artist.to_string() });
+        assert!(refresh_selected(User { username: "u".into() }, State(AppState { db: db.clone() }), form).await.is_ok());
+        let kept: bool = sqlx::query_scalar("SELECT refreshed_at IS NOT NULL FROM artists").fetch_one(&db).await.unwrap();
+        assert!(kept);
     }
 
     async fn add_file(db: &PgPool, album: i64) {

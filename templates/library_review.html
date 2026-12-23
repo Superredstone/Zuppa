@@ -13,7 +13,7 @@
   </ul>
 </nav>
 <h1 class="title">Review matches</h1>
-<p class="subtitle is-6 has-text-grey">{{ rows.len() }} files matched by name or a weak fingerprint, or not matched at all. They stay out of <a href="/library/preview{% if let Some(s) = scope %}{{ s.query }}{% endif %}">renaming</a> until you confirm them. Decisions change no files.{% if let Some(s) = scope %} Only this {{ s.kind }} is shown; <a href="/library/review">review all</a>.{% endif %}</p>
+<p class="subtitle is-6 has-text-grey">{{ rows.len() }} files matched by name or a weak fingerprint, or not matched at all. They stay out of <a href="/library/preview{% if let Some(s) = scope %}{{ s.query }}{% endif %}">renaming</a> until you confirm them. Decisions change no files.{% if let Some(s) = scope %} Showing only {{ s.only }}; <a href="/library/review">review all</a>.{% endif %}</p>
 
 {% if rows.is_empty() %}
 <div class="notification is-success" role="status"><span class="icon"><i class="fas fa-check"></i></span> Nothing to review.</div>
