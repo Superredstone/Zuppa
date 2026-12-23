@@ -13,6 +13,7 @@ mod notify;
 mod profiles;
 mod rest;
 mod retag;
+mod root_folders;
 mod settings;
 mod setup;
 mod sources;
@@ -101,6 +102,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(setup::routes())
         .merge(settings::routes())
         .merge(profiles::routes())
+        .merge(root_folders::routes())
         .merge(library::routes())
         .merge(retag::routes())
         .merge(tags::routes())

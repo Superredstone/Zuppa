@@ -10,11 +10,7 @@
     <div class="column">
       <section class="box">
         <h2 class="title is-5"><span class="icon-text"><span class="icon has-text-primary"><i class="fas fa-folder-open"></i></span><span>Library</span></span></h2>
-        <div class="field">
-          <label class="label" for="lib-path">Library folder</label>
-          <div class="control has-icons-left"><input class="input" id="lib-path" name="path" value="{{ path }}" required><span class="icon is-left"><i class="fas fa-folder"></i></span></div>
-          <p class="help">Scan it from the <a href="/library">Library</a> page.</p>
-        </div>
+        <p class="mb-4">Set where your music is under <a href="/settings/root-folders">Root folders</a>, and scan it from the <a href="/library">Library</a> page.</p>
         <div class="field">
           <label class="checkbox"><input type="checkbox" name="override_images" aria-describedby="override-help" {% if override_images %}checked{% endif %}> Always replace local images</label>
           <p class="help" id="override-help">Zuppa always adds missing covers and artist photos. With this on, it also replaces existing ones, starting when you save. Replaced files can't be recovered.</p>

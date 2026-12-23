@@ -1,0 +1,50 @@
+{# Add (id 0) or edit dialog of a root folder, loaded into #root-slot. #}
+<div class="modal is-active" id="root-folder" role="dialog" aria-modal="true" aria-labelledby="root-title">
+  <div class="modal-background" onclick="document.getElementById('root-folder').remove()"></div>
+  <form class="modal-card" hx-post="/settings/root-folders/{{ id }}" hx-target="#root-form-error" hx-disabled-elt="find button.is-primary">
+    <header class="modal-card-head"><p class="modal-card-title" id="root-title">{% if id == 0 %}Add root folder{% else %}Edit root folder{% endif %}</p><button type="button" class="delete" aria-label="Close" onclick="document.getElementById('root-folder').remove()"></button></header>
+    <section class="modal-card-body">
+      <div class="field">
+        <label class="label" for="root-name">Name</label>
+        <div class="control"><input class="input" id="root-name" name="name" value="{{ name }}" required autocomplete="off"></div>
+      </div>
+      <div class="field">
+        <label class="label" for="root-path">Path</label>
+        <div class="control has-icons-left"><input class="input" id="root-path" name="path" value="{{ path }}" required autocomplete="off"{% if !fixed.is_empty() %} disabled{% endif %}><span class="icon is-left"><i class="fas fa-folder"></i></span></div>
+        <p class="help">{% if !fixed.is_empty() %}{{ fixed }}{% else %}As Zuppa sees it. It must exist, and can't be inside another root folder or your downloads folder. Saving a new path scans it: artists named in the files' tags are added, and nothing is moved.{% endif %}</p>
+      </div>
+      <p class="heading mb-3 mt-5">Artists added here start with</p>
+      <div class="field">
+        <label class="label" for="root-quality">Quality profile</label>
+        <div class="control"><div class="select is-fullwidth"><select name="quality_profile" id="root-quality">
+          <option value="">The default one</option>
+          {% for (pid, label) in qualities %}<option value="{{ pid }}"{% if quality.as_ref() == Some(pid) %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select></div></div>
+      </div>
+      <div class="field">
+        <label class="label" for="root-metadata">Metadata profile</label>
+        <div class="control"><div class="select is-fullwidth"><select name="metadata_profile" id="root-metadata">
+          <option value="">The default one</option>
+          {% for (pid, label) in metadatas %}<option value="{{ pid }}"{% if metadata.as_ref() == Some(pid) %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select></div></div>
+      </div>
+      <div class="field">
+        <label class="label" for="root-monitor">Monitor</label>
+        <div class="control"><div class="select is-fullwidth"><select name="monitor" id="root-monitor">
+          {% include "monitor_options.html" %}
+        </select></div></div>
+        <label class="checkbox mt-3"><input type="checkbox" name="monitor_new" value="true"{% if monitor_new %} checked{% endif %}> Monitor new albums</label>
+        <p class="help">What the dialog for adding an artist suggests. Artists found by a scan start unmonitored.</p>
+      </div>
+      {% let new_tags = "" %}{% include "tag_fields.html" %}
+      <div id="root-form-error" aria-live="polite"></div>
+    </section>
+    <footer class="modal-card-foot buttons is-justify-content-flex-end">
+      <button type="button" class="button" onclick="document.getElementById('root-folder').remove()">Cancel</button>
+      <button class="button is-primary">{% if id == 0 %}Add{% else %}Save{% endif %}</button>
+    </footer>
+  </form>
+  <script>document.getElementById("root-monitor").value = "{{ monitor }}";</script>
+</div>

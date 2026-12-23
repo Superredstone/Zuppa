@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::{
     AppError, AppState,
     auth::User,
-    library::{TYPES, cached_tracklist, clock, image_error, insert_artist, match_files, move_image, review_below},
+    library::{TYPES, cached_tracklist, clock, image_error, insert_artist, match_files, move_image, review_below, settle_roots},
     metadata::{self, musicbrainz as mb, skyhook},
     render,
 };
@@ -128,6 +128,7 @@ pub(crate) async fn create_artist(db: &PgPool, f: &ArtistForm) -> anyhow::Result
     no_image(&mut tx, format!("artist:{mbid}")).await?;
     tx.commit().await?;
     match_files(db).await?;
+    settle_roots(db, &[id], None).await?;
     Ok(id)
 }
 

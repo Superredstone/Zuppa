@@ -16,7 +16,7 @@ use crate::{
     AppError, AppState,
     auth::{User, base_url},
     downloads::{CHECK_SECS, SEARCH_HOURS},
-    library::{OVERRIDE_IMAGES, REVIEW_BELOW, library_path, review_below, set_library_path, set_setting, setting, setting_num},
+    library::{OVERRIDE_IMAGES, REVIEW_BELOW, review_below, set_setting, setting, setting_num},
     metadata::SOURCE_KEY,
     render,
 };
@@ -42,7 +42,6 @@ pub fn routes() -> Router<AppState> {
 struct SettingsPage {
     user: Option<User>,
     source: String,
-    path: String,
     acoustid_key: bool,
     auto_search: bool,
     override_images: bool,
@@ -64,7 +63,6 @@ async fn page(user: User, State(s): State<AppState>, axum::extract::Query(q): ax
     render(SettingsPage {
         user: Some(user),
         source,
-        path: library_path(&s.db).await?,
         acoustid_key: setting(&s.db, "acoustid.key").await?.is_some_and(|k| !k.is_empty()),
         auto_search: setting(&s.db, crate::downloads::AUTO_SEARCH).await?.as_deref() == Some("on"),
         override_images: setting(&s.db, OVERRIDE_IMAGES).await?.as_deref() == Some("on"),
@@ -79,7 +77,6 @@ async fn page(user: User, State(s): State<AppState>, axum::extract::Query(q): ax
 #[derive(Deserialize)]
 struct SettingsForm {
     source: String,
-    path: String,
     #[serde(default)]
     acoustid_key: String,
     /// Checkbox: present only when ticked.
@@ -95,15 +92,6 @@ async fn save(_: User, State(s): State<AppState>, Form(f): Form<SettingsForm>) -
     // Only known values reach the settings table.
     let source = if f.source == "musicbrainz" { "musicbrainz" } else { "skyhook" };
     set_setting(&s.db, SOURCE_KEY, source).await?;
-    let path = f.path.trim();
-    if !path.is_empty()
-        && let Err(e) = set_library_path(&s.db, path).await
-    {
-        return match e.downcast_ref::<crate::custom::Refused>() {
-            Some(why) => Ok((axum::http::StatusCode::BAD_REQUEST, why.to_string()).into_response()),
-            None => Err(e.into()),
-        };
-    }
     // Blank keeps the saved key; a wrong key shows up as an error on the next scan.
     let key = f.acoustid_key.trim();
     if !key.is_empty() {

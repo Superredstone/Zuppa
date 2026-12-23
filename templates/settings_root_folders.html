@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Root folders · Zuppa{% endblock %}
+{% block content %}
+{% let tab = "/settings/root-folders" %}{% include "settings_tabs.html" %}
+<div class="level">
+  <div class="level-left is-flex-shrink-1"><div class="level-item is-block is-flex-shrink-1">
+    <h1 class="title">Root folders</h1>
+    <p class="subtitle is-6 has-text-grey">Your music folders. Each artist's new downloads go to its own, and artists start with the settings of the one they are added to. Folders on another disk than your downloads get copies instead of hardlinks, which take up space twice.</p>
+  </div></div>
+  <div class="level-right ml-4"><div class="level-item">
+    <button class="button is-primary" hx-get="/settings/root-folders/0" hx-target="#root-slot"><span class="icon"><i class="fas fa-plus"></i></span><span>Add root folder</span></button>
+  </div></div>
+</div>
+<div class="table-container">
+  <table class="table is-fullwidth is-hoverable">
+    <thead><tr><th>Name</th><th>Path</th><th>Artists</th><th>Files</th><th></th></tr></thead>
+    <tbody>
+      {% for (r, there) in roots %}
+      <tr>
+        <td>{{ r.name }}</td>
+        <td>{{ r.path }}{% if !there %} <span class="tag is-danger">Not found</span>{% endif %}</td>
+        <td>{{ r.artists }}</td>
+        <td>{{ r.files }}</td>
+        <td>
+          <div class="buttons is-right">
+            <button class="button is-small" hx-get="/settings/root-folders/{{ r.id }}" hx-target="#root-slot"><span class="icon"><i class="fas fa-pen"></i></span><span>Edit</span></button>
+            {% if r.id != crate::library::MAIN_ROOT %}
+            <button class="button is-small is-danger is-light" hx-post="/settings/root-folders/{{ r.id }}/delete" hx-target="#root-error"
+                    hx-confirm="Remove {{ r.name }}? {% if r.files > 0 %}Zuppa forgets the {{ r.files }} files in it and any matches you confirmed, so their albums can show as missing. {% endif %}The music stays on disk."><span class="icon"><i class="fas fa-trash"></i></span><span>Remove</span></button>
+            {% endif %}
+          </div>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+<div id="root-error" aria-live="polite"></div>
+<div id="root-slot"></div>
+{% endblock %}

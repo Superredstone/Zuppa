@@ -1,8 +1,8 @@
 {# Shared "how to monitor" dialog. Buttons open it with data-action, data-name, data-title, data-mbid,
    data-artist (album add), data-album-only (hides the option select and profiles), data-monitor-new ("true" ticks it),
    data-monitor (the option to open on, "" = keep; absent = "all", without the keep option),
-   data-quality and data-metadata (the artist's profile ids; absent = the defaults). Needs `profiles`. #}
-<div class="modal" id="monitor-modal" data-default-quality="{{ profiles.default_quality }}" data-default-metadata="{{ profiles.default_metadata }}">
+   data-root, data-quality and data-metadata (the artist's; absent = a new artist, which starts with its root folder's). Needs `profiles`. #}
+<div class="modal" id="monitor-modal">
   <div class="modal-background"></div>
   <form class="modal-card" method="post" id="monitor-form">
     <header class="modal-card-head"><p class="modal-card-title" id="monitor-title"></p><button type="button" class="delete" aria-label="Close"></button></header>
@@ -33,6 +33,19 @@
   </form>
 </div>
 <script>
+// A new artist takes over the root folder's defaults; for others, a changed folder offers to move the files.
+function rootPicked(select) {
+  const f = select.form, d = select.selectedOptions[0]?.dataset, adding = select.dataset.adding === "true";
+  if (adding && d) {
+    f.elements.quality_profile.value = d.quality;
+    f.elements.metadata_profile.value = d.metadata;
+    f.elements.monitor.value = d.monitor;
+    f.elements.monitor_new.checked = d.new === "true";
+  }
+  const offer = !adding && select.value !== "" && select.value !== select.dataset.current;
+  select.closest(".field").querySelector(".root-move").classList.toggle("is-hidden", !offer);
+  if (!offer) f.elements.move_files.checked = false;
+}
 function askMonitor(b) {
   const f = document.getElementById("monitor-form"), d = b.dataset, albumOnly = "albumOnly" in d;
   f.reset();
@@ -49,12 +62,19 @@ function askMonitor(b) {
   document.getElementById("monitor-keep-help").classList.toggle("is-hidden", adding);
   document.getElementById("monitor-select").value = adding ? "all" : d.monitor;
   document.getElementById("monitor-profiles").classList.toggle("is-hidden", albumOnly);
-  const m = document.getElementById("monitor-modal").dataset;
-  f.elements.quality_profile.value = d.quality || m.defaultQuality;
-  f.elements.metadata_profile.value = d.metadata || m.defaultMetadata;
-  // Album-only adds leave the artist's profiles alone: a disabled field is not sent.
-  f.elements.quality_profile.disabled = f.elements.metadata_profile.disabled = albumOnly;
   document.getElementById("monitor-new").checked = d.monitorNew === "true";
+  const root = f.elements.root_folder;
+  root.options[0].hidden = root.options[0].disabled = !adding;
+  root.value = d.root || "";
+  root.dataset.current = d.root || "";
+  root.dataset.adding = adding && !albumOnly;
+  if (!adding) {
+    f.elements.quality_profile.value = d.quality;
+    f.elements.metadata_profile.value = d.metadata;
+  }
+  rootPicked(root);
+  // Album-only adds leave the artist's own alone: a disabled field is not sent.
+  root.disabled = f.elements.quality_profile.disabled = f.elements.metadata_profile.disabled = albumOnly;
   document.getElementById("monitor-modal").classList.add("is-active");
 }
 </script>
