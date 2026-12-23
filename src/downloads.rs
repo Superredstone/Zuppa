@@ -97,8 +97,8 @@ async fn replace(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Res
     Ok(Redirect::to("/downloads").into_response())
 }
 
-/// Confirmed upgrade: deletes the album's current files and moves the staged ones into place.
-/// Nothing is deleted unless every staged file is there and no target belongs to another album.
+/// Confirmed upgrade: puts the staged files in place of the album's current ones, which are only deleted
+/// once the new ones are in place and saved. On an error everything goes back to where it was.
 async fn replace_files(db: &PgPool, id: i64) -> anyhow::Result<()> {
     let _lock = IMPORTING.lock().await;
     let (rg, staged, targets): (i64, Vec<String>, Vec<String>) =
@@ -108,28 +108,7 @@ async fn replace_files(db: &PgPool, id: i64) -> anyhow::Result<()> {
             .await?;
     let old: Vec<String> = sqlx::query_scalar("SELECT path FROM files WHERE release_group_id = $1").bind(rg).fetch_all(db).await?;
     let stage_dir = staging_dir(db, id).await?;
-    let (old2, targets2) = (old.clone(), targets.clone());
-    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-        for (from, to) in staged.iter().zip(&targets2) {
-            anyhow::ensure!(std::path::Path::new(from).exists(), "the staged file {from} is gone; discard this upgrade");
-            anyhow::ensure!(!std::path::Path::new(to).exists() || old2.contains(to), "{to} exists and is not part of this album");
-        }
-        for p in &old2 {
-            match std::fs::remove_file(p) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).with_context(|| format!("deleting {p}")),
-                _ => {}
-            }
-        }
-        for (from, to) in staged.iter().zip(&targets2) {
-            let dir = std::path::Path::new(to).parent().context("no parent folder")?;
-            std::fs::create_dir_all(dir).with_context(|| format!("creating folder {}", dir.display()))?;
-            std::fs::rename(from, to).with_context(|| format!("moving {from} to {to}"))?;
-        }
-        // Best effort: what's left is an empty folder.
-        let _ = std::fs::remove_dir_all(stage_dir);
-        Ok(())
-    })
-    .await??;
+    // Committed after the files have moved, so that only the commit itself can still fail then.
     let mut tx = db.begin().await?;
     sqlx::query("DELETE FROM files WHERE path = ANY($1)").bind(&old).execute(&mut *tx).await?;
     pin(&mut *tx, &targets, rg).await?;
@@ -138,10 +117,78 @@ async fn replace_files(db: &PgPool, id: i64) -> anyhow::Result<()> {
         .bind(format!("Upgrade replaced {} files with {}", old.len(), targets.len()))
         .execute(&mut *tx)
         .await?;
-    tx.commit().await?;
+    let (aside, moved) = tokio::task::spawn_blocking(move || swap(id, &old, &staged, &targets)).await??;
+    if let Err(e) = tx.commit().await {
+        tokio::task::spawn_blocking(move || {
+            undo(&moved);
+            undo(&aside);
+        })
+        .await?;
+        return Err(e.into());
+    }
+    tokio::task::spawn_blocking(move || {
+        for (_, p) in aside {
+            if let Err(e) = std::fs::remove_file(&p) {
+                tracing::warn!("deleting the replaced file {}: {e}", p.display());
+            }
+        }
+        // Best effort: what's left is an empty folder.
+        let _ = std::fs::remove_dir_all(stage_dir);
+    })
+    .await?;
     crate::jobs::enqueue_once(db, "library_scan", serde_json::Value::Null).await?;
     crate::notify::library_changed(db);
     Ok(())
+}
+
+/// Files that were moved, as (from, to).
+type Moves = Vec<(PathBuf, PathBuf)>;
+
+/// Sets the `old` files aside and moves the staged ones to their targets. Returns both groups of moves;
+/// on an error they are undone.
+fn swap(id: i64, old: &[String], staged: &[String], targets: &[String]) -> anyhow::Result<(Moves, Moves)> {
+    for from in staged {
+        anyhow::ensure!(std::path::Path::new(from).exists(), "the staged file {from} is gone; discard this upgrade");
+    }
+    let (mut aside, mut moved) = (Moves::new(), Moves::new());
+    let res = (|| {
+        for (i, p) in old.iter().enumerate() {
+            let p = PathBuf::from(p);
+            // Beside the song, as Discard deletes the staging folder. Short, as the song's name may already have
+            // the longest length, and without an extension, so scans skip it.
+            // shortcut: a crash before the end leaves these to be renamed back by hand; restore them at startup if that ever happens.
+            let to = p.with_file_name(format!(".zuppa-old-{id}-{i}"));
+            anyhow::ensure!(!to.exists(), "{} is left from an earlier try; rename it back or delete it", to.display());
+            match std::fs::rename(&p, &to) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e).with_context(|| format!("setting {} aside", p.display())),
+                Ok(()) => aside.push((p, to)),
+            }
+        }
+        for (from, to) in staged.iter().zip(targets) {
+            let (from, to) = (PathBuf::from(from), PathBuf::from(to));
+            anyhow::ensure!(!to.exists(), "{} exists and is not part of this album", to.display());
+            let dir = to.parent().context("no parent folder")?;
+            std::fs::create_dir_all(dir).with_context(|| format!("creating folder {}", dir.display()))?;
+            std::fs::rename(&from, &to).with_context(|| format!("moving {} to {}", from.display(), to.display()))?;
+            moved.push((from, to));
+        }
+        Ok(())
+    })();
+    if let Err(e) = res {
+        undo(&moved);
+        undo(&aside);
+        return Err(e);
+    }
+    Ok((aside, moved))
+}
+
+fn undo(moves: &Moves) {
+    for (from, to) in moves.iter().rev() {
+        if let Err(e) = std::fs::rename(to, from) {
+            tracing::error!("moving {} back to {}: {e}", to.display(), from.display());
+        }
+    }
 }
 
 async fn discard(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
@@ -1337,6 +1384,71 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(row, ("upgrade".to_owned(), "first".to_owned()));
         assert_eq!(left, (b"music".to_vec(), b"music".to_vec()));
+    }
+
+    /// A Replace that fails, on a move or on saving, puts everything back, and works once the cause is gone (#72).
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn failed_replace_keeps_the_album(db: sqlx::PgPool) {
+        let root = std::env::temp_dir().join(format!("zuppa-replace-{}", std::process::id()));
+        crate::library::set_setting(&db, "library.path", root.to_str().unwrap()).await.unwrap();
+        let artist: i64 = sqlx::query_scalar("INSERT INTO artists (mbid, name, sort_name) VALUES (gen_random_uuid(), 'A', 'A') RETURNING id").fetch_one(&db).await.unwrap();
+        let rg: i64 = sqlx::query_scalar("INSERT INTO release_groups (artist_id, mbid, title) VALUES ($1, gen_random_uuid(), 'B') RETURNING id")
+            .bind(artist)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let id: i64 = sqlx::query_scalar("INSERT INTO downloads (release_group_id, title, state) VALUES ($1, 'T', 'upgrade') RETURNING id").bind(rg).fetch_one(&db).await.unwrap();
+        let stage = super::staging_dir(&db, id).await.unwrap();
+        std::fs::create_dir_all(&stage).unwrap();
+        std::fs::create_dir_all(root.join("B")).unwrap();
+        let paths = |dir: &std::path::Path, names: [&str; 2]| names.map(|n| dir.join(n).to_str().unwrap().to_owned());
+        let old = paths(&root.join("B"), ["1.mp3", "2.mp3"]);
+        let staged = paths(&stage, ["1.mp3", "2.flac"]);
+        // The first takes an old file's place; the second needs a folder where a file is in the way.
+        let targets = paths(&root.join("B"), ["1.mp3", "CD 02/2.flac"]);
+        let blocker = root.join("B/CD 02");
+        std::fs::write(&blocker, b"in the way").unwrap();
+        for p in &old {
+            std::fs::write(p, format!("old {p}")).unwrap();
+            sqlx::query("INSERT INTO files (path, size, format, release_group_id) VALUES ($1, 1, 'mp3', $2)").bind(p).bind(rg).execute(&db).await.unwrap();
+        }
+        for p in &staged {
+            std::fs::write(p, format!("new {p}")).unwrap();
+        }
+        sqlx::query("UPDATE downloads SET staged = $2, targets = $3 WHERE id = $1").bind(id).bind(&staged[..]).bind(&targets[..]).execute(&db).await.unwrap();
+        let untouched = || {
+            old.iter().all(|p| std::fs::read_to_string(p).is_ok_and(|s| s == format!("old {p}")))
+                && staged.iter().all(|p| std::fs::read_to_string(p).is_ok_and(|s| s == format!("new {p}")))
+        };
+
+        assert!(super::replace_files(&db, id).await.is_err());
+        assert!(untouched(), "a failed move must put the files back");
+
+        std::fs::remove_file(&blocker).unwrap();
+        // Fails only at commit, when the files have already moved.
+        for sql in [
+            "CREATE FUNCTION no() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no'; END $$",
+            "CREATE CONSTRAINT TRIGGER no AFTER UPDATE ON downloads DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION no()",
+        ] {
+            sqlx::query(sql).execute(&db).await.unwrap();
+        }
+        assert!(super::replace_files(&db, id).await.is_err());
+        assert!(untouched(), "a failed save must put the files back");
+
+        sqlx::query("DROP TRIGGER no ON downloads").execute(&db).await.unwrap();
+        super::replace_files(&db, id).await.unwrap();
+        for (from, to) in staged.iter().zip(&targets) {
+            assert_eq!(std::fs::read_to_string(to).unwrap(), format!("new {from}"));
+        }
+        let mut left: Vec<_> = std::fs::read_dir(root.join("B")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["1.mp3", "CD 02"]);
+        assert!(!stage.exists());
+        let state: String = sqlx::query_scalar("SELECT state FROM downloads WHERE id = $1").bind(id).fetch_one(&db).await.unwrap();
+        let rows: Vec<String> = sqlx::query_scalar("SELECT path FROM files ORDER BY path").fetch_all(&db).await.unwrap();
+        assert_eq!((state.as_str(), rows), ("imported", targets.to_vec()));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// A target that is already a hardlink to the download must not be copied over: that would empty both.
