@@ -4,9 +4,11 @@
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 use sqlx::PgPool;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const QUIET: Duration = Duration::from_secs(30);
+/// Not each minute: a try walks the folder up to the part that fails.
+const RETRY: Duration = Duration::from_secs(300);
 
 pub fn start(db: PgPool) {
     tokio::spawn(async move {
@@ -26,6 +28,25 @@ async fn present(db: &PgPool) -> anyhow::Result<Vec<String>> {
     Ok(roots)
 }
 
+/// Starts watching the `pending` folders and keeps those that fail in it; true if any is watched now.
+/// Trying a folder again is safe: notify updates the watches a failed try left behind.
+fn add(watcher: &mut impl Watcher, pending: &mut Vec<String>, warn: bool) -> bool {
+    let before = pending.len();
+    pending.retain(|root| match watcher.watch(Path::new(root), RecursiveMode::Recursive) {
+        Ok(()) => {
+            tracing::info!("watching {root} for changes");
+            false
+        }
+        Err(e) => {
+            if warn {
+                tracing::warn!("library watcher: {root}: {e}; will try again");
+            }
+            true
+        }
+    });
+    pending.len() < before
+}
+
 /// Watches the root folders until one is added, changed, or comes or goes (checked each minute).
 async fn watch(db: &PgPool) -> anyhow::Result<()> {
     let roots = present(db).await?;
@@ -36,17 +57,17 @@ async fn watch(db: &PgPool) -> anyhow::Result<()> {
             let _ = tx.send(e);
         }
     })?;
-    let mut failed = 0;
-    for root in &roots {
-        if let Err(e) = watcher.watch(Path::new(root), RecursiveMode::Recursive) {
-            tracing::warn!("library watcher: {root}: {e}");
-            failed += 1;
-        }
-    }
-    anyhow::ensure!(failed < roots.len(), "no root folder can be watched");
-    tracing::info!("watching {} for changes", roots.join(", "));
+    let mut failed = roots.clone();
+    anyhow::ensure!(add(&mut watcher, &mut failed, true), "no root folder can be watched");
+    let mut tried = Instant::now();
     let mut dirty = false;
     loop {
+        // Here and not when idle, as a busy folder could put that off forever.
+        if !failed.is_empty() && tried.elapsed() >= RETRY {
+            // What changed while a folder was not watched needs a scan too.
+            dirty |= add(&mut watcher, &mut failed, false);
+            tried = Instant::now();
+        }
         let wait = if dirty { QUIET } else { Duration::from_secs(60) };
         match tokio::time::timeout(wait, rx.recv()).await {
             Ok(Some(e)) => dirty |= relevant(&e),
@@ -87,5 +108,27 @@ mod tests {
         assert!(!relevant(&ev(EventKind::Access(AccessKind::Any), "/m/A/x.flac")));
         assert!(!relevant(&ev(EventKind::Modify(ModifyKind::Any), "/m/A/x.flac")));
         assert!(!relevant(&ev(EventKind::Create(CreateKind::File), "/m/.zuppa-upgrades/3/x.flac")));
+    }
+
+    #[test]
+    fn failed_folder_is_watched_later() {
+        let dir = std::env::temp_dir().join(format!("zuppa-watch-{}", std::process::id()));
+        let (good, bad) = (dir.join("good"), dir.join("bad"));
+        std::fs::create_dir_all(&good).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut watcher = notify::recommended_watcher(tx).unwrap();
+        let mut failed = vec![good.display().to_string(), bad.display().to_string()];
+        assert!(add(&mut watcher, &mut failed, true));
+        assert_eq!(failed, [bad.display().to_string()]);
+        assert!(!add(&mut watcher, &mut failed, false));
+
+        std::fs::create_dir(&bad).unwrap();
+        assert!(add(&mut watcher, &mut failed, false));
+        assert!(failed.is_empty());
+        for song in [good.join("x.flac"), bad.join("x.flac")] {
+            std::fs::write(&song, "").unwrap();
+            while !rx.recv_timeout(Duration::from_secs(5)).unwrap().is_ok_and(|e| relevant(&e) && e.paths.contains(&song)) {}
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
