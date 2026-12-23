@@ -1,0 +1,871 @@
+[
+  {
+    "arguments": {
+      "properties": {},
+      "type": "object"
+    },
+    "method": "GET",
+    "path": "/artists",
+    "status": 200,
+    "tool": "list_artists"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "artist_mbid": {
+          "type": "string"
+        },
+        "monitor": {
+          "enum": [
+            "all",
+            "future",
+            "missing",
+            "existing",
+            "first",
+            "latest",
+            "none"
+          ],
+          "type": "string"
+        },
+        "monitor_new": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "artist_mbid",
+        "monitor"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "path": "/artists",
+    "status": 201,
+    "tool": "add_official_artist"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "artist_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "artist_id"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "path": "/artists/{artist_id}/albums",
+    "status": 200,
+    "tool": "list_albums"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "artist_id": {
+          "type": "integer"
+        },
+        "monitor": {
+          "enum": [
+            "all",
+            "future",
+            "missing",
+            "existing",
+            "first",
+            "latest",
+            "none"
+          ],
+          "type": "string"
+        },
+        "monitor_new": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "artist_id",
+        "monitor"
+      ],
+      "type": "object"
+    },
+    "method": "PUT",
+    "path": "/artists/{artist_id}/monitoring",
+    "status": 200,
+    "tool": "monitor_artist"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "artist_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "artist_id"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "path": "/artists/{artist_id}/refresh",
+    "status": 200,
+    "tool": "refresh_artist"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "artist_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "artist_id"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "path": "/artists/{artist_id}/photos",
+    "status": 200,
+    "tool": "list_photos"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "artist_id": {
+          "type": "integer"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "artist_id",
+        "url"
+      ],
+      "type": "object"
+    },
+    "method": "PUT",
+    "path": "/artists/{artist_id}/photo",
+    "status": 200,
+    "tool": "set_photo"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "album_mbid": {
+          "type": "string"
+        },
+        "artist_mbid": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "album_mbid",
+        "artist_mbid"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "path": "/albums",
+    "status": 201,
+    "tool": "add_official_album"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "album_id": {
+          "type": "integer"
+        },
+        "monitored": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "album_id",
+        "monitored"
+      ],
+      "type": "object"
+    },
+    "method": "PUT",
+    "path": "/albums/{album_id}/monitoring",
+    "status": 200,
+    "tool": "monitor_album"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "album_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "album_id"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "path": "/albums/{album_id}/files",
+    "status": 200,
+    "tool": "list_files"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "album_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "album_id"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "path": "/albums/{album_id}/covers",
+    "status": 200,
+    "tool": "list_covers"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "album_id": {
+          "type": "integer"
+        },
+        "cover_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "album_id",
+        "cover_id"
+      ],
+      "type": "object"
+    },
+    "method": "PUT",
+    "path": "/albums/{album_id}/cover",
+    "status": 200,
+    "tool": "set_cover"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "album_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "album_id"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "path": "/albums/{album_id}/search",
+    "status": 200,
+    "tool": "search_album"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "album_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "album_id"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "path": "/albums/{album_id}/releases",
+    "status": 200,
+    "tool": "list_releases"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "album_id": {
+          "type": "integer"
+        },
+        "release_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "album_id",
+        "release_id"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "path": "/albums/{album_id}/releases/{release_id}/grab",
+    "status": 200,
+    "tool": "grab_release"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "album_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "album_id"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "path": "/albums/{album_id}/songs",
+    "status": 200,
+    "tool": "list_songs"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "album_id": {
+          "type": "integer"
+        },
+        "disc": {
+          "type": "integer"
+        },
+        "length": {
+          "type": "string"
+        },
+        "number": {
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "album_id",
+        "number",
+        "title"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "path": "/albums/{album_id}/songs",
+    "status": 201,
+    "tool": "add_custom_song"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "album_id": {
+          "type": "integer"
+        },
+        "disc": {
+          "type": "integer"
+        },
+        "length": {
+          "type": "string"
+        },
+        "new_disc": {
+          "type": "integer"
+        },
+        "new_number": {
+          "type": "integer"
+        },
+        "number": {
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "album_id",
+        "disc",
+        "number"
+      ],
+      "type": "object"
+    },
+    "method": "PATCH",
+    "path": "/albums/{album_id}/songs/{disc}/{number}",
+    "status": 200,
+    "tool": "edit_custom_song"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "album_id": {
+          "type": "integer"
+        },
+        "disc": {
+          "type": "integer"
+        },
+        "number": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "album_id",
+        "disc",
+        "number"
+      ],
+      "type": "object"
+    },
+    "method": "DELETE",
+    "path": "/albums/{album_id}/songs/{disc}/{number}",
+    "status": 200,
+    "tool": "remove_custom_song"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "path": "/custom-artists",
+    "status": 201,
+    "tool": "add_custom_artist"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "artist_id": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "artist_id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "method": "PATCH",
+    "path": "/custom-artists/{artist_id}",
+    "status": 200,
+    "tool": "edit_custom_artist"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "artist_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "artist_id"
+      ],
+      "type": "object"
+    },
+    "method": "DELETE",
+    "path": "/custom-artists/{artist_id}",
+    "status": 200,
+    "tool": "remove_custom_artist"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "artist_id": {
+          "type": "integer"
+        },
+        "artist_mbid": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "artist_id",
+        "artist_mbid"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "path": "/custom-artists/{artist_id}/link",
+    "status": 200,
+    "tool": "link_custom_artist"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "artist_id": {
+          "type": "integer"
+        },
+        "release_date": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "artist_id",
+        "title",
+        "type",
+        "release_date"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "path": "/custom-albums",
+    "status": 201,
+    "tool": "add_custom_album"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "album_id": {
+          "type": "integer"
+        },
+        "release_date": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "album_id"
+      ],
+      "type": "object"
+    },
+    "method": "PATCH",
+    "path": "/custom-albums/{album_id}",
+    "status": 200,
+    "tool": "edit_custom_album"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "album_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "album_id"
+      ],
+      "type": "object"
+    },
+    "method": "DELETE",
+    "path": "/custom-albums/{album_id}",
+    "status": 200,
+    "tool": "remove_custom_album"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "query": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "path": "/lookup/artists",
+    "status": 200,
+    "tool": "find_official_artist"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "query": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "path": "/lookup/albums",
+    "status": 200,
+    "tool": "find_official_album"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "tab": {
+          "enum": [
+            "missing",
+            "upgrades",
+            "incomplete"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "method": "GET",
+    "path": "/wanted",
+    "status": 200,
+    "tool": "wanted"
+  },
+  {
+    "arguments": {
+      "properties": {},
+      "type": "object"
+    },
+    "method": "POST",
+    "path": "/wanted/search",
+    "status": 202,
+    "tool": "search_wanted"
+  },
+  {
+    "arguments": {
+      "properties": {},
+      "type": "object"
+    },
+    "method": "GET",
+    "path": "/calendar",
+    "status": 200,
+    "tool": "calendar"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "filter": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "method": "GET",
+    "path": "/downloads",
+    "status": 200,
+    "tool": "downloads"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "download_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "download_id"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "path": "/downloads/{download_id}/retry",
+    "status": 200,
+    "tool": "retry_download"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "download_id": {
+          "type": "integer"
+        },
+        "skip": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "download_id"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "path": "/downloads/{download_id}/import-preview",
+    "status": 200,
+    "tool": "preview_import"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "download_id": {
+          "type": "integer"
+        },
+        "plan_id": {
+          "type": "string"
+        },
+        "skip": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "download_id",
+        "plan_id"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "path": "/downloads/{download_id}/import",
+    "status": 200,
+    "tool": "import_download"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "offset": {
+          "type": "integer"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "method": "GET",
+    "path": "/external-torrents",
+    "status": 200,
+    "tool": "list_external"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "client_id": {
+          "type": "integer"
+        },
+        "hash": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "client_id",
+        "hash"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "path": "/external-torrents/{client_id}/{hash}/suggestions",
+    "status": 200,
+    "tool": "suggest_external"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "album_id": {
+          "type": "integer"
+        },
+        "client_id": {
+          "type": "integer"
+        },
+        "hash": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "client_id",
+        "hash",
+        "album_id"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "path": "/external-torrents/{client_id}/{hash}/track",
+    "status": 200,
+    "tool": "track_external"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "offset": {
+          "type": "integer"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "method": "GET",
+    "path": "/review",
+    "status": 200,
+    "tool": "list_review"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "action": {
+          "enum": [
+            "accept",
+            "skip"
+          ],
+          "type": "string"
+        },
+        "album_id": {
+          "type": "integer"
+        },
+        "file_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "file_id",
+        "action"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "path": "/review/{file_id}",
+    "status": 200,
+    "tool": "decide_review"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "offset": {
+          "type": "integer"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "method": "GET",
+    "path": "/rename-preview",
+    "status": 200,
+    "tool": "preview_rename"
+  },
+  {
+    "arguments": {
+      "properties": {},
+      "type": "object"
+    },
+    "method": "POST",
+    "path": "/library/scan",
+    "status": 202,
+    "tool": "scan_library"
+  },
+  {
+    "arguments": {
+      "properties": {
+        "before": {
+          "type": "integer"
+        },
+        "level": {
+          "enum": [
+            "info",
+            "warn",
+            "error"
+          ],
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "method": "GET",
+    "path": "/logs",
+    "status": 200,
+    "tool": "logs"
+  }
+]
