@@ -19,6 +19,15 @@ pub async fn search_albums(db: &sqlx::PgPool, q: &str) -> anyhow::Result<Vec<mus
     if use_skyhook(db).await? { skyhook::search_albums(q).await } else { musicbrainz::search_albums(q).await }
 }
 
+pub async fn artist(db: &sqlx::PgPool, mbid: &uuid::Uuid) -> anyhow::Result<musicbrainz::Artist> {
+    if use_skyhook(db).await? { Ok(skyhook::artist(mbid).await?.0) } else { musicbrainz::artist(mbid).await }
+}
+
+/// One album by its ID; None when the source names no artist for it.
+pub async fn album(db: &sqlx::PgPool, mbid: &uuid::Uuid) -> anyhow::Result<Option<musicbrainz::AlbumHit>> {
+    if use_skyhook(db).await? { Ok(Some(skyhook::album(mbid).await?)) } else { musicbrainz::album(mbid).await }
+}
+
 /// First release date of a release group from the selected source.
 pub async fn release_group_date(db: &sqlx::PgPool, mbid: &uuid::Uuid) -> anyhow::Result<String> {
     if use_skyhook(db).await? { skyhook::release_group_date(mbid).await } else { musicbrainz::release_group_date(mbid).await }

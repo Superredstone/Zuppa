@@ -83,6 +83,39 @@ pub struct AlbumHit {
     pub artist: String,
 }
 
+#[derive(Deserialize)]
+struct Hit {
+    #[serde(flatten)]
+    g: ReleaseGroup,
+    #[serde(rename = "artist-credit", default)]
+    credit: Vec<Credit>,
+}
+
+#[derive(Deserialize)]
+struct Credit {
+    artist: Named,
+}
+
+#[derive(Deserialize)]
+struct Named {
+    id: String,
+    name: String,
+}
+
+impl Hit {
+    fn album(self) -> Option<AlbumHit> {
+        let a = self.credit.into_iter().next()?.artist;
+        Some(AlbumHit {
+            id: self.g.id,
+            title: self.g.title,
+            primary_type: self.g.primary_type.unwrap_or_default(),
+            date: self.g.first_release_date,
+            artist_id: a.id,
+            artist: a.name,
+        })
+    }
+}
+
 /// Official albums, EPs and singles whose title matches.
 pub async fn search_albums(q: &str) -> anyhow::Result<Vec<AlbumHit>> {
     #[derive(Deserialize)]
@@ -90,39 +123,13 @@ pub async fn search_albums(q: &str) -> anyhow::Result<Vec<AlbumHit>> {
         #[serde(rename = "release-groups")]
         groups: Vec<Hit>,
     }
-    #[derive(Deserialize)]
-    struct Hit {
-        #[serde(flatten)]
-        g: ReleaseGroup,
-        #[serde(rename = "artist-credit", default)]
-        credit: Vec<Credit>,
-    }
-    #[derive(Deserialize)]
-    struct Credit {
-        artist: Named,
-    }
-    #[derive(Deserialize)]
-    struct Named {
-        id: String,
-        name: String,
-    }
     let query = format!("releasegroup:({q}) AND (primarytype:album OR primarytype:ep OR primarytype:single) AND status:official");
     let res: Res = get("release-group", &[("query", &query), ("limit", "15")]).await?;
-    Ok(res
-        .groups
-        .into_iter()
-        .filter_map(|h| {
-            let a = h.credit.into_iter().next()?.artist;
-            Some(AlbumHit {
-                id: h.g.id,
-                title: h.g.title,
-                primary_type: h.g.primary_type.unwrap_or_default(),
-                date: h.g.first_release_date,
-                artist_id: a.id,
-                artist: a.name,
-            })
-        })
-        .collect())
+    Ok(res.groups.into_iter().filter_map(Hit::album).collect())
+}
+
+pub async fn album(mbid: &uuid::Uuid) -> anyhow::Result<Option<AlbumHit>> {
+    Ok(get::<Hit>(&format!("release-group/{mbid}"), &[("inc", "artist-credits")]).await?.album())
 }
 
 /// One release group's first release date ("" if MusicBrainz has none).
