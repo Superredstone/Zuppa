@@ -3,6 +3,7 @@ use askama::Template;
 use axum::{
     Form, Router,
     extract::State,
+    http::{HeaderMap, header},
     response::{IntoResponse, Redirect, Response},
     extract::Path,
     routing::{get, post},
@@ -25,6 +26,8 @@ pub fn routes() -> Router<AppState> {
         .route("/settings", get(page).post(save))
         .route("/settings/refetch", post(refetch))
         .route("/settings/refetch/progress", get(refetch_progress))
+        .route("/settings/lidarr", get(lidarr_page))
+        .route("/settings/lidarr/key", post(lidarr_key_new))
         .route("/settings/quality", get(quality_page))
         .route("/settings/quality/new", post(quality_new))
         .route("/settings/quality/{id}/{action}", post(quality_edit))
@@ -461,4 +464,54 @@ async fn format_test(_: User, State(s): State<AppState>, axum::extract::Query(q)
     };
     let html = format!(r#"<div class="notification {class} py-2" role="status">{}</div>"#, askama::filters::escape(&text, askama::filters::Html).map(|e| e.to_string()).unwrap_or_default());
     Ok(axum::response::Html(html).into_response())
+}
+
+// ---- Lidarr API ----
+
+#[derive(Template)]
+#[template(path = "settings_lidarr.html")]
+struct LidarrPage {
+    user: Option<User>,
+    url: String,
+    api_key: String,
+}
+
+async fn lidarr_page(user: User, State(s): State<AppState>, headers: HeaderMap) -> Result<Response, AppError> {
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("localhost:8080");
+    render(LidarrPage { user: Some(user), url: format!("http://{host}"), api_key: crate::api::key(&s.db).await? })
+}
+
+async fn lidarr_key_new(_: User, State(s): State<AppState>) -> Result<Response, AppError> {
+    crate::api::regenerate(&s.db).await?;
+    Ok(Redirect::to("/settings/lidarr").into_response())
+}
+
+#[cfg(test)]
+mod lidarr_tests {
+    use super::*;
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn lidarr_key_needs_a_login(db: sqlx::PgPool) {
+        let session = uuid::Uuid::new_v4();
+        sqlx::query("WITH u AS (INSERT INTO users (username, password_hash) VALUES ('a', 'x') RETURNING id) INSERT INTO sessions (token, user_id, expires_at) SELECT $1, id, now() + interval '1 day' FROM u")
+            .bind(session).execute(&db).await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/settings/lidarr", listener.local_addr().unwrap());
+        let app = routes().with_state(AppState { db: db.clone() });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+        let cookie = format!("zuppa_session={session}");
+
+        let old = crate::api::key(&db).await.unwrap();
+        let refused = http.get(&url).send().await.unwrap();
+        assert!(refused.status().is_redirection() && !refused.text().await.unwrap().contains(&old));
+        assert!(http.post(format!("{url}/key")).send().await.unwrap().status().is_redirection());
+        assert_eq!(crate::api::key(&db).await.unwrap(), old, "a new key needs a login too");
+
+        let page = http.get(&url).header("cookie", &cookie).send().await.unwrap().text().await.unwrap();
+        assert!(page.contains(&old) && page.contains(url.trim_end_matches("/settings/lidarr")));
+        assert!(http.post(format!("{url}/key")).header("cookie", &cookie).send().await.unwrap().status().is_redirection());
+        assert_ne!(crate::api::key(&db).await.unwrap(), old);
+    }
 }
