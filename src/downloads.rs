@@ -241,23 +241,27 @@ pub(crate) const NEEDS_CHECK: &str = "(d.state = 'review' OR d.state = 'failed'
     AND NOT EXISTS (SELECT 1 FROM downloads n WHERE n.release_group_id = d.release_group_id AND n.id > d.id))";
 
 #[derive(sqlx::FromRow)]
-struct DownloadRow {
-    id: i64,
-    album_id: i64,
-    album: String,
-    artist_id: i64,
-    artist: String,
-    title: String,
-    state: String,
-    message: String,
-    added_at: chrono::DateTime<chrono::Utc>,
+pub(crate) struct DownloadRow {
+    pub(crate) id: i64,
+    pub(crate) album_id: i64,
+    pub(crate) album: String,
+    pub(crate) artist_id: i64,
+    pub(crate) artist: String,
+    pub(crate) title: String,
+    pub(crate) state: String,
+    pub(crate) message: String,
+    /// The torrent's info hash; empty for Soulseek and uploads.
+    pub(crate) hash: String,
+    /// Name of the client it was sent to.
+    pub(crate) client: Option<String>,
+    pub(crate) added_at: chrono::DateTime<chrono::Utc>,
     /// See `NEEDS_CHECK`.
-    needs_check: bool,
+    pub(crate) needs_check: bool,
 }
 
 impl DownloadRow {
     /// Whether to show this row, which no client holds, as left behind. A new grab may take a while to show up on its client.
-    fn left_behind(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+    pub(crate) fn left_behind(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
         self.needs_check || self.state == "downloading" && now - self.added_at > chrono::TimeDelta::minutes(5)
     }
 }
@@ -279,15 +283,16 @@ struct DownloadsList {
 }
 
 /// What the clients hold with its `downloads` row, the rows no client holds any more, and problems to show.
-async fn tracked(db: &PgPool) -> anyhow::Result<(Vec<(Torrent, Option<DownloadRow>)>, Vec<DownloadRow>, Vec<String>)> {
+pub(crate) async fn tracked(db: &PgPool) -> anyhow::Result<(Vec<(Torrent, Option<DownloadRow>)>, Vec<DownloadRow>, Vec<String>)> {
     let (torrents, mut errors) = all_items(db).await?;
     if errors.is_empty() && ClientRow::enabled(db).await?.is_empty() {
         errors.push("No download client is set up; add one under Download clients.".into());
     }
     let rows: Vec<DownloadRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT d.id, r.id AS album_id, r.title AS album, a.id AS artist_id, a.name AS artist, d.title, d.state, d.message, d.added_at,
+        "SELECT d.id, r.id AS album_id, r.title AS album, a.id AS artist_id, a.name AS artist, d.title, d.state, d.message, d.hash, c.name AS client, d.added_at,
                 {NEEDS_CHECK} AS needs_check
-         FROM downloads d JOIN release_groups r ON r.id = d.release_group_id JOIN artists a ON a.id = r.artist_id"
+         FROM downloads d JOIN release_groups r ON r.id = d.release_group_id JOIN artists a ON a.id = r.artist_id
+         LEFT JOIN download_clients c ON c.id = d.client_id"
     )))
     .fetch_all(db)
     .await?;
@@ -536,23 +541,28 @@ struct RemoveForm {
     keep: bool,
 }
 
+async fn remove(_: User, State(s): State<AppState>, Path(id): Path<i64>, axum::Form(f): axum::Form<RemoveForm>) -> Result<Response, AppError> {
+    forget(&s.db, id, f.keep, f.ignore, f.delete_files).await?;
+    Ok(Redirect::to("/downloads").into_response())
+}
+
 /// Takes a download off its client (optionally with its data, or not at all with `keep`) and forgets it, so auto-search may grab the album again;
 /// with `ignore` it is kept as failed and "Ignored" instead, so that torrent is never sent again. Already imported library files are hardlinks and stay.
-async fn remove(_: User, State(s): State<AppState>, Path(id): Path<i64>, axum::Form(f): axum::Form<RemoveForm>) -> Result<Response, AppError> {
-    if f.keep {
-        if let Some((c, _)) = client_of(&s.db, id).await? {
-            c.connect().await?.release(&s.db, c.id, id).await?;
+pub(crate) async fn forget(db: &PgPool, id: i64, keep: bool, ignore: bool, delete_files: bool) -> anyhow::Result<()> {
+    if keep {
+        if let Some((c, _)) = client_of(db, id).await? {
+            c.connect().await?.release(db, c.id, id).await?;
         }
     } else {
-        take_off(&s.db, id, f.delete_files).await?;
+        take_off(db, id, delete_files).await?;
     }
-    let sql = if f.ignore {
+    let sql = if ignore {
         "UPDATE downloads SET state = 'failed', message = 'Ignored' WHERE id = $1"
     } else {
         "DELETE FROM downloads WHERE id = $1"
     };
-    sqlx::query(sql).bind(id).execute(&s.db).await?;
-    Ok(Redirect::to("/downloads").into_response())
+    sqlx::query(sql).bind(id).execute(db).await?;
+    Ok(())
 }
 
 /// Takes a download off its client, marks it failed (so its release is never picked again) and searches the album anew.
@@ -1539,7 +1549,9 @@ mod tests {
         let left = |state: &str, needs_check, minutes| {
             super::DownloadRow {
                 id: 1, album_id: 1, album: String::new(), artist_id: 1, artist: String::new(), title: String::new(),
-                state: state.into(), message: String::new(), added_at: now - chrono::TimeDelta::minutes(minutes), needs_check,
+                state: state.into(), message: String::new(), added_at: now - chrono::TimeDelta::minutes(minutes), hash: String::new(),
+                client: None,
+                needs_check,
             }
             .left_behind(now)
         };
@@ -1556,7 +1568,7 @@ mod tests {
             tags: String::new(), content_path: String::new(), hash: String::new(),
             infohash_v1: String::new(), infohash_v2: String::new(), download_id: None, client: "qBittorrent".into(),
         };
-        let d = |state: &str| DownloadRow { title: String::new(), added_at: chrono::DateTime::UNIX_EPOCH, id: 1, album_id: 1, album: "The Wall".into(), artist_id: 1, artist: "Pink Floyd".into(), state: state.into(), message: String::new(), needs_check: false };
+        let d = |state: &str| DownloadRow { title: String::new(), added_at: chrono::DateTime::UNIX_EPOCH, id: 1, album_id: 1, album: "The Wall".into(), artist_id: 1, artist: "Pink Floyd".into(), state: state.into(), message: String::new(), hash: String::new(), client: None, needs_check: false };
         let a = t("PF - The Wall [FLAC]", "downloading", 600 << 20, 0.5);
         let b = t("Other", "error", 2 << 30, 0.1);
         let m = |q: &str, t: &Torrent, d: Option<&DownloadRow>| Filter::parse(q).matches(t, d);
