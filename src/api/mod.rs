@@ -366,6 +366,9 @@ fn to_row(v: &Value) -> Result<(String, String, String, bool), String> {
     Ok((name.to_owned(), url, field("apiKey").to_owned(), enabled))
 }
 
+/// Shown instead of an API key.
+const HIDDEN: &str = "********";
+
 /// The stored resource with its id and current tags, the API key masked the way Lidarr does (Prowlarr treats it as unchanged).
 fn resource(id: i64, stored: &str, tags: &[i64]) -> Value {
     let mut v: Value = serde_json::from_str(stored).unwrap_or_else(|_| json!({}));
@@ -373,7 +376,7 @@ fn resource(id: i64, stored: &str, tags: &[i64]) -> Value {
     v["tags"] = json!(tags);
     if let Some(fields) = v["fields"].as_array_mut() {
         for f in fields.iter_mut().filter(|f| f["name"] == "apiKey") {
-            f["value"] = json!("********");
+            f["value"] = json!(HIDDEN);
         }
     }
     v
@@ -398,6 +401,11 @@ async fn one(State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response,
 
 /// Inserts (id 0) or updates a pushed indexer and returns it as stored.
 async fn save(s: &AppState, id: i64, mut v: Value) -> Answer {
+    // A program that read the indexer sends the hidden key back: keep the saved one.
+    if let Some(field) = v["fields"].as_array_mut().and_then(|f| f.iter_mut().find(|f| f["name"] == "apiKey" && f["value"] == HIDDEN)) {
+        let key: Option<String> = sqlx::query_scalar("SELECT api_key FROM indexers WHERE id = $1").bind(id).fetch_optional(&s.db).await?;
+        field["value"] = json!(key.unwrap_or_default());
+    }
     let (name, url, api_key, enabled) = match to_row(&v) {
         Ok(r) => r,
         Err(e) => return Ok(bad("", e)),

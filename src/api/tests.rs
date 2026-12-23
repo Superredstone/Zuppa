@@ -189,6 +189,7 @@ async fn prowlarr_sync(db: PgPool) {
     let mut v = api.get("indexer/schema").await[1].clone();
     v["name"] = json!("Nyaa");
     v["fields"][0]["value"] = json!("http://prowlarr:9696/3/");
+    v["fields"][2]["value"] = json!("secret");
     let (status, saved) = api.call("POST", "indexer", v).await;
     assert_eq!(status, 201);
     let path = format!("indexer/{}", saved["id"]);
@@ -206,6 +207,9 @@ async fn prowlarr_sync(db: PgPool) {
     let read = api.get(&path).await;
     assert_eq!((&read["tags"], &api.get("indexer").await[0]["tags"]), (&json!([b]), &json!([b])));
     assert_eq!(api.call("PUT", &path, read).await.1["tags"], json!([b]));
+    // The hidden key that came with it stands for the saved one.
+    let (key, stored): (String, String) = sqlx::query_as("SELECT api_key, prowlarr FROM indexers").fetch_one(&db).await.unwrap();
+    assert!(key == "secret" && stored.contains("secret"), "{key} {stored}");
     sent.as_object_mut().unwrap().remove("tags");
     assert_eq!(api.call("PUT", &path, sent.clone()).await.1["tags"], json!([b]));
     sent["tags"] = json!([999]);

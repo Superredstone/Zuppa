@@ -41,7 +41,8 @@ async fn list(State(s): State<AppState>, q: Q) -> Answer {
         return Ok(missing());
     }
     let (found, errors) = library::search_album(&s.db, album).await?;
-    if found.is_empty() && !errors.is_empty() {
+    // Tags leaving no indexer to search is a choice, not a failure.
+    if found.is_empty() && errors.iter().any(|e| e != library::NO_FIT) {
         return Err(Outside(errors.join("; ")).into());
     }
     let quality = crate::settings::active_quality(&s.db).await?;
@@ -73,6 +74,22 @@ async fn grab(State(s): State<AppState>, Body(body): Body) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::{super::tests::*, *};
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn no_indexer_for_the_tags_is_an_empty_list(db: PgPool) {
+        let api = Api::new(&db).await;
+        let (_, album) = album(&db, "A", "2019").await;
+        sqlx::raw_sql(
+            "INSERT INTO tags (id, label) VALUES (1, 'rock');
+             INSERT INTO indexers (id, name, url) VALUES (1, 'rock', 'http://x/api');
+             INSERT INTO indexer_tags VALUES (1, 1);",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        assert_eq!(api.get(&format!("release?albumId={album}")).await, json!([]));
+    }
     use crate::sources::torznab::Format;
 
     fn release() -> Release {

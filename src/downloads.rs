@@ -1341,7 +1341,6 @@ mod tests {
         assert_eq!(left, (false, false, true, true));
     }
 
-    /// Staging clears what a cut-off import left, and importing a staged upgrade again changes nothing.
     #[sqlx::test]
     #[ignore = "needs DATABASE_URL"]
     async fn search_note_names_the_tags(db: sqlx::PgPool) {
@@ -1365,6 +1364,7 @@ mod tests {
         assert_eq!(note.as_deref(), Some(crate::library::NO_FIT));
     }
 
+    /// Staging clears what a cut-off import left, and importing a staged upgrade again changes nothing.
     #[sqlx::test]
     #[ignore = "needs DATABASE_URL"]
     async fn finish_stages_once(db: sqlx::PgPool) {
