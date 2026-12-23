@@ -3836,7 +3836,9 @@ mod slug_tests {
         let Ok(res) = artists(User { username: "u".into() }, State(AppState { db }), query).await else { panic!("the page failed") };
         let page = String::from_utf8(axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
         // Jazz is on no artist yet.
-        assert!(page.contains("<option>jazz</option><option>rock</option>") && page.contains(r#"data-types="rock""#));
+        for part in [r#"<input type="checkbox" value="jazz">"#, r#"<input type="checkbox" value="rock">"#, r#"data-types="rock""#] {
+            assert!(page.contains(part), "{part}");
+        }
     }
 
     #[sqlx::test]
