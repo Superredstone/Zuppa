@@ -117,13 +117,13 @@ Paths are relative to `/api/zuppa/v1`. 🔍 = changes nothing, so read-only keys
 
 #### `GET /artists`
 
-🔍 All artists, with album, monitored and wanted counts. `custom` ones were added by hand.
+🔍 All artists, with album, monitored and wanted counts, and the ids of their root folder and profiles. `custom` ones were added by hand.
 
 ```
 GET /api/zuppa/v1/artists
 
 200
-{"data": [{"id": 2, "name": "Daft Punk", "custom": false, "albums": 67, "monitored": 1, "wanted": 1}]}
+{"data": [{"id": 2, "name": "Daft Punk", "custom": false, "root_folder_id": 1, "quality_profile_id": 1, "metadata_profile_id": 1, "albums": 67, "monitored": 1, "wanted": 1}]}
 ```
 
 #### `POST /artists`
@@ -135,6 +135,9 @@ Add an artist and its whole album list from the online music database. Monitored
 | `artist_mbid` | body | string | yes | From `GET /lookup/artists` |
 | `monitor` | body | string | yes | Albums to monitor: `all`, `future` (not released yet), `missing` (no files yet), `existing` (with files), `first`, `latest` or `none` |
 | `monitor_new` | body | boolean | no | Also monitor albums released later; `false` if left out |
+| `root_folder_id` | body | integer | no | Where its new downloads go, from `GET /root-folders`. Files already there stay where they are. If left out, the folder where its files are, or else the first one |
+| `quality_profile_id` | body | integer | no | From `GET /quality-profiles`. The root folder's if left out |
+| `metadata_profile_id` | body | integer | no | From `GET /metadata-profiles`. The root folder's if left out |
 
 ```
 POST /api/zuppa/v1/artists
@@ -161,13 +164,16 @@ GET /api/zuppa/v1/artists/2/albums
 
 #### `PUT /artists/{artist_id}/monitoring`
 
-Choose which of an artist's albums are monitored, replacing the current choice.
+Choose which of an artist's albums are monitored, replacing the current choice, and optionally its root folder and profiles.
 
 | Argument | In | Type | Required | Meaning |
 |---|---|---|---|---|
 | `artist_id` | path | integer | yes | Artist id |
 | `monitor` | body | string | yes | `all`, `future` (not released yet), `missing` (no files yet), `existing` (with files), `first`, `latest` or `none` |
 | `monitor_new` | body | boolean | no | Also monitor albums released later; unchanged if left out |
+| `root_folder_id` | body | integer | no | Where its new downloads go, from `GET /root-folders`. Files already there stay where they are. Unchanged if left out |
+| `quality_profile_id` | body | integer | no | From `GET /quality-profiles`. Unchanged if left out |
+| `metadata_profile_id` | body | integer | no | From `GET /metadata-profiles`. Unchanged if left out |
 
 ```
 PUT /api/zuppa/v1/artists/2/monitoring
@@ -788,6 +794,39 @@ GET /api/zuppa/v1/rename-preview?offset=0
 {"data": {"template": "{artist}/{album} ({year})/{track} - {title}", "matched_files": 1, "found": 1, "files": [{"from": "/data/music/unsorted/01.mp3", "to": "/data/music/Daft Punk/Discovery (2001)/01 - One More Time.mp3", "tag_changes": []}]}}
 ```
 
+#### `GET /root-folders`
+
+🔍 The music folders. An artist added to one starts with its profiles and tags.
+
+```
+GET /api/zuppa/v1/root-folders
+
+200
+{"data": [{"id": 1, "name": "Music", "path": "/data/music", "quality_profile_id": 1, "metadata_profile_id": 1, "tags": [], "artists": 63}]}
+```
+
+#### `GET /quality-profiles`
+
+🔍 Quality profiles: the `formats` searches may pick, best first. `upgrade_until` is the format upgrades stop at, or `null` for no upgrades.
+
+```
+GET /api/zuppa/v1/quality-profiles
+
+200
+{"data": [{"id": 1, "name": "Lossless preferred", "is_default": true, "formats": ["FLAC", "MP3 320"], "upgrade_until": "FLAC"}]}
+```
+
+#### `GET /metadata-profiles`
+
+🔍 Metadata profiles: the release `types` that can be monitored, without those that have an `exclude`d label.
+
+```
+GET /api/zuppa/v1/metadata-profiles
+
+200
+{"data": [{"id": 1, "name": "Standard", "is_default": true, "types": ["Album"], "exclude": ["Live"]}]}
+```
+
 #### `POST /library/scan`
 
 Read the music folder again in the background. Zuppa already does this by itself when files appear or go.
@@ -831,7 +870,8 @@ MCP tokens have the same expiry and read-only options as API keys. The REST vers
 | Endpoints under `/api/v1` | Notes |
 |---|---|
 | `system/status`, `health`, `diskspace` | Says it is Lidarr, as some programs check |
-| `rootfolder`, `qualityprofile`, `metadataprofile` | One entry each; read-only |
+| `rootfolder`, `rootfolder/{id}` | List, add, change and remove. The path can't be changed, and a folder artists still use can't be removed |
+| `qualityprofile`, `metadataprofile` | Read-only; edit them in Zuppa's settings |
 | `tag`, `tag/{id}`, `tag/detail` | A tagged indexer is only searched for artists sharing a tag. A tag in use can't be deleted |
 | `artist`, `artist/{id}`, `artist/lookup`, `artist/editor` | |
 | `album`, `album/{id}`, `album/lookup`, `album/monitor` | |
@@ -848,7 +888,9 @@ Anything else answers 404. Refused requests answer 400 with a list of `propertyN
 What differs from Lidarr:
 
 - **Files are never deleted.** `deleteFiles=true` is refused, and taking an item out of the queue leaves what it downloaded on disk.
-- **One music folder and one quality profile.** A request naming another is refused.
+- **Files are never moved.** `moveFiles=true` is refused. Changing an artist's root folder without it only decides where new downloads go; to move the files too, use **Select** on Zuppa's Artists page, set the monitoring of the artist, pick the folder and tick **Also move the existing files**.
+- **Zuppa names artist folders itself**, so only the root folder part of an artist's `path` can change.
+- **Removing a root folder** keeps the music, but Zuppa forgets the files in it and any matches you confirmed.
 - **Zuppa monitors albums.** An artist counts as monitored while new albums or any of its albums are. Turning it off unmonitors all its albums; turning it on again only monitors new ones (`monitorNewItems`: `all`, `new` means the same).
 - **Removing an official album** only unmonitors it, as the next refresh would bring it back.
 - **Removing an artist** is refused while one of its downloads is running or waiting for you.

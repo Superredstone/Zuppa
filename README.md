@@ -202,6 +202,7 @@ Treat a token like a password, and use HTTPS (e.g. a reverse proxy) outside your
 | Tool | What it does |
 |---|---|
 | 🔍 `list_artists`, `list_albums`, `list_songs` | Browse artists, their albums and tracklists |
+| 🔍 `list_root_folders`, `list_quality_profiles`, `list_metadata_profiles` | The music folders and profiles an artist can have |
 | 🔍 `list_files` | An album's files: path, size, quality, track and how sure the match is |
 | 🔍 `wanted` | Monitored albums that are missing, incomplete or below the quality target, and why |
 | 🔍 `downloads` | Recent downloads with import state and live progress; takes the Downloads page's filters, like `status:stalled size:>1gb` |
@@ -214,7 +215,7 @@ Treat a token like a password, and use HTTPS (e.g. a reverse proxy) outside your
 |---|---|
 | 🔍 `find_official_artist`, `find_official_album` | Search the online music database |
 | `add_official_artist`, `add_official_album` | Add an artist with its albums, or monitor one album (adding its artist if needed) |
-| `monitor_artist`, `monitor_album` | Choose which albums are monitored |
+| `monitor_artist`, `monitor_album` | Choose which albums are monitored, and an artist's root folder and profiles |
 | `refresh_artist` | Fetch an artist's album list again; albums no longer listed go, unless they have files or downloads |
 
 **Search and download**

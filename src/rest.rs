@@ -70,6 +70,9 @@ const V1: &[Endpoint] = &[
     Endpoint { method: "GET", path: "/review", tool: "list_review", status: 200 },
     Endpoint { method: "POST", path: "/review/{file_id}", tool: "decide_review", status: 200 },
     Endpoint { method: "GET", path: "/rename-preview", tool: "preview_rename", status: 200 },
+    Endpoint { method: "GET", path: "/root-folders", tool: "list_root_folders", status: 200 },
+    Endpoint { method: "GET", path: "/quality-profiles", tool: "list_quality_profiles", status: 200 },
+    Endpoint { method: "GET", path: "/metadata-profiles", tool: "list_metadata_profiles", status: 200 },
     Endpoint { method: "POST", path: "/library/scan", tool: "scan_library", status: 202 },
     Endpoint { method: "GET", path: "/logs", tool: "logs", status: 200 },
 ];

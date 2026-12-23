@@ -15,6 +15,9 @@
         "artist_mbid": {
           "type": "string"
         },
+        "metadata_profile_id": {
+          "type": "integer"
+        },
         "monitor": {
           "enum": [
             "all",
@@ -29,6 +32,12 @@
         },
         "monitor_new": {
           "type": "boolean"
+        },
+        "quality_profile_id": {
+          "type": "integer"
+        },
+        "root_folder_id": {
+          "type": "integer"
         }
       },
       "required": [
@@ -65,6 +74,9 @@
         "artist_id": {
           "type": "integer"
         },
+        "metadata_profile_id": {
+          "type": "integer"
+        },
         "monitor": {
           "enum": [
             "all",
@@ -79,6 +91,12 @@
         },
         "monitor_new": {
           "type": "boolean"
+        },
+        "quality_profile_id": {
+          "type": "integer"
+        },
+        "root_folder_id": {
+          "type": "integer"
         }
       },
       "required": [
@@ -831,6 +849,36 @@
     "path": "/rename-preview",
     "status": 200,
     "tool": "preview_rename"
+  },
+  {
+    "arguments": {
+      "properties": {},
+      "type": "object"
+    },
+    "method": "GET",
+    "path": "/root-folders",
+    "status": 200,
+    "tool": "list_root_folders"
+  },
+  {
+    "arguments": {
+      "properties": {},
+      "type": "object"
+    },
+    "method": "GET",
+    "path": "/quality-profiles",
+    "status": 200,
+    "tool": "list_quality_profiles"
+  },
+  {
+    "arguments": {
+      "properties": {},
+      "type": "object"
+    },
+    "method": "GET",
+    "path": "/metadata-profiles",
+    "status": 200,
+    "tool": "list_metadata_profiles"
   },
   {
     "arguments": {

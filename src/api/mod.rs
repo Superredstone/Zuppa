@@ -22,15 +22,15 @@ use sqlx::PgPool;
 
 use crate::{
     AppError, AppState,
-    library::{library_path, set_setting, setting},
+    library::{set_setting, setting},
     mcp::{ToolError, sort_error},
+    profiles::{Choices, Picked},
+    root_folders::{self, Root},
 };
 
 const KEY: &str = "api.key";
 /// Reported to Prowlarr, which wants Lidarr 1.0.2 or later.
 const VERSION: &str = "2.0.0.0";
-/// Zuppa has one music folder and one metadata profile; this is their id.
-const ONLY: i64 = 1;
 
 pub fn routes(state: AppState) -> Router<AppState> {
     let v1 = Router::new()
@@ -231,16 +231,16 @@ fn id_list(body: &Value, key: &str) -> Result<Vec<i64>, Fail> {
 }
 
 /// The tag ids of a body, all existing; None without a list.
-async fn tag_ids(db: &PgPool, body: &Value) -> Result<Option<Vec<i64>>, Fail> {
-    if body["tags"].is_null() {
+async fn tag_ids(db: &PgPool, body: &Value, key: &str) -> Result<Option<Vec<i64>>, Fail> {
+    if body[key].is_null() {
         return Ok(None);
     }
-    let mut ids = id_list(body, "tags")?;
+    let mut ids = id_list(body, key)?;
     ids.sort_unstable();
     ids.dedup();
     let known: i64 = sqlx::query_scalar("SELECT count(*) FROM tags WHERE id = ANY($1)").bind(&ids).fetch_one(db).await?;
     if known != ids.len() as i64 {
-        return Err(Fail(bad("tags", "No such tag")));
+        return Err(Fail(bad(key, "No such tag")));
     }
     Ok(Some(ids))
 }
@@ -295,36 +295,30 @@ impl Paging {
     }
 }
 
-/// What Lidarr sets per artist and Zuppa has one of.
-struct Fixed {
-    root: String,
-    /// The default quality profile.
-    quality: i64,
+/// The root folder and profiles a body asks for, all existing; left out, null, empty and 0 leave them as they are.
+async fn picked(db: &PgPool, body: &Value) -> Result<Picked, Fail> {
+    let known = Choices::load(db).await?;
+    let path = body["rootFolderPath"].as_str().unwrap_or_default().trim_end_matches('/');
+    let root_folder = match known.roots.iter().find(|r| r.path.trim_end_matches('/') == path) {
+        Some(r) => r.id.to_string(),
+        None if body["rootFolderPath"].is_null() || body["rootFolderPath"] == "" => String::new(),
+        None => return Err(Fail(bad("RootFolderPath", "Zuppa has no such root folder"))),
+    };
+    let profile = |key: &str, all: &[(i64, String)]| match &body[key] {
+        v if v.is_null() || *v == 0 => Ok(String::new()),
+        v => all.iter().find(|p| *v == p.0).map(|p| p.0.to_string()).ok_or_else(|| Fail(bad(key, "No such profile"))),
+    };
+    Ok(Picked {
+        root_folder,
+        quality_profile: profile("qualityProfileId", &known.quality)?,
+        metadata_profile: profile("metadataProfileId", &known.metadata)?,
+        move_files: None,
+    })
 }
 
-impl Fixed {
-    async fn load(db: &PgPool) -> sqlx::Result<Self> {
-        Ok(Self { root: library_path(db).await?, quality: crate::settings::default_profile(db).await?.map_or(0, |p| p.0) })
-    }
-
-    /// Refuses a body that asks for another folder or profile; left out, null, empty and 0 mean Zuppa's own.
-    fn check(&self, body: &Value) -> Result<(), Fail> {
-        let folder = body["rootFolderPath"].as_str().unwrap_or_default();
-        if !folder.is_empty() && folder.trim_end_matches('/') != self.root.trim_end_matches('/') {
-            return Err(Fail(bad("RootFolderPath", format!("Zuppa has one music folder: {}", self.root))));
-        }
-        for (key, only) in [("qualityProfileId", self.quality), ("metadataProfileId", ONLY)] {
-            if !body[key].is_null() && body[key] != 0 && body[key] != only {
-                return Err(Fail(bad(key, format!("Zuppa uses one profile for everything, with id {only}"))));
-            }
-        }
-        Ok(())
-    }
-
-    /// An artist's folder as Lidarr would name it; the rename template decides the real one.
-    fn artist_path(&self, name: &str) -> String {
-        format!("{}/{}", self.root.trim_end_matches('/'), name.replace('/', "+"))
-    }
+/// An artist's folder as Lidarr would name it; the rename template decides the real one.
+fn artist_path(root: &str, name: &str) -> String {
+    format!("{}/{}", root.trim_end_matches('/'), name.replace('/', "+"))
 }
 
 fn time(t: DateTime<Utc>) -> String {
@@ -411,7 +405,7 @@ async fn save(s: &AppState, id: i64, mut v: Value) -> Answer {
         Err(e) => return Ok(bad("", e)),
     };
     // Left out, the tags stay as they are.
-    let tags = tag_ids(&s.db, &v).await?;
+    let tags = tag_ids(&s.db, &v, "tags").await?;
     v.as_object_mut().map(|o| o.remove("id"));
     let stored = v.to_string();
     let status = if id == 0 { StatusCode::CREATED } else { StatusCode::OK };

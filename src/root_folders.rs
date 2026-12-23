@@ -46,6 +46,11 @@ pub async fn all(db: &PgPool) -> sqlx::Result<Vec<Root>> {
     .await
 }
 
+/// The one a new artist without files goes to.
+pub async fn first(db: &PgPool) -> sqlx::Result<Root> {
+    all(db).await?.into_iter().next().ok_or(sqlx::Error::RowNotFound)
+}
+
 #[derive(sqlx::FromRow)]
 struct Row {
     id: i64,
@@ -136,11 +141,11 @@ async fn edit(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result
 }
 
 async fn save(_: User, State(s): State<AppState>, Path(id): Path<i64>, Form(form): Form<Vec<(String, String)>>) -> Result<Response, AppError> {
-    answer(store(&s.db, id, &form).await.map(|()| "/settings/root-folders".into()))
+    answer(store(&s.db, id, &form).await.map(|_| "/settings/root-folders".into()))
 }
 
-/// Adds (id 0) or changes a root folder.
-async fn store(db: &PgPool, id: i64, form: &[(String, String)]) -> anyhow::Result<()> {
+/// Adds (id 0) or changes a root folder; returns its id.
+pub(crate) async fn store(db: &PgPool, id: i64, form: &[(String, String)]) -> anyhow::Result<i64> {
     let field = |name: &str| form.iter().find(|(n, _)| n == name).map(|(_, v)| v.trim()).unwrap_or_default();
     let name = field("name");
     if name.is_empty() {
@@ -189,7 +194,7 @@ async fn store(db: &PgPool, id: i64, form: &[(String, String)]) -> anyhow::Resul
     if moved {
         crate::jobs::enqueue_once(db, "library_scan", serde_json::Value::Null).await?;
     }
-    Ok(())
+    Ok(id)
 }
 
 /// Refuses a path Zuppa can't use as root folder `id`.
@@ -218,7 +223,7 @@ async fn delete(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Resu
 }
 
 /// Forgets a root folder and what is known of its files; the music stays on disk.
-async fn remove(db: &PgPool, id: i64) -> anyhow::Result<()> {
+pub(crate) async fn remove(db: &PgPool, id: i64) -> anyhow::Result<()> {
     if id == MAIN_ROOT {
         return refuse("The first root folder can't be removed.");
     }
@@ -255,7 +260,7 @@ mod tests {
         fields.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect()
     }
 
-    fn why(r: anyhow::Result<()>) -> String {
+    fn why<T: std::fmt::Debug>(r: anyhow::Result<T>) -> String {
         r.unwrap_err().downcast::<crate::custom::Refused>().unwrap().to_string()
     }
 

@@ -139,15 +139,28 @@ fn bodies_are_read_as_lidarr_does() {
     assert!(Body::parse(b"[]").is_err() && Body::parse(b"").is_err() && Body::parse(b"{").is_err());
 }
 
-#[test]
-fn refuses_other_folder_and_profile() {
-    let fixed = Fixed { root: "/music".into(), quality: 3 };
-    for ok in [json!({}), json!({ "rootFolderPath": "/music/" }), json!({ "qualityProfileId": 0, "metadataProfileId": null }), json!({ "qualityProfileId": 3 })]
-    {
-        assert!(fixed.check(&ok).is_ok(), "{ok}");
+pub(super) fn a_root() -> Root {
+    Root { id: 1, name: "Music".into(), path: "/music".into(), quality: 1, metadata: 1, monitor: "all".into(), monitor_new: true }
+}
+
+#[sqlx::test]
+#[ignore = "needs DATABASE_URL"]
+async fn refuses_unknown_folder_and_profile(db: PgPool) {
+    crate::library::set_library_path(&db, "/music").await.unwrap();
+    let ask = async |body: Value| picked(&db, &body).await.ok().map(|p| (p.root_folder, p.metadata_profile));
+    let kept = (String::new(), String::new());
+    for ok in [json!({}), json!({ "rootFolderPath": "" }), json!({ "qualityProfileId": 0, "metadataProfileId": null })] {
+        assert_eq!(ask(ok.clone()).await, Some(kept.clone()), "{ok}");
     }
-    for wrong in [json!({ "rootFolderPath": "/other" }), json!({ "qualityProfileId": 4 }), json!({ "metadataProfileId": 2 })] {
-        assert!(fixed.check(&wrong).is_err(), "{wrong}");
+    assert_eq!(ask(json!({ "rootFolderPath": "/music/", "metadataProfileId": 1 })).await, Some(("1".into(), "1".into())));
+    for wrong in [
+        json!({ "rootFolderPath": "/other" }),
+        json!({ "rootFolderPath": "/" }),
+        json!({ "rootFolderPath": 3 }),
+        json!({ "qualityProfileId": 999 }),
+        json!({ "metadataProfileId": "1" }),
+    ] {
+        assert_eq!(ask(wrong.clone()).await, None, "{wrong}");
     }
 }
 
