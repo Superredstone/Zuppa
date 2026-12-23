@@ -207,11 +207,11 @@ async fn album_cover(_: User, headers: axum::http::HeaderMap, State(s): State<Ap
 }
 
 /// Runs to the end even if the caller goes away, so a download still gets cached when the browser leaves the page.
-async fn detached<T: Send + 'static>(work: impl Future<Output = anyhow::Result<T>> + Send + 'static) -> anyhow::Result<T> {
+pub(crate) async fn detached<T: Send + 'static>(work: impl Future<Output = anyhow::Result<T>> + Send + 'static) -> anyhow::Result<T> {
     tokio::spawn(work).await?
 }
 
-async fn load_photo(db: &PgPool, mbid: &Uuid) -> anyhow::Result<Option<Vec<u8>>> {
+pub(crate) async fn load_photo(db: &PgPool, mbid: &Uuid) -> anyhow::Result<Option<Vec<u8>>> {
     load_image(db, format!("artist:{mbid}"), async {
         let url = if metadata::use_skyhook(db).await? { skyhook::artist(mbid).await?.0.image } else { mb::artist_image(mbid, 500).await? };
         Ok(match url {
@@ -222,7 +222,7 @@ async fn load_photo(db: &PgPool, mbid: &Uuid) -> anyhow::Result<Option<Vec<u8>>>
     .await
 }
 
-async fn load_cover(db: &PgPool, mbid: &Uuid) -> anyhow::Result<Option<Vec<u8>>> {
+pub(crate) async fn load_cover(db: &PgPool, mbid: &Uuid) -> anyhow::Result<Option<Vec<u8>>> {
     let url = format!("https://coverartarchive.org/release-group/{mbid}/front-500");
     load_image(db, format!("cover:{mbid}"), mb::download(&url)).await
 }
@@ -249,7 +249,7 @@ async fn load_image(
     Ok(sqlx::query_scalar(q).bind(&key).fetch_one(db).await?)
 }
 
-fn cached_image(headers: &axum::http::HeaderMap, data: Option<Vec<u8>>) -> Result<Response, AppError> {
+pub(crate) fn cached_image(headers: &axum::http::HeaderMap, data: Option<Vec<u8>>) -> Result<Response, AppError> {
     use axum::http::{StatusCode, header};
     let Some(d) = data else { return Ok(StatusCode::NOT_FOUND.into_response()) };
     // Revalidated on every view (a picked cover must show at once); unchanged images answer 304 without a body.
@@ -1431,9 +1431,9 @@ pub(crate) struct TrackFile {
 pub(crate) struct TrackRow {
     pub(crate) disc: Option<i32>,
     pub(crate) track: Option<i32>,
-    title: String,
+    pub(crate) title: String,
     /// Seconds.
-    duration: Option<i32>,
+    pub(crate) duration: Option<i32>,
     /// (format, path, file id)
     pub(crate) file: Option<(String, String, i64)>,
 }

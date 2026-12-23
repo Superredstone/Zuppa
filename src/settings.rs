@@ -161,8 +161,11 @@ async fn all_formats(db: &sqlx::PgPool) -> Result<Vec<Format>, sqlx::Error> {
     sqlx::query_as("SELECT id, name, keywords, min_mb, max_mb, fallback FROM formats ORDER BY position, id").fetch_all(db).await
 }
 
-/// (id, name, allowed format ids, upgrade target) of the active profile: the first one if none is set.
-pub(crate) async fn active_profile(db: &sqlx::PgPool) -> Result<Option<(i64, String, Vec<i64>, Option<i64>)>, sqlx::Error> {
+/// (id, name, allowed format ids, upgrade target)
+type Profile = (i64, String, Vec<i64>, Option<i64>);
+
+/// The active profile: the first one if none is set.
+pub(crate) async fn active_profile(db: &sqlx::PgPool) -> Result<Option<Profile>, sqlx::Error> {
     let id: i64 = setting_num(db, PROFILE, 0).await?;
     sqlx::query_as("SELECT id, name, format_ids, upgrade_until FROM quality_profiles ORDER BY id = $1 DESC, id LIMIT 1").bind(id).fetch_optional(db).await
 }

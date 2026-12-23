@@ -2,7 +2,6 @@
 use super::*;
 
 pub(super) struct Api {
-    pub db: PgPool,
     base: String,
     key: String,
 }
@@ -15,7 +14,7 @@ impl Api {
         let base = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         set_setting(db, "library.path", "/music").await.unwrap();
-        Api { db: db.clone(), base, key: key(db).await.unwrap() }
+        Api { base, key: key(db).await.unwrap() }
     }
 
     async fn send(&self, method: &str, path: &str, key: Option<&str>, body: Value) -> (u16, Value) {
