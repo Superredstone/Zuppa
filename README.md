@@ -31,6 +31,7 @@ Find music, download it through torrents (qBittorrent) or Soulseek (slskd), then
 - ⏱️ **Automatic search** for wanted albums (optional, off by default)
 - 📅 **Release calendar** for monitored albums, with an iCal feed
 - 🤖 **MCP server** so AI assistants can browse, add, download and import music and look after the library ([details](#-mcp))
+- 🔌 **REST API** with versions and its own keys, for scripts and dashboards ([reference](docs/APIs.md))
 - 📚 **Scan and fix** an existing library; files dropped into it are picked up automatically
 
 ## 🚀 Quick start
@@ -112,7 +113,7 @@ Also starts Prowlarr (`:9696`), qBittorrent (`:8090`) and slskd (`:5030`); login
 ## 🏗️ Architecture
 
 ```
-Browser ──htmx──▶ Axum (HTML handlers; JSON-RPC at /mcp)
+Browser ──htmx──▶ Axum (HTML handlers; JSON-RPC at /mcp; REST at /api/zuppa/v1)
                      │
                      ├── Postgres (library, downloads, jobs, settings)
                      └── Worker tasks (same binary, tokio)
@@ -146,7 +147,17 @@ Wanted albums and the review queue are not tables: they are queries over monitor
 
 ## 🖥️ UI pages (htmx partials)
 
-Home · Artists · Artist detail (album monitor toggles) · Album detail (tracklist, search) · Wanted (missing, upgrades, incomplete) · Calendar · Library · **Review queue** · Rename · Retag · Downloads (live status via `hx-trigger="every 3s"`) · Settings (paths, rename template, download clients, indexers, formats, quality profiles, notifications, media servers, MCP access) · Logs.
+Home · Artists · Artist detail (album monitor toggles) · Album detail (tracklist, search) · Wanted (missing, upgrades, incomplete) · Calendar · Library · **Review queue** · Rename · Retag · Downloads (live status via `hx-trigger="every 3s"`) · Settings (paths, rename template, download clients, indexers, formats, quality profiles, notifications, media servers, API keys, MCP access) · Logs.
+
+## 🔌 API
+
+Scripts, dashboards and other programs can use Zuppa through its REST API at `/api/zuppa/v1`. Create a key under **Settings → API keys**, then:
+
+```bash
+curl -H "Authorization: Bearer <key>" http://<host>:8080/api/zuppa/v1/wanted
+```
+
+Keys can expire or be read-only, and are separate from MCP tokens. **[docs/APIs.md](docs/APIs.md)** documents every endpoint, the errors and how versions work, along with Zuppa's other interfaces.
 
 ## 🤖 MCP
 
@@ -280,14 +291,15 @@ zuppa/
     external.rs    # import torrents added to qBittorrent outside Zuppa
     upload.rs      # music uploaded from the browser
     wanted.rs calendar.rs logs.rs  # their pages
-    mcp.rs api.rs  # MCP server; Lidarr-like API for Prowlarr
+    mcp.rs rest.rs # MCP server; REST API running the same tools
+    api.rs         # Lidarr-like API for Prowlarr
     jobs.rs watch.rs version.rs    # job queue, file watcher, update check
     sources/       # torznab, qbittorrent, slskd
     metadata/      # skyhook, musicbrainz, acoustid
     notify/        # ntfy, Discord, email, webhook, media servers
   templates/       # askama pages and htmx partials
   static/          # vendored htmx, Bulma, Font Awesome (no CDNs)
-  docs/            # designs and plans
+  docs/            # API reference
   Dockerfile       # multi-stage: rust:slim build → debian:slim + chromaprint-tools
   docker-compose.yml  # zuppa, postgres, (qbittorrent, slskd, prowlarr for dev)
 ```

@@ -9,6 +9,7 @@ mod logs;
 mod mcp;
 mod metadata;
 mod notify;
+mod rest;
 mod retag;
 mod settings;
 mod setup;
@@ -112,6 +113,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(calendar::routes())
         .merge(mcp::routes())
         .merge(api::routes(state.clone()))
+        .merge(rest::routes())
         .nest_service("/static", tower_http::services::ServeDir::new("static"))
         .layer(header(axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
         .layer(header(axum::http::header::X_FRAME_OPTIONS, "DENY"))
