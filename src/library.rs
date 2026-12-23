@@ -232,8 +232,9 @@ struct AddForm {
     mbid: Uuid,
     #[serde(default)]
     monitor: String,
-    /// Checkbox: present only when ticked.
-    monitor_new: Option<String>,
+    /// "true" or "false"; empty, like an empty `monitor`, takes the root folder's.
+    #[serde(default)]
+    monitor_new: String,
     #[serde(flatten)]
     profiles: Picked,
 }
@@ -682,8 +683,30 @@ async fn keep_image(db: &PgPool, key: String, url: &str) -> anyhow::Result<()> {
 }
 
 async fn add_artist(_: User, State(s): State<AppState>, Form(f): Form<AddForm>) -> Result<Response, AppError> {
-    let (id, _) = add_official_artist(&s.db, f.mbid, &f.monitor, f.monitor_new.is_some(), &f.profiles).await?;
+    let id = add_from_dialog(&s.db, &f).await?;
     Ok(Redirect::to(&format!("/artists/{id}")).into_response())
+}
+
+/// Adds the artist unmonitored first, as only then its root folder is known.
+async fn add_from_dialog(db: &PgPool, f: &AddForm) -> anyhow::Result<i64> {
+    let (id, new) = add_official_artist(db, f.mbid, "none", false, &f.profiles).await?;
+    if new {
+        monitor_as_picked(db, id, f).await?;
+    }
+    Ok(id)
+}
+
+/// Monitors a new artist as picked in the add dialog; what wasn't picked comes from the root folder it is in.
+async fn monitor_as_picked(db: &PgPool, artist: i64, f: &AddForm) -> anyhow::Result<()> {
+    let (option, new): (String, bool) = sqlx::query_as(
+        "SELECT coalesce(nullif($2, ''), r.monitor), coalesce($3, r.monitor_new) FROM artists a JOIN root_folders r ON r.id = a.root_folder_id WHERE a.id = $1",
+    )
+    .bind(artist)
+    .bind(&f.monitor)
+    .bind(f.monitor_new.parse::<bool>().ok())
+    .fetch_one(db)
+    .await?;
+    set_monitoring(db, artist, &option, new, &f.profiles).await
 }
 
 /// Adds an artist from the metadata source; true if it wasn't there yet.
@@ -702,12 +725,13 @@ pub(crate) async fn add_official_artist(db: &PgPool, mbid: Uuid, monitor: &str, 
 struct AddAlbumForm {
     mbid: Uuid,
     artist: Uuid,
-    monitor_new: Option<String>,
+    #[serde(default)]
+    monitor_new: String,
 }
 
 /// Adds the album's artist (if needed) and monitors just that album.
 async fn add_album(_: User, State(s): State<AppState>, Form(f): Form<AddAlbumForm>) -> Result<Response, AppError> {
-    let (artist, album) = add_official_album(&s.db, f.artist, f.mbid, f.monitor_new.is_some()).await?;
+    let (artist, album) = add_official_album(&s.db, f.artist, f.mbid, f.monitor_new == "true").await?;
     // The album search and the artist's album list can disagree (e.g. a group credited to another artist): fall back to the artist.
     Ok(Redirect::to(&album.map_or(format!("/artists/{artist}"), |id| format!("/albums/{id}"))).into_response())
 }
@@ -803,7 +827,8 @@ pub(crate) async fn insert_artist(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i6
 #[derive(Deserialize)]
 struct MonitorForm {
     monitor: String,
-    monitor_new: Option<String>,
+    #[serde(default)]
+    monitor_new: String,
     #[serde(flatten)]
     profiles: Picked,
 }
@@ -821,7 +846,7 @@ macro_rules! type_ok {
 
 /// Re-applies a monitoring option to the artist's albums and sets whether new albums come in monitored.
 async fn monitor_artist(_: User, State(s): State<AppState>, Path(id): Path<i64>, Form(f): Form<MonitorForm>) -> Result<Response, AppError> {
-    set_monitoring(&s.db, id, &f.monitor, f.monitor_new.is_some(), &f.profiles).await?;
+    set_monitoring(&s.db, id, &f.monitor, f.monitor_new == "true", &f.profiles).await?;
     let to = if f.profiles.moves() { format!("/library/preview?artist={id}&move=true") } else { format!("/artists/{id}") };
     Ok(Redirect::to(&to).into_response())
 }
@@ -3162,7 +3187,7 @@ async fn review_add_artist(
     Query(t): Query<ReviewTag>,
     Form(f): Form<AddForm>,
 ) -> Result<Response, AppError> {
-    add_official_artist(&s.db, f.mbid, &f.monitor, f.monitor_new.is_some(), &f.profiles).await?;
+    add_from_dialog(&s.db, &f).await?;
     // The official name may differ from the tag, which would keep it suggested (see `bulk_add`).
     sqlx::query("INSERT INTO ignored_artist_names SELECT norm_name($1) WHERE norm_name($1) <> '' ON CONFLICT DO NOTHING").bind(&t.tag).execute(&s.db).await?;
     let query = scope_view(&s.db, &only).await?.map(|v| v.query).unwrap_or_default();
@@ -4491,6 +4516,41 @@ mod slug_tests {
 
     #[sqlx::test]
     #[ignore = "needs DATABASE_URL"]
+    async fn adding_with_automatic_monitors_like_the_folder_with_the_files(db: PgPool) {
+        sqlx::raw_sql(
+            "UPDATE root_folders SET monitor = 'all', monitor_new = true;
+             INSERT INTO root_folders (id, name, path, monitor, monitor_new) VALUES (2, 'Two', '/two', 'none', false);",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let (artist, album) = add_album(&db, false, false, true).await;
+        sqlx::query("UPDATE release_groups SET primary_type = 'Album'").execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO files (path, size, format, release_group_id) VALUES ('/two/1', 1, 'mp3', $1)").bind(album).execute(&db).await.unwrap();
+        // What the dialog sends, then (the album is monitored, new ones are).
+        for (body, expected) in [
+            ("monitor=&monitor_new=&root_folder=", (false, false)),
+            ("monitor=all&monitor_new=&root_folder=", (true, false)),
+            ("monitor=&monitor_new=true&root_folder=", (false, true)),
+            ("monitor=&monitor_new=&root_folder=1", (true, true)),
+            ("monitor=none&monitor_new=false&root_folder=1", (false, false)),
+        ] {
+            let uri = format!("/?mbid={}&{body}", Uuid::new_v4()).parse().unwrap();
+            let Query(f) = Query::<AddForm>::try_from_uri(&uri).unwrap();
+            settle_roots(&db, &[artist], f.profiles.root()).await.unwrap();
+            monitor_as_picked(&db, artist, &f).await.unwrap();
+            let got: (bool, bool) =
+                sqlx::query_as("SELECT r.monitored, a.monitor_new FROM artists a JOIN release_groups r ON r.artist_id = a.id WHERE a.id = $1")
+                    .bind(artist)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap();
+            assert_eq!(got, expected, "{body}");
+        }
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
     async fn scan_keeps_the_root_folder_of_artists_already_there(db: PgPool) {
         sqlx::query("INSERT INTO root_folders (id, name, path) VALUES (2, 'Two', '/two')").execute(&db).await.unwrap();
         let mbid = Uuid::new_v4();
@@ -4806,7 +4866,7 @@ mod slug_tests {
         // Already added, so nothing is fetched and its monitoring stays.
         let (artist, album) = add_album(&db, false, false, true).await;
         let mbid: Uuid = sqlx::query_scalar("SELECT mbid FROM artists WHERE id = $1").bind(artist).fetch_one(&db).await.unwrap();
-        let form = AddForm { mbid, monitor: "all".into(), monitor_new: None, profiles: Picked::default() };
+        let form = AddForm { mbid, monitor: "all".into(), monitor_new: String::new(), profiles: Picked::default() };
         let only = Scope { artist: Some(artist), ..Default::default() };
         let state = State(AppState { db: db.clone() });
         let res =

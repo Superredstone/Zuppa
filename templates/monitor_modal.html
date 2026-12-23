@@ -1,6 +1,6 @@
 {# Shared "how to monitor" dialog. Buttons open it with data-action, data-name, data-title, data-mbid,
-   data-artist (album add), data-album-only (hides the option select and profiles), data-monitor-new ("true" ticks it),
-   data-monitor (the option to open on, "" = keep; absent = "all", without the keep option),
+   data-artist (album add), data-album-only (hides the option select and profiles), data-monitor-new ("true" picks Monitor),
+   data-monitor (the option to open on, "" = keep; absent = a new artist, where "" = its root folder's),
    data-root, data-quality and data-metadata (the artist's; absent = a new artist, which starts with its root folder's). Needs `profiles`. #}
 <div class="modal" id="monitor-modal">
   <div class="modal-background"></div>
@@ -13,17 +13,23 @@
       <div class="field" id="monitor-option">
         <label class="label" for="monitor-select">Monitor</label>
         <div class="control"><div class="select is-fullwidth"><select name="monitor" id="monitor-select">
-          <option value="" id="monitor-keep">Keep current selection</option>
+          <option value="" id="monitor-keep"></option>
           {% include "monitor_options.html" %}
         </select></div></div>
         <p class="help">Applies to the albums the artist has now; albums not picked stop being monitored.<span id="monitor-keep-help"> “Keep current selection” leaves them as they are, even if you change the metadata profile below.</span></p>
       </div>
-      <div class="mb-3" id="monitor-profiles">
-        {% let prefix = "monitor" %}{% let keep = false %}{% include "profile_fields.html" %}
-      </div>
       <div class="field">
-        <label class="checkbox"><input type="checkbox" name="monitor_new" value="true" id="monitor-new"> Monitor new albums</label>
-        <p class="help">Albums a refresh finds later come in monitored.</p>
+        <label class="label" for="monitor-new">New albums</label>
+        <div class="control"><div class="select is-fullwidth"><select name="monitor_new" id="monitor-new">
+          <option value="">The root folder's</option>
+          <option value="true">Monitor</option>
+          <option value="false">Don't monitor</option>
+        </select></div></div>
+        <p class="help">Whether albums a refresh finds later come in monitored.</p>
+      </div>
+      <div class="notification is-info is-light is-hidden" id="monitor-roots" role="status"></div>
+      <div id="monitor-profiles">
+        {% let prefix = "monitor" %}{% let keep = false %}{% include "profile_fields.html" %}
       </div>
     </section>
     <footer class="modal-card-foot buttons is-justify-content-flex-end">
@@ -40,12 +46,29 @@ function rootPicked(select) {
     f.elements.quality_profile.value = d.quality;
     f.elements.metadata_profile.value = d.metadata;
     f.elements.monitor.value = d.monitor;
-    f.elements.monitor_new.checked = d.new === "true";
+    f.elements.monitor_new.value = d.new;
   }
   const offer = !adding && select.value !== "" && select.value !== select.dataset.current;
   select.closest(".field").querySelector(".root-move").classList.toggle("is-hidden", !offer);
   if (!offer) f.elements.move_files.checked = false;
+  if (f.id === "monitor-form") explainRoots();
 }
+// Says what “The root folder's” monitors: in the picked folder, or in each one the artist may end up in.
+function explainRoots() {
+  const { root_folder: root, monitor, monitor_new: fresh } = document.getElementById("monitor-form").elements, box = document.getElementById("monitor-roots");
+  const open = root.dataset.adding === "true" && (!monitor.value || !fresh.value);
+  box.classList.toggle("is-hidden", !open);
+  if (!open) return;
+  const label = (select, value) => [...select.options].find(o => o.value === value).text;
+  const folders = [...root.options].filter(o => o.value && (!root.value || o.selected));
+  box.replaceChildren(root.value ? "This root folder's choices:" : "The artist goes to the folder with most of its files, or the first one if it has none, and takes that folder's choices:", ...folders.map(o => {
+    const line = document.createElement("p");
+    const parts = [!monitor.value && label(monitor, o.dataset.monitor), !fresh.value && "New albums: " + label(fresh, o.dataset.new)];
+    line.textContent = o.text + ": " + parts.filter(Boolean).join(" · ");
+    return line;
+  }));
+}
+for (const id of ["monitor-select", "monitor-new"]) document.getElementById(id).addEventListener("change", explainRoots);
 function askMonitor(b) {
   const f = document.getElementById("monitor-form"), d = b.dataset, albumOnly = "albumOnly" in d;
   f.reset();
@@ -58,13 +81,14 @@ function askMonitor(b) {
   document.getElementById("monitor-option").classList.toggle("is-hidden", albumOnly);
   document.getElementById("monitor-select").disabled = albumOnly;
   const adding = d.monitor === undefined, keep = document.getElementById("monitor-keep");
-  keep.hidden = keep.disabled = adding;
+  keep.textContent = adding ? "The root folder's" : "Keep current selection";
   document.getElementById("monitor-keep-help").classList.toggle("is-hidden", adding);
-  document.getElementById("monitor-select").value = adding ? "all" : d.monitor;
+  document.getElementById("monitor-select").value = d.monitor || "";
   document.getElementById("monitor-profiles").classList.toggle("is-hidden", albumOnly);
-  document.getElementById("monitor-new").checked = d.monitorNew === "true";
+  document.getElementById("monitor-new").value = d.monitorNew === "true";
   const root = f.elements.root_folder;
-  // "Automatic" and "The root folder's" only make sense for a new artist.
+  // "Automatic" and "The root folder's" only make sense for a new artist, not for an album-only add.
+  f.elements.monitor_new.options[0].hidden = f.elements.monitor_new.options[0].disabled = !adding || albumOnly;
   for (const s of [root, f.elements.quality_profile, f.elements.metadata_profile]) s.options[0].hidden = s.options[0].disabled = !adding;
   root.value = d.root || "";
   root.dataset.current = d.root || "";

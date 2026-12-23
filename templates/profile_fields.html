@@ -1,12 +1,12 @@
 {# Root folder, quality and metadata profile selects of a dialog. Needs `profiles` (`profiles::Choices`); `prefix` starts the ids.
-   The empty choice is "Keep current" with `keep`, else the root folder's profiles, for a new artist.
+   The empty choice is "Keep current" with `keep`, else the root folder's profiles, for a new artist; `data-monitor` and `data-new` fill the dialog's own two fields the same way.
    `rootPicked` is in monitor_modal.html. A single root folder leaves nothing to choose, so it is hidden. #}
 <div class="field{% if profiles.roots.len() == 1 %} is-hidden{% endif %}">
   <label class="label" for="{{ prefix }}-root">Root folder</label>
   <div class="control"><div class="select is-fullwidth"><select name="root_folder" id="{{ prefix }}-root" onchange="rootPicked(this)">
     {% if keep %}<option value="">Keep current</option>{% endif %}
     {% for r in &profiles.roots %}
-    {% if loop.first && !keep %}<option value="" data-quality="" data-metadata="" data-monitor="{{ r.monitor }}" data-new="{{ r.monitor_new }}">Automatic: where its files are, else {{ r.name }}</option>{% endif %}
+    {% if loop.first && !keep %}<option value="" data-quality="" data-metadata=""{% if profiles.roots.len() == 1 %} data-monitor="{{ r.monitor }}" data-new="{{ r.monitor_new }}"{% else %} data-monitor="" data-new=""{% endif %}>Automatic: where its files are, else {{ r.name }}</option>{% endif %}
     <option value="{{ r.id }}" data-quality="{{ r.quality }}" data-metadata="{{ r.metadata }}" data-monitor="{{ r.monitor }}" data-new="{{ r.monitor_new }}">{{ r.name }} ({{ r.path }})</option>
     {% endfor %}
   </select></div></div>
