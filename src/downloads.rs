@@ -454,7 +454,7 @@ pub(crate) async fn import_previewed(db: &PgPool, id: i64, skip: &[String], expe
     static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _lock = LOCK.lock().await;
     let (path, plan, choices) = waiting_plan(db, id, skip).await?;
-    anyhow::ensure!(plan_id(&plan) == expected, "This isn't what preview_import showed (or skip differs); call preview_import again");
+    anyhow::ensure!(plan_id(&plan) == expected, "This isn't what the preview showed (or skip differs); preview the import again");
     finish(db, id, &path, true, &choices).await?;
     Ok(sqlx::query_as("SELECT state, message FROM downloads WHERE id = $1").bind(id).fetch_one(db).await?)
 }
