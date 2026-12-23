@@ -127,7 +127,7 @@ async fn metadata_profile(State(s): State<AppState>, Path(id): Path<i64>) -> Ans
     Ok(if id == ONLY { Json(metadata(&s.db).await?).into_response() } else { missing() })
 }
 
-// ---- Tags: kept for programs that use them, without any effect in Zuppa ----
+// ---- Tags: see `crate::tags` ----
 
 async fn all_tags(db: &PgPool) -> Result<Vec<Value>, Fail> {
     let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, label FROM tags ORDER BY label").fetch_all(db).await?;
@@ -172,26 +172,26 @@ async fn rename_tag(State(s): State<AppState>, Path(id): Path<i64>, Body(body): 
 }
 
 async fn delete_tag(State(s): State<AppState>, Path(id): Path<i64>) -> Answer {
-    let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM artist_tags WHERE tag_id = $1)").bind(id).fetch_one(&s.db).await?;
-    if used {
-        return Ok((StatusCode::CONFLICT, Json(json!({ "message": "An artist has this tag" }))).into_response());
+    if crate::tags::used(&s.db, id).await? {
+        return Ok((StatusCode::CONFLICT, Json(json!({ "message": "An artist or indexer has this tag" }))).into_response());
     }
     let done = sqlx::query("DELETE FROM tags WHERE id = $1").bind(id).execute(&s.db).await?;
     Ok(if done.rows_affected() == 0 { missing() } else { Json(json!({})).into_response() })
 }
 
 async fn details(db: &PgPool) -> Result<Vec<Value>, Fail> {
-    let rows: Vec<(i64, String, Vec<i64>)> = sqlx::query_as(
-        "SELECT t.id, t.label, array_remove(array_agg(a.artist_id ORDER BY a.artist_id), NULL)
-         FROM tags t LEFT JOIN artist_tags a ON a.tag_id = t.id GROUP BY t.id ORDER BY t.label",
+    let rows: Vec<(i64, String, Vec<i64>, Vec<i64>)> = sqlx::query_as(
+        "SELECT id, label, ARRAY(SELECT artist_id FROM artist_tags WHERE tag_id = t.id ORDER BY artist_id),
+                ARRAY(SELECT indexer_id FROM indexer_tags WHERE tag_id = t.id ORDER BY indexer_id)
+         FROM tags t ORDER BY label",
     )
     .fetch_all(db)
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, label, artists)| {
+        .map(|(id, label, artists, indexers)| {
             json!({ "id": id, "label": label, "artistIds": artists, "delayProfileIds": [], "importListIds": [], "notificationIds": [],
-                    "restrictionIds": [], "indexerIds": [], "downloadClientIds": [], "autoTagIds": [] })
+                    "restrictionIds": [], "indexerIds": indexers, "downloadClientIds": [], "autoTagIds": [] })
         })
         .collect())
 }
@@ -242,6 +242,12 @@ mod tests {
         assert_eq!(api.valid("tag/detail", "TagDetailsResource").await[0]["artistIds"], json!([artist]));
         assert_eq!(api.call("DELETE", &path, Value::Null).await.0, 409);
         sqlx::query("DELETE FROM artists").execute(&db).await.unwrap();
+        let indexer: i64 = sqlx::query_scalar("INSERT INTO indexers (name, url) VALUES ('I', 'x') RETURNING id").fetch_one(&db).await.unwrap();
+        crate::tags::set(&mut db.acquire().await.unwrap(), crate::tags::On::Indexer, indexer, &[tag["id"].as_i64().unwrap()]).await.unwrap();
+        let detail = api.valid("tag/detail", "TagDetailsResource").await;
+        assert_eq!((&detail[0]["artistIds"], &detail[0]["indexerIds"]), (&json!([]), &json!([indexer])));
+        assert_eq!(api.call("DELETE", &path, Value::Null).await.0, 409);
+        sqlx::query("DELETE FROM indexers").execute(&db).await.unwrap();
         assert_eq!(api.call("DELETE", &path, Value::Null).await.0, 200);
         assert_eq!(api.valid("tag", "TagResource").await, json!([]));
         assert_eq!(api.call("GET", &path, Value::Null).await.0, 404);

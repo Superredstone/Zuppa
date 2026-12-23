@@ -15,6 +15,7 @@ mod retag;
 mod settings;
 mod setup;
 mod sources;
+mod tags;
 mod upload;
 mod version;
 mod wanted;

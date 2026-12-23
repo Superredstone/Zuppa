@@ -127,8 +127,9 @@ fn to_row_reads_prowlarr_fields() {
     v["fields"][2]["value"] = json!("k");
     assert_eq!(to_row(&v), Ok(("Nyaa (Prowlarr)".into(), "http://prowlarr:9696/3/api".into(), "k".into(), true)));
     assert!(to_row(&schema("Newznab")).is_err());
-    let r = resource(7, &v.to_string());
+    let r = resource(7, &v.to_string(), &[2]);
     assert_eq!((r["id"].clone(), r["fields"][2]["value"].clone()), (json!(7), json!("********")));
+    assert_eq!(r["tags"], json!([2]));
 }
 
 #[test]
@@ -192,6 +193,25 @@ async fn prowlarr_sync(db: PgPool) {
     assert_eq!(status, 201);
     let path = format!("indexer/{}", saved["id"]);
     assert_eq!(api.get(&path).await["name"], "Nyaa");
+    assert_eq!(saved["tags"], json!([]));
+
+    // Tags set in Zuppa are reported, which is what makes Prowlarr keep them.
+    let a = api.call("POST", "tag", json!({ "label": "a" })).await.1["id"].as_i64().unwrap();
+    let b = api.call("POST", "tag", json!({ "label": "b" })).await.1["id"].as_i64().unwrap();
+    let mut sent = saved.clone();
+    sent["tags"] = json!([a]);
+    assert_eq!(api.call("PUT", &path, sent.clone()).await.1["tags"], json!([a]));
+    let id = saved["id"].as_i64().unwrap();
+    crate::tags::set(&mut db.acquire().await.unwrap(), crate::tags::On::Indexer, id, &[b]).await.unwrap();
+    let read = api.get(&path).await;
+    assert_eq!((&read["tags"], &api.get("indexer").await[0]["tags"]), (&json!([b]), &json!([b])));
+    assert_eq!(api.call("PUT", &path, read).await.1["tags"], json!([b]));
+    sent.as_object_mut().unwrap().remove("tags");
+    assert_eq!(api.call("PUT", &path, sent.clone()).await.1["tags"], json!([b]));
+    sent["tags"] = json!([999]);
+    assert_eq!(api.call("PUT", &path, sent.clone()).await.0, 400);
+    sent["tags"] = json!([]);
+    assert_eq!(api.call("PUT", &path, sent).await.1["tags"], json!([]));
     assert_eq!(api.call("DELETE", &path, Value::Null).await.0, 200);
     assert_eq!(api.get("indexer").await, json!([]));
 }

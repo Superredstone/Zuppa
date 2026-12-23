@@ -160,7 +160,7 @@ struct IndexersPage {
 }
 
 fn blank_indexer() -> IndexerRow {
-    IndexerRow { id: 0, name: String::new(), url: String::new(), api_key: String::new(), enabled: true, ids: None, prowlarr: None }
+    IndexerRow { id: 0, name: String::new(), url: String::new(), api_key: String::new(), enabled: true, ids: None, prowlarr: None, tags: vec![] }
 }
 
 async fn indexers_page(user: User, State(s): State<AppState>, Query(q): Query<EditQuery>) -> Result<Response, AppError> {
@@ -202,6 +202,7 @@ async fn indexers_save(user: User, State(s): State<AppState>, Form(form): Form<V
         },
         enabled: !field("enabled").is_empty(),
         ids: if listed { Some(ids.join(",")) } else { stored.as_ref().and_then(|i| i.ids.clone()) },
+        tags: stored.as_ref().map(|i| i.tags.clone()).unwrap_or_default(),
         prowlarr: stored.and_then(|i| i.prowlarr),
     };
     let (mut ok, mut error) = (None, None);

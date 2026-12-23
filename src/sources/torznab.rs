@@ -277,11 +277,15 @@ pub struct IndexerRow {
     pub ids: Option<String>,
     /// The resource Prowlarr pushed through `/api/v1/indexer`; None for indexers added by hand.
     pub prowlarr: Option<String>,
+    /// Tag ids; with any, only artists sharing one are searched for here.
+    pub tags: Vec<i64>,
 }
 
 impl IndexerRow {
     pub async fn all(db: &sqlx::PgPool) -> sqlx::Result<Vec<Self>> {
-        sqlx::query_as("SELECT * FROM indexers ORDER BY id").fetch_all(db).await
+        sqlx::query_as("SELECT i.*, ARRAY(SELECT tag_id FROM indexer_tags WHERE indexer_id = i.id ORDER BY tag_id) AS tags FROM indexers i ORDER BY i.id")
+            .fetch_all(db)
+            .await
     }
 
     /// For a Prowlarr feed: its base URL and enabled Prowlarr indexers as (id, name, picked).

@@ -230,6 +230,21 @@ fn id_list(body: &Value, key: &str) -> Result<Vec<i64>, Fail> {
     }
 }
 
+/// The tag ids of a body, all existing; None without a list.
+async fn tag_ids(db: &PgPool, body: &Value) -> Result<Option<Vec<i64>>, Fail> {
+    if body["tags"].is_null() {
+        return Ok(None);
+    }
+    let mut ids = id_list(body, "tags")?;
+    ids.sort_unstable();
+    ids.dedup();
+    let known: i64 = sqlx::query_scalar("SELECT count(*) FROM tags WHERE id = ANY($1)").bind(&ids).fetch_one(db).await?;
+    if known != ids.len() as i64 {
+        return Err(Fail(bad("tags", "No such tag")));
+    }
+    Ok(Some(ids))
+}
+
 /// A date or time in the query: RFC 3339, the same without a zone (UTC), or a day.
 fn when(q: &Q, name: &str) -> Result<Option<DateTime<Utc>>, Fail> {
     let Some(text) = q.text(name) else { return Ok(None) };
@@ -351,10 +366,11 @@ fn to_row(v: &Value) -> Result<(String, String, String, bool), String> {
     Ok((name.to_owned(), url, field("apiKey").to_owned(), enabled))
 }
 
-/// The stored resource with its id, the API key masked the way Lidarr does (Prowlarr treats it as unchanged).
-fn resource(id: i64, stored: &str) -> Value {
+/// The stored resource with its id and current tags, the API key masked the way Lidarr does (Prowlarr treats it as unchanged).
+fn resource(id: i64, stored: &str, tags: &[i64]) -> Value {
     let mut v: Value = serde_json::from_str(stored).unwrap_or_else(|_| json!({}));
     v["id"] = json!(id);
+    v["tags"] = json!(tags);
     if let Some(fields) = v["fields"].as_array_mut() {
         for f in fields.iter_mut().filter(|f| f["name"] == "apiKey") {
             f["value"] = json!("********");
@@ -363,28 +379,35 @@ fn resource(id: i64, stored: &str) -> Value {
     v
 }
 
+/// The indexers Prowlarr pushed.
+async fn pushed(db: &PgPool) -> sqlx::Result<Vec<(i64, Value)>> {
+    let rows = crate::sources::torznab::IndexerRow::all(db).await?;
+    Ok(rows.into_iter().filter_map(|r| Some((r.id, resource(r.id, r.prowlarr.as_deref()?, &r.tags)))).collect())
+}
+
 async fn list(State(s): State<AppState>) -> Result<Response, AppError> {
-    let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, prowlarr FROM indexers WHERE prowlarr IS NOT NULL ORDER BY id").fetch_all(&s.db).await?;
-    Ok(Json(rows.iter().map(|(id, p)| resource(*id, p)).collect::<Vec<_>>()).into_response())
+    Ok(Json(pushed(&s.db).await?.into_iter().map(|(_, v)| v).collect::<Vec<_>>()).into_response())
 }
 
 async fn one(State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
-    let row: Option<String> = sqlx::query_scalar("SELECT prowlarr FROM indexers WHERE id = $1 AND prowlarr IS NOT NULL").bind(id).fetch_optional(&s.db).await?;
-    Ok(match row {
-        Some(p) => Json(resource(id, &p)).into_response(),
+    Ok(match pushed(&s.db).await?.into_iter().find(|(i, _)| *i == id) {
+        Some((_, v)) => Json(v).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     })
 }
 
 /// Inserts (id 0) or updates a pushed indexer and returns it as stored.
-async fn save(s: &AppState, id: i64, mut v: Value) -> Result<Response, AppError> {
+async fn save(s: &AppState, id: i64, mut v: Value) -> Answer {
     let (name, url, api_key, enabled) = match to_row(&v) {
         Ok(r) => r,
         Err(e) => return Ok(bad("", e)),
     };
+    // Left out, the tags stay as they are.
+    let tags = tag_ids(&s.db, &v).await?;
     v.as_object_mut().map(|o| o.remove("id"));
     let stored = v.to_string();
     let status = if id == 0 { StatusCode::CREATED } else { StatusCode::OK };
+    let mut tx = s.db.begin().await?;
     let saved: Result<Option<i64>, _> = if id == 0 {
         sqlx::query_scalar("INSERT INTO indexers (name, url, api_key, enabled, prowlarr) VALUES ($1, $2, $3, $4, $5) RETURNING id")
             .bind(&name)
@@ -392,7 +415,7 @@ async fn save(s: &AppState, id: i64, mut v: Value) -> Result<Response, AppError>
             .bind(&api_key)
             .bind(enabled)
             .bind(&stored)
-            .fetch_optional(&s.db)
+            .fetch_optional(&mut *tx)
             .await
     } else {
         sqlx::query_scalar(
@@ -405,13 +428,19 @@ async fn save(s: &AppState, id: i64, mut v: Value) -> Result<Response, AppError>
         .bind(&api_key)
         .bind(enabled)
         .bind(&stored)
-        .fetch_optional(&s.db)
+        .fetch_optional(&mut *tx)
         .await
     };
     match saved {
         Ok(Some(id)) => {
+            if let Some(tags) = &tags {
+                crate::tags::set(&mut tx, crate::tags::On::Indexer, id, tags).await?;
+            }
+            let tags: Vec<i64> =
+                sqlx::query_scalar("SELECT tag_id FROM indexer_tags WHERE indexer_id = $1 ORDER BY tag_id").bind(id).fetch_all(&mut *tx).await?;
+            tx.commit().await?;
             tracing::info!("Prowlarr pushed indexer {name}");
-            Ok((status, Json(resource(id, &stored))).into_response())
+            Ok((status, Json(resource(id, &stored, &tags))).into_response())
         }
         Ok(None) => Ok(StatusCode::NOT_FOUND.into_response()),
         Err(sqlx::Error::Database(e)) if e.is_unique_violation() => Ok(bad("Name", format!("Another indexer is named {name}."))),
@@ -419,11 +448,11 @@ async fn save(s: &AppState, id: i64, mut v: Value) -> Result<Response, AppError>
     }
 }
 
-async fn add(State(s): State<AppState>, Json(v): Json<Value>) -> Result<Response, AppError> {
+async fn add(State(s): State<AppState>, Json(v): Json<Value>) -> Answer {
     save(&s, 0, v).await
 }
 
-async fn update(State(s): State<AppState>, Path(id): Path<i64>, Json(v): Json<Value>) -> Result<Response, AppError> {
+async fn update(State(s): State<AppState>, Path(id): Path<i64>, Json(v): Json<Value>) -> Answer {
     save(&s, id, v).await
 }
 
