@@ -453,6 +453,15 @@ async fn find(_: User, State(s): State<AppState>, Path(id): Path<i64>, Query(t):
     row(&s.db, id, Some(note), t.name()).await
 }
 
+/// Albums with a file below the profile's upgrade target.
+pub(crate) async fn upgrade_ids(db: &PgPool, monitored: bool) -> anyhow::Result<Vec<i64>> {
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM release_groups r WHERE monitored = $1 AND EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id)")
+        .bind(monitored)
+        .fetch_all(db)
+        .await?;
+    Ok(below_target(db, &ids).await?.into_keys().collect())
+}
+
 /// Incomplete tab: fetches and stores the album's tracklist now, then shows what it says.
 async fn check(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
     let mbid: String = sqlx::query_scalar("SELECT mbid::text FROM release_groups WHERE id = $1").bind(id).fetch_one(&s.db).await?;

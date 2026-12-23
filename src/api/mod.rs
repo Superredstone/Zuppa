@@ -179,6 +179,18 @@ impl<S: Sync> axum::extract::FromRequestParts<S> for Q {
     }
 }
 
+/// A date or time in the query: RFC 3339, the same without a zone (UTC), or a day.
+fn when(q: &Q, name: &str) -> Result<Option<DateTime<Utc>>, Fail> {
+    let Some(text) = q.text(name) else { return Ok(None) };
+    // An unescaped "+" of a zone arrives as a space.
+    let text = text.replace(' ', "+");
+    let parsed = DateTime::parse_from_rfc3339(&text)
+        .map(|t| t.to_utc())
+        .or_else(|_| text.parse::<chrono::NaiveDateTime>().map(|t| t.and_utc()))
+        .or_else(|_| text.parse::<chrono::NaiveDate>().map(|d| d.and_time(chrono::NaiveTime::MIN).and_utc()));
+    parsed.map(Some).map_err(|_| Fail(bad(name, "Must be a date")))
+}
+
 /// What a paged list was asked for.
 struct Paging {
     page: i64,
@@ -190,8 +202,10 @@ struct Paging {
 impl Paging {
     /// `keys` are the sort keys the list knows; it falls back to the first.
     fn new(q: &Q, keys: &[&str], descending: bool) -> Result<Self, Fail> {
-        let asked = q.text("sortKey").unwrap_or_default();
-        let key = keys.iter().find(|k| k.eq_ignore_ascii_case(asked) || k.rsplit('.').next().is_some_and(|k| k.eq_ignore_ascii_case(asked)));
+        // Programs write "releaseDate" as well as "albums.releaseDate".
+        let last = |k: &str| k.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
+        let asked = last(q.text("sortKey").unwrap_or_default());
+        let key = keys.iter().find(|k| last(k) == asked);
         Ok(Self {
             page: q.id("page")?.unwrap_or(1).clamp(1, 1_000_000),
             size: q.id("pageSize")?.unwrap_or(10).clamp(1, 1000),
