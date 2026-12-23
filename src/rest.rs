@@ -4,7 +4,7 @@
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{Query, RawPathParams, State, rejection::BytesRejection},
+    extract::{Query, RawPathParams, State, rejection::{BytesRejection, RawPathParamsRejection}},
     http::{HeaderMap, Method, StatusCode, Uri, header},
     response::{IntoResponse, Response},
     routing::{MethodFilter, get, on},
@@ -77,7 +77,7 @@ pub fn routes() -> Router<AppState> {
         .nest("/v1", version(V1))
         .fallback(async || error(StatusCode::NOT_FOUND, "not_found", "No such endpoint or API version"))
         .method_not_allowed_fallback(wrong_method);
-    Router::new().nest("/api/zuppa", api)
+    Router::new().nest("/api/zuppa", api).route("/api/zuppa/", get(versions).fallback(wrong_method))
 }
 
 fn version(endpoints: &'static [Endpoint]) -> Router<AppState> {
@@ -86,8 +86,8 @@ fn version(endpoints: &'static [Endpoint]) -> Router<AppState> {
         let method = Method::from_bytes(e.method.as_bytes()).ok().and_then(|m| MethodFilter::try_from(m).ok()).expect("a known method");
         router = router.route(
             e.path,
-            on(method, move |State(s): State<AppState>, headers: HeaderMap, path: RawPathParams, uri: Uri, body: Result<Bytes, BytesRejection>| async move {
-                answer(&s, e, &headers, &path, &uri, body).await.unwrap_or_else(|failed| failed)
+            on(method, move |State(s): State<AppState>, headers: HeaderMap, path: Result<RawPathParams, RawPathParamsRejection>, uri: Uri, body: Result<Bytes, BytesRejection>| async move {
+                answer(&s, e, &headers, path, &uri, body).await.unwrap_or_else(|failed| failed)
             }),
         );
     }
@@ -117,12 +117,12 @@ async fn key(s: &AppState, headers: &HeaderMap) -> Result<bool, Response> {
     }
 }
 
-async fn answer(s: &AppState, e: &'static Endpoint, headers: &HeaderMap, path: &RawPathParams, uri: &Uri, body: Result<Bytes, BytesRejection>) -> Result<Response, Response> {
+async fn answer(s: &AppState, e: &'static Endpoint, headers: &HeaderMap, path: Result<RawPathParams, RawPathParamsRejection>, uri: &Uri, body: Result<Bytes, BytesRejection>) -> Result<Response, Response> {
     if !mcp::allowed(key(s, headers).await?, e.tool) {
         return Err(error(StatusCode::FORBIDDEN, "read_only", "This API key is read-only"));
     }
     let wrong = |m: String| error(StatusCode::BAD_REQUEST, "invalid_request", &m);
-    let path: Vec<(String, String)> = path.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
+    let path: Vec<(String, String)> = path.map_err(|e| wrong(e.body_text()))?.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
     let (query, body) = if e.method == "GET" {
         (Query::<Vec<(String, String)>>::try_from_uri(uri).map_err(|e| wrong(e.body_text()))?.0, Bytes::new())
     } else {

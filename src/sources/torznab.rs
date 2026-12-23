@@ -31,7 +31,7 @@ async fn get(url: &str, api_key: &str, params: &[(&str, &str)]) -> anyhow::Resul
         .send()
         .await
         .map_err(|e| e.without_url()) // the URL carries the API key
-        .with_context(|| format!("Could not reach the indexer at {url}"))?;
+        .with_context(|| format!("Could not reach the indexer at {}", super::shown(url)))?;
     let status = res.status().as_u16();
     Ok((status, res.text().await.unwrap_or_default()))
 }

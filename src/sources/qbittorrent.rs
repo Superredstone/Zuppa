@@ -119,7 +119,7 @@ impl Qbit {
             .form(&[("username", username), ("password", password)])
             .send()
             .await
-            .with_context(|| format!("Could not reach qBittorrent at {url}"))?;
+            .with_context(|| format!("Could not reach qBittorrent at {}", super::shown(&url)))?;
         let status = res.status();
         let body = res.text().await.unwrap_or_default();
         match (status.as_u16(), body.trim()) {

@@ -90,7 +90,7 @@ impl Slskd {
                 .json(&json!({ "username": username, "password": password }))
                 .send()
                 .await
-                .with_context(|| format!("Could not reach slskd at {url}"))?;
+                .with_context(|| format!("Could not reach slskd at {}", super::shown(&url)))?;
             match res.status().as_u16() {
                 200 => ("Authorization", format!("Bearer {}", res.json::<Session>().await?.token)),
                 401 => bail!("slskd rejected the username or password"),

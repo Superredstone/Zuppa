@@ -373,8 +373,10 @@ fn sort_error(e: anyhow::Error) -> ToolError {
     let text = format!("{e:#}");
     if e.chain().any(|c| c.is::<sqlx::Error>()) {
         ToolError::Internal(text)
-    } else if e.chain().any(|c| c.is::<reqwest::Error>()) {
+    } else if e.chain().any(|c| c.is::<reqwest::Error>() || c.is::<crate::sources::Outside>()) {
         ToolError::Upstream(text)
+    } else if e.chain().any(|c| c.is::<std::io::Error>()) {
+        ToolError::Internal(text)
     } else {
         ToolError::Refused(text)
     }
@@ -581,7 +583,7 @@ async fn import_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, To
             let db = db.clone();
             let done = tokio::spawn(async move { downloads::import_previewed(&db, download, &skip, &plan).await }).await;
             let (state, message) = done.map_err(internal)?.map_err(e)?;
-            if state == "failed" { Err(message.into()) } else { Ok(json!({ "state": state, "message": message })) }
+            if state == "failed" { Err(internal(message)) } else { Ok(json!({ "state": state, "message": message })) }
         }
         "list_external" => external::overview(db, offset(args)?).await.map_err(e),
         "suggest_external" => external::suggestions(db, id(args, "client_id")?, &needed(text(args, "hash")?, "hash")?).await.map_err(e),
@@ -891,6 +893,16 @@ mod tests {
         assert!(matches!(sort_error(db), ToolError::Internal(_)));
         let http = reqwest::Client::new().get("not a url").build().unwrap_err();
         assert!(matches!(sort_error(http.into()), ToolError::Upstream(_)));
+        assert!(matches!(sort_error(crate::sources::Outside("qBittorrent: down".into()).into()), ToolError::Upstream(m) if m == "qBittorrent: down"));
+        let disk = anyhow::Error::from(std::io::Error::other("disk full")).context("copying");
+        assert!(matches!(sort_error(disk), ToolError::Internal(_)));
+    }
+
+    /// A refused connection has an I/O error underneath, but the service is what failed.
+    #[tokio::test]
+    async fn an_unreachable_service_is_upstream() {
+        let e = reqwest::get("http://127.0.0.1:1/").await.unwrap_err();
+        assert!(matches!(sort_error(e.into()), ToolError::Upstream(_)));
     }
 
     #[test]
