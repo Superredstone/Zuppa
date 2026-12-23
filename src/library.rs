@@ -2403,20 +2403,26 @@ fn first_uuid(v: Option<String>) -> Option<Uuid> {
     Uuid::parse_str(v?.split(|c: char| !(c.is_ascii_hexdigit() || c == '-')).next()?).ok()
 }
 
-/// Syncs the `files` table with the audio files and their tags under `root`.
+/// Syncs the `files` table with the audio files and their tags under `root`. Fails when there are none but
+/// some were known, as when the drive isn't mounted: deleting the rows would lose the user's review decisions.
 // shortcut: re-reads every file's tags on each scan; skip files whose size/mtime are unchanged once libraries get large.
 async fn scan(db: &PgPool, root: std::path::PathBuf) -> anyhow::Result<usize> {
     let started: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT now()").fetch_one(db).await?;
-    let found = tokio::task::spawn_blocking(move || {
+    let (found, unread) = tokio::task::spawn_blocking(move || {
         let mut out = Vec::new();
-        walk(&root, &mut out).with_context(|| format!("reading {}", root.display()))?;
-        anyhow::Ok(out.into_iter().map(|(p, size, fmt)| {
+        let unread = walk(&root, &mut out).with_context(|| format!("reading {}", root.display()))?;
+        let found = out.into_iter().map(|(p, size, fmt)| {
             let t = read_tags(p.as_ref());
             (p, size, fmt, t)
-        }).collect::<Vec<_>>())
+        }).collect::<Vec<_>>();
+        anyhow::Ok((found, unread))
     })
     .await??;
     let n = found.len();
+    if n == 0 {
+        let known: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM files WHERE seen_at < $1)").bind(started).fetch_one(db).await?;
+        anyhow::ensure!(!known, "no audio files found, but the library had some. Nothing was changed; check that the music folder is mounted and its path is right");
+    }
     let (mut path, mut size, mut format) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
     let (mut artist, mut album_artist, mut album, mut title) = (vec![], vec![], vec![], vec![]);
     let (mut track, mut disc, mut year, mut rec, mut rg) = (vec![], vec![], vec![], vec![], vec![]);
@@ -2472,7 +2478,12 @@ async fn scan(db: &PgPool, root: std::path::PathBuf) -> anyhow::Result<usize> {
     .execute(&mut *tx)
     .await?;
     // Every file seen above has a newer seen_at, and so do files imported while the folder was being read.
-    sqlx::query("DELETE FROM files WHERE seen_at < $1").bind(started).execute(&mut *tx).await?;
+    // Files in folders that could not be read may still be there.
+    sqlx::query("DELETE FROM files WHERE seen_at < $1 AND NOT EXISTS (SELECT 1 FROM UNNEST($2::text[]) d WHERE starts_with(path, d || '/'))")
+        .bind(started)
+        .bind(&unread)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     match_files(db).await?;
     Ok(n)
@@ -2481,8 +2492,9 @@ async fn scan(db: &PgPool, root: std::path::PathBuf) -> anyhow::Result<usize> {
 /// Folder under the library root where upgrades wait for confirmation.
 pub(crate) const UPGRADES_DIR: &str = ".zuppa-upgrades";
 
-/// Collects (path, size, format) of audio files. Unreadable subfolders are skipped with a warning.
-pub(crate) fn walk(dir: &std::path::Path, out: &mut Vec<(String, i64, String)>) -> std::io::Result<()> {
+/// Collects (path, size, format) of audio files. Unreadable subfolders are skipped with a warning and returned.
+pub(crate) fn walk(dir: &std::path::Path, out: &mut Vec<(String, i64, String)>) -> std::io::Result<Vec<String>> {
+    let mut unread = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
@@ -2492,8 +2504,12 @@ pub(crate) fn walk(dir: &std::path::Path, out: &mut Vec<(String, i64, String)>) 
             if entry.file_name() == UPGRADES_DIR {
                 continue;
             }
-            if let Err(e) = walk(&path, out) {
-                tracing::warn!("skipping {}: {e}", path.display());
+            match walk(&path, out) {
+                Ok(more) => unread.extend(more),
+                Err(e) => {
+                    tracing::warn!("skipping {}: {e}", path.display());
+                    unread.push(path.to_string_lossy().into_owned());
+                }
             }
             continue;
         }
@@ -2505,7 +2521,7 @@ pub(crate) fn walk(dir: &std::path::Path, out: &mut Vec<(String, i64, String)>) 
         };
         out.push((p.to_owned(), entry.metadata()?.len() as i64, ext));
     }
-    Ok(())
+    Ok(unread)
 }
 
 pub(crate) const DEFAULT_TEMPLATE: &str = "{artist}/{album} ({year})/{medium}/{artist} - {album} - {track} - {title}";
@@ -3728,6 +3744,51 @@ mod slug_tests {
         let tracks = cached_tracklist(&db, id, "not-an-mbid").await.unwrap();
         assert_eq!(tracks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Old"]);
         assert!(!fetched(&db, id).await);
+    }
+
+    async fn paths(db: &PgPool) -> Vec<String> {
+        sqlx::query_scalar("SELECT path FROM files ORDER BY path").fetch_all(db).await.unwrap()
+    }
+
+    /// An unmounted drive leaves an empty folder; that must not erase what is known about the files.
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn scan_of_an_empty_folder_keeps_rows(db: PgPool) {
+        let root = std::env::temp_dir().join(format!("zuppa-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let new_library = scan(&db, root.clone()).await;
+        let (_, album) = add_album(&db, true, false, true).await;
+        add_file(&db, album).await;
+        let unmounted = scan(&db, root.clone()).await;
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(new_library.unwrap(), 0);
+        assert!(unmounted.is_err());
+        assert_eq!(paths(&db).await, [format!("/m/{album}.mp3")]);
+    }
+
+    /// Files in a folder that can't be read keep their rows; deleted ones elsewhere don't, even in a folder with a similar name.
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn scan_keeps_rows_of_unreadable_folders(db: PgPool) {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("zuppa-unreadable-{}", std::process::id()));
+        let locked = root.join("A/locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::write(root.join("seen.mp3"), b"x").unwrap();
+        let p = |name: &str| root.join(name).to_str().unwrap().to_owned();
+        for name in ["A/locked/kept.mp3", "A/locked 2/gone.mp3", "gone.mp3"] {
+            sqlx::query("INSERT INTO files (path, size, format) VALUES ($1, 1, 'mp3')").bind(p(name)).execute(&db).await.unwrap();
+        }
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads any folder, so there is nothing to test.
+        let is_root = std::fs::read_dir(&locked).is_ok();
+        let scanned = scan(&db, root.clone()).await;
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(scanned.unwrap(), 1);
+        if !is_root {
+            assert_eq!(paths(&db).await, [p("A/locked/kept.mp3"), p("seen.mp3")]);
+        }
     }
 
     async fn add_file(db: &PgPool, album: i64) {
