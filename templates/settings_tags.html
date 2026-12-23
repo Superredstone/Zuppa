@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Tags · Zuppa{% endblock %}
+{% block content %}
+{% let tab = "/settings/tags" %}{% include "settings_tabs.html" %}
+<h1 class="title">Tags</h1>
+<p class="subtitle is-6 has-text-grey">An indexer with tags is only searched for artists sharing one; an indexer without tags is searched for every artist. Add tags on an artist or an indexer. Only unused ones can be deleted.</p>
+{% if tags.is_empty() %}
+<div class="notification">No tags yet. Add them on an artist or an indexer.</div>
+{% else %}
+<div class="table-container">
+  <table class="table is-fullwidth is-hoverable">
+    <thead><tr><th>Tag</th><th>Artists</th><th>Indexers</th><th></th></tr></thead>
+    <tbody>
+      {% for t in tags %}
+      <tr>
+        <td class="text-break">{{ t.label }}</td>
+        <td>{{ t.artists }}</td>
+        <td>{{ t.indexers.join(", ") }}</td>
+        <td>{% if t.artists == 0 && t.indexers.is_empty() %}<form class="buttons is-right" method="post" action="/settings/tags/{{ t.id }}/delete" data-confirm="Delete {{ t.label }}?"><button class="button is-small is-danger is-light"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete</span></button></form>{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+{% endblock %}

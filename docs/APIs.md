@@ -832,7 +832,7 @@ MCP tokens have the same expiry and read-only options as API keys. The REST vers
 |---|---|
 | `system/status`, `health`, `diskspace` | Says it is Lidarr, as some programs check |
 | `rootfolder`, `qualityprofile`, `metadataprofile` | One entry each; read-only |
-| `tag`, `tag/{id}`, `tag/detail` | Stored for your programs; tags do nothing in Zuppa |
+| `tag`, `tag/{id}`, `tag/detail` | A tagged indexer is only searched for artists sharing a tag. A tag in use can't be deleted |
 | `artist`, `artist/{id}`, `artist/lookup`, `artist/editor` | |
 | `album`, `album/{id}`, `album/lookup`, `album/monitor` | |
 | `track`, `trackfile`, `mediacover/artist/{id}/…`, `mediacover/album/{id}/…` | Read-only |

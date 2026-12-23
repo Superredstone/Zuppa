@@ -28,6 +28,7 @@ Find music, download it through torrents (qBittorrent) or Soulseek (slskd), then
 - 🆔 **AcoustID fingerprints** identify library files with bad or missing tags
 - 🧐 **Review queue** for low-confidence matches
 - ✏️ **Rename templates** with live preview; dry-run before any file change
+- 🔖 **Tags** on artists and indexers: a tagged indexer is only searched for artists sharing a tag
 - 🏷️ **Fix tags** of a song, an album or the whole library: see every change, edit it, and accept song by song
 - ⏱️ **Automatic search** for wanted albums (optional, off by default)
 - 📅 **Release calendar** for monitored albums, with an iCal feed
@@ -291,6 +292,7 @@ zuppa/
     downloads.rs   # automatic search, download polling, import
     external.rs    # import torrents added to qBittorrent outside Zuppa
     upload.rs      # music uploaded from the browser
+    tags.rs        # tags of artists and indexers
     wanted.rs calendar.rs logs.rs  # their pages
     mcp.rs rest.rs # MCP server; REST API running the same tools
     api/           # Lidarr's API, for Prowlarr and other Lidarr programs
