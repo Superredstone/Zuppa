@@ -68,11 +68,12 @@ fn update(id: i64, change: impl FnOnce(&mut Command)) {
     }
 }
 
-/// Queues a command, unless the same one is already waiting.
+/// Queues a command, unless the same one is waiting or running. A running scan doesn't count: it may have
+/// read the folder before the change this request is about.
 fn start(db: PgPool, name: &'static str, body: Value, work: Work) -> Value {
     static NEXT: AtomicI64 = AtomicI64::new(1);
     let mut commands = COMMANDS.lock().unwrap();
-    if let Some(same) = commands.iter().find(|c| c.status == "queued" && c.name == name && c.body == body) {
+    if let Some(same) = commands.iter().find(|c| c.name == name && c.body == body && if matches!(work, Work::Scan) { c.status == "queued" } else { c.ended.is_none() }) {
         return same.resource();
     }
     // Running ones are never dropped, as programs still ask for them.
@@ -170,16 +171,17 @@ pub(super) async fn missing_albums(db: &PgPool, artist: i64) -> sqlx::Result<Vec
     .await
 }
 
-/// The artist's missing albums, then those below the upgrade target.
-async fn searchable_albums(db: &PgPool, artist: i64) -> anyhow::Result<Vec<i64>> {
-    let mut ids = missing_albums(db, artist).await?;
-    let below: Vec<i64> = sqlx::query_scalar("SELECT id FROM release_groups WHERE artist_id = $1 AND id = ANY($2) ORDER BY id")
+/// The artist's monitored albums below the upgrade target.
+async fn upgradable_albums(db: &PgPool, artist: i64) -> anyhow::Result<Vec<i64>> {
+    Ok(sqlx::query_scalar("SELECT id FROM release_groups WHERE artist_id = $1 AND id = ANY($2) ORDER BY id")
         .bind(artist)
         .bind(wanted::upgrade_ids(db, true).await?)
         .fetch_all(db)
-        .await?;
-    ids.extend(below);
-    Ok(ids)
+        .await?)
+}
+
+async fn searchable_albums(db: &PgPool, artist: i64) -> anyhow::Result<Vec<i64>> {
+    Ok([missing_albums(db, artist).await?, upgradable_albums(db, artist).await?].concat())
 }
 
 /// Searches these albums in the background, as an AlbumSearch command.
@@ -191,7 +193,12 @@ pub(super) fn search(db: PgPool, albums: Vec<i64>) {
 
 async fn run(State(s): State<AppState>, Body(body): Body) -> Answer {
     let db = &s.db;
-    let artist = body["artistId"].as_i64();
+    // Read strictly: an unread artist would turn into all of them.
+    let id = |key: &str| match &body[key] {
+        Value::Null => Ok(None),
+        v => v.as_i64().map(Some).ok_or_else(|| Fail(bad(key, "Must be a number"))),
+    };
+    let artist = id("artistId")?;
     let needed = |key: &str| Fail(bad(key, format!("{key} is required")));
     let (name, work) = match body["name"].as_str().unwrap_or_default().to_ascii_lowercase().as_str() {
         "refreshartist" => {
@@ -199,7 +206,7 @@ async fn run(State(s): State<AppState>, Body(body): Body) -> Answer {
             ("RefreshArtist", Work::Refresh(Some(artists).filter(|a| !a.is_empty())))
         }
         "refreshalbum" => {
-            let album = body["albumId"].as_i64().ok_or_else(|| needed("albumId"))?;
+            let album = id("albumId")?.ok_or_else(|| needed("albumId"))?;
             let artist: Option<i64> = sqlx::query_scalar("SELECT artist_id FROM release_groups WHERE id = $1").bind(album).fetch_optional(db).await?;
             ("RefreshAlbum", Work::Refresh(Some(vec![artist.ok_or_else(|| Fail(bad("albumId", "No such album")))?])))
         }
@@ -210,8 +217,14 @@ async fn run(State(s): State<AppState>, Body(body): Body) -> Answer {
             ids if ids.is_empty() => return Err(needed("albumIds")),
             ids => ("AlbumSearch", Work::Search(ids)),
         },
-        "missingalbumsearch" => ("MissingAlbumSearch", Work::Wanted),
-        "cutoffunmetalbumsearch" => ("CutoffUnmetAlbumSearch", Work::Wanted),
+        "missingalbumsearch" => match artist {
+            Some(a) => ("MissingAlbumSearch", Work::Search(missing_albums(db, a).await?)),
+            None => ("MissingAlbumSearch", Work::Wanted),
+        },
+        "cutoffunmetalbumsearch" => match artist {
+            Some(a) => ("CutoffUnmetAlbumSearch", Work::Search(upgradable_albums(db, a).await?)),
+            None => ("CutoffUnmetAlbumSearch", Work::Wanted),
+        },
         _ => return Ok(bad("name", "Zuppa doesn't have this command")),
     };
     Ok((StatusCode::CREATED, Json(start(s.db.clone(), name, body.clone(), work))).into_response())
@@ -299,5 +312,42 @@ mod tests {
             sqlx::query("INSERT INTO files (path, size, format, bitrate, release_group_id) VALUES ($1::bigint::text, 1, $2, 320, $1)").bind(id).bind(format).execute(&db).await.unwrap();
         }
         assert_eq!(searchable_albums(&db, artist).await.unwrap(), [missing, upgradable]);
+    }
+
+    /// A running refresh takes in a repeated request; a scan doesn't, as it may have read the folder already.
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn running_commands_are_not_repeated(db: PgPool) {
+        let marker = json!(db.connect_options().get_database());
+        let begin = |name, work| start(db.clone(), name, json!({ "marker": marker }), work)["id"].clone();
+        let refresh = || Work::Refresh(Some(vec![998, 999]));
+        let first = begin("RefreshArtist", refresh());
+        // It pauses a second between its two artists.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(begin("RefreshArtist", refresh()), first);
+        let scan = begin("RescanFolders", Work::Scan);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_ne!(begin("RescanFolders", Work::Scan), scan);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn searches_stay_with_the_artist(db: PgPool) {
+        let api = Api::new(&db).await;
+        let (artist, mine) = album(&db, "A", "2019").await;
+        let (_, other) = album(&db, "Other", "2019").await;
+        // Nothing goes online: both are downloading already.
+        sqlx::query("INSERT INTO downloads (release_group_id, title) VALUES ($1, 'A'), ($2, 'B')").bind(mine).bind(other).execute(&db).await.unwrap();
+        for (name, message) in [("MissingAlbumSearch", "Already downloading"), ("CutoffUnmetAlbumSearch", "")] {
+            let body = json!({ "name": name, "artistId": artist, "marker": db.connect_options().get_database() });
+            let (_, c) = api.call("POST", "command", body).await;
+            let done = ended(&api, &c["id"]).await;
+            assert_eq!(done["status"], "completed");
+            assert!(done["message"].as_str().unwrap().starts_with(message) && (message.is_empty() == (done["message"] == "")), "{done}");
+        }
+        for wrong in ["RefreshArtist", "ArtistSearch", "MissingAlbumSearch"] {
+            assert_eq!(api.call("POST", "command", json!({ "name": wrong, "artistId": "5" })).await.0, 400, "{wrong}");
+        }
+        assert_eq!(api.call("POST", "command", json!({ "name": "RefreshAlbum", "albumId": "5" })).await.0, 400);
     }
 }

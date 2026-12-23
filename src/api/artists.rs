@@ -304,11 +304,22 @@ pub(super) fn keep_files(q: &Q) -> Result<(), Fail> {
     Ok(())
 }
 
-/// Removes the artist with its albums, as its page does; the files stay.
+/// Removes the artist with its albums; the files stay. Refused while a download isn't settled: its row would go too,
+/// and a program can't ask the user first, as the page does.
 async fn remove(State(s): State<AppState>, Path(id): Path<i64>, q: Q) -> Answer {
     keep_files(&q)?;
-    let done = sqlx::query("DELETE FROM artists WHERE id = $1").bind(id).execute(&s.db).await?;
-    Ok(if done.rows_affected() == 0 { missing() } else { Json(json!({})).into_response() })
+    let done = sqlx::query(
+        "DELETE FROM artists a WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM downloads d JOIN release_groups r ON r.id = d.release_group_id
+           WHERE r.artist_id = a.id AND d.state NOT IN ('imported', 'failed'))",
+    )
+    .bind(id)
+    .execute(&s.db)
+    .await?;
+    if done.rows_affected() > 0 {
+        return Ok(Json(json!({})).into_response());
+    }
+    let there: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM artists WHERE id = $1)").bind(id).fetch_one(&s.db).await?;
+    Ok(if there { bad("id", "This artist has a download that is running or waiting for you. Finish or remove it on Zuppa's Downloads page first") } else { missing() })
 }
 
 #[cfg(test)]
@@ -416,6 +427,23 @@ mod tests {
         assert!(file.exists());
         std::fs::remove_file(file).unwrap();
         assert_eq!(api.call("DELETE", &path, Value::Null).await.0, 404);
+    }
+
+    /// Its row holds the way to replace or discard staged files, perhaps the only copy of an upload.
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn artist_with_unfinished_download_stays(db: PgPool) {
+        let api = Api::new(&db).await;
+        let (id, alb) = album(&db, "A", "2019").await;
+        let path = format!("artist/{id}");
+        sqlx::query("INSERT INTO downloads (release_group_id, title) VALUES ($1, 'A')").bind(alb).execute(&db).await.unwrap();
+        for state in ["downloading", "review", "upgrade"] {
+            sqlx::query("UPDATE downloads SET state = $1").bind(state).execute(&db).await.unwrap();
+            assert_eq!(api.call("DELETE", &path, Value::Null).await.0, 400, "{state}");
+        }
+        assert_eq!(api.call("GET", &path, Value::Null).await.0, 200);
+        sqlx::query("UPDATE downloads SET state = 'imported'").execute(&db).await.unwrap();
+        assert_eq!(api.call("DELETE", &path, Value::Null).await.0, 200);
     }
 
     #[sqlx::test]

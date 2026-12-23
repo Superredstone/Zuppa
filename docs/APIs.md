@@ -851,6 +851,8 @@ What differs from Lidarr:
 - **One music folder and one quality profile.** A request naming another is refused.
 - **Zuppa monitors albums.** An artist counts as monitored while new albums or any of its albums are. Turning it off unmonitors all its albums; turning it on again only monitors new ones (`monitorNewItems`: `all`, `new` means the same).
 - **Removing an official album** only unmonitors it, as the next refresh would bring it back.
+- **Removing an artist** is refused while one of its downloads is running or waiting for you.
+- `MissingAlbumSearch` and `CutoffUnmetAlbumSearch` without an `artistId` do the same: search everything missing or below the upgrade target.
 - **Blocklist:** `blocklist=true` on a queue item stops that release from being picked again, but there is no list to read or edit.
 - **History** has one event per download, dated when it was added.
 - **Releases** have no publish date, and an album has one edition.
