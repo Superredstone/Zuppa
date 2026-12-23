@@ -3,6 +3,10 @@
 {% block content %}
 <h1 class="title">Suggestions</h1>
 <p class="subtitle is-6 has-text-grey">Artists similar to the ones you monitor, according to {{ sources }}. The more of your artists point to one, the higher it is.</p>
+{% if enabled %}
 <div id="suggestions" aria-live="polite">{% include "suggestions_list.html" %}</div>
 {% include "monitor_modal.html" %}
+{% else %}
+<div class="notification">Suggestions are off. To find similar artists, Zuppa has to tell {{ sources }} which artists you monitor. You can turn them on in <a href="/settings">Settings</a>.</div>
+{% endif %}
 {% endblock %}

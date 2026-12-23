@@ -74,6 +74,13 @@
         <p class="help"><a href="/settings/quality">Quality profiles</a> decide which formats searches pick, <a href="/settings/metadata">metadata profiles</a> which releases can be monitored.</p>
       </section>
       <section class="box">
+        <h2 class="title is-5"><span class="icon-text"><span class="icon has-text-primary"><i class="fas fa-lightbulb"></i></span><span>Suggestions</span></span></h2>
+        <div class="field">
+          <label class="checkbox"><input type="checkbox" name="suggestions" aria-describedby="suggestions-help" {% if suggestions %}checked{% endif %}> Suggest similar artists</label>
+          <p class="help" id="suggestions-help">Looks up the artists you monitor on Deezer, in the background, and lists similar ones on the <a href="/suggestions">Suggestions</a> page.</p>
+        </div>
+      </section>
+      <section class="box">
         <h2 class="title is-5"><span class="icon-text"><span class="icon has-text-primary"><i class="fas fa-rotate"></i></span><span>Updates</span></span></h2>
         <div class="field">
           <label class="checkbox"><input type="checkbox" name="update_check" aria-describedby="update-help" {% if update_check %}checked{% endif %}> Check GitHub for updates</label>

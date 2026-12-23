@@ -46,6 +46,7 @@ struct SettingsPage {
     auto_search: bool,
     override_images: bool,
     update_check: bool,
+    suggestions: bool,
     search_hours: u64,
     check_secs: u64,
     review_below: f32,
@@ -68,6 +69,7 @@ async fn page(user: User, State(s): State<AppState>, axum::extract::Query(q): ax
         override_images: setting(&s.db, OVERRIDE_IMAGES).await?.as_deref() == Some("on"),
         search_hours: setting_num(&s.db, SEARCH_HOURS, 6).await?,
         update_check: setting(&s.db, crate::version::CHECK).await?.as_deref() != Some("off"),
+        suggestions: crate::suggestions::enabled(&s.db).await?,
         check_secs: setting_num(&s.db, CHECK_SECS, 30).await?,
         review_below: review_below(&s.db).await?,
         saved: q.saved,
@@ -82,6 +84,7 @@ struct SettingsForm {
     /// Checkbox: present only when ticked.
     auto_search: Option<String>,
     override_images: Option<String>,
+    suggestions: Option<String>,
     update_check: Option<String>,
     search_hours: u64,
     check_secs: u64,
@@ -105,6 +108,7 @@ async fn save(_: User, State(s): State<AppState>, Form(f): Form<SettingsForm>) -
     set_setting(&s.db, SEARCH_HOURS, &f.search_hours.max(1).to_string()).await?;
     set_setting(&s.db, CHECK_SECS, &f.check_secs.max(5).to_string()).await?;
     set_setting(&s.db, REVIEW_BELOW, &f.review_below.clamp(0.0, 1.0).to_string()).await?;
+    set_setting(&s.db, crate::suggestions::ENABLED, if f.suggestions.is_some() { "on" } else { "off" }).await?;
     let overriding = setting(&s.db, OVERRIDE_IMAGES).await?.as_deref() == Some("on");
     set_setting(&s.db, OVERRIDE_IMAGES, if f.override_images.is_some() { "on" } else { "off" }).await?;
     if f.override_images.is_some() && !overriding {
