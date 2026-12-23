@@ -54,7 +54,11 @@ impl Api {
 /// (artist, album): one monitored official album of the artist `name`, its tracklist not fetched again.
 pub(super) async fn album(db: &PgPool, name: &str, date: &str) -> (i64, i64) {
     let artist: i64 = sqlx::query_scalar("INSERT INTO artists (mbid, name, sort_name) VALUES ($1, $2, $2) RETURNING id")
-        .bind(uuid::Uuid::new_v4()).bind(name).fetch_one(db).await.unwrap();
+        .bind(uuid::Uuid::new_v4())
+        .bind(name)
+        .fetch_one(db)
+        .await
+        .unwrap();
     (artist, album_of(db, artist, "Album", date).await)
 }
 
@@ -63,7 +67,13 @@ pub(super) async fn album_of(db: &PgPool, artist: i64, title: &str, date: &str) 
         "INSERT INTO release_groups (mbid, artist_id, title, primary_type, first_release_date, monitored, tracks_fetched)
          VALUES ($1, $2, $3, 'Album', $4, true, true) RETURNING id",
     )
-    .bind(uuid::Uuid::new_v4()).bind(artist).bind(title).bind(date).fetch_one(db).await.unwrap()
+    .bind(uuid::Uuid::new_v4())
+    .bind(artist)
+    .bind(title)
+    .bind(date)
+    .fetch_one(db)
+    .await
+    .unwrap()
 }
 
 /// Checks a value against a schema of Lidarr's API: known fields only, right types, listed enum values.
@@ -131,7 +141,8 @@ fn bodies_are_read_as_lidarr_does() {
 #[test]
 fn refuses_other_folder_and_profile() {
     let fixed = Fixed { root: "/music".into(), quality: 3 };
-    for ok in [json!({}), json!({ "rootFolderPath": "/music/" }), json!({ "qualityProfileId": 0, "metadataProfileId": null }), json!({ "qualityProfileId": 3 })] {
+    for ok in [json!({}), json!({ "rootFolderPath": "/music/" }), json!({ "qualityProfileId": 0, "metadataProfileId": null }), json!({ "qualityProfileId": 3 })]
+    {
         assert!(fixed.check(&ok).is_ok(), "{ok}");
     }
     for wrong in [json!({ "rootFolderPath": "/other" }), json!({ "qualityProfileId": 4 }), json!({ "metadataProfileId": 2 })] {

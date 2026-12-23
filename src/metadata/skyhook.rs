@@ -54,24 +54,13 @@ struct Album {
 impl From<LArtist> for Artist {
     fn from(a: LArtist) -> Self {
         // Poster is the square-ish photo; fanart is a wide fallback. Logos and banners don't fit a thumbnail.
-        let image = ["Poster", "Fanart"]
-            .iter()
-            .find_map(|k| a.images.iter().find(|i| i.kind == *k))
-            .map(|i| i.url.clone());
+        let image = ["Poster", "Fanart"].iter().find_map(|k| a.images.iter().find(|i| i.kind == *k)).map(|i| i.url.clone());
         Artist { id: a.id, name: a.artistname, sort_name: a.sortname, disambiguation: a.disambiguation, country: None, image }
     }
 }
 
 async fn get<T: DeserializeOwned>(path: &str, query: &[(&str, &str)]) -> anyhow::Result<T> {
-    Ok(HTTP
-        .get(format!("{API}/{path}"))
-        .query(query)
-        .send()
-        .await
-        .context("Could not reach SkyHook, the metadata server")?
-        .error_for_status()?
-        .json()
-        .await?)
+    Ok(HTTP.get(format!("{API}/{path}")).query(query).send().await.context("Could not reach SkyHook, the metadata server")?.error_for_status()?.json().await?)
 }
 
 pub async fn search_artists(q: &str) -> anyhow::Result<Vec<Artist>> {

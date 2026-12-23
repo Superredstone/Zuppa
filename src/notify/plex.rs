@@ -7,7 +7,14 @@ pub const KIND: Kind = Kind {
     group: Group::Media,
     fields: &[
         Field { key: "url", label: "Server address", placeholder: "http://plex:32400", help: "", secret: false, required: true },
-        Field { key: "token", label: "Token", placeholder: "", help: "Your X-Plex-Token (see Plex's \"Finding an authentication token\" article).", secret: true, required: true },
+        Field {
+            key: "token",
+            label: "Token",
+            placeholder: "",
+            help: "Your X-Plex-Token (see Plex's \"Finding an authentication token\" article).",
+            secret: true,
+            required: true,
+        },
         Field { key: "section", label: "Library section ID", placeholder: "Blank: every music library", help: "", secret: false, required: false },
     ],
 };

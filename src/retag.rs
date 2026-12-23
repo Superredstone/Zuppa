@@ -23,10 +23,7 @@ use crate::{
 };
 
 pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/library/retag", get(page))
-        .route("/library/retag/next", get(next))
-        .route("/library/retag/files/{id}", get(song).post(accept))
+    Router::new().route("/library/retag", get(page)).route("/library/retag/next", get(next)).route("/library/retag/files/{id}", get(song).post(accept))
 }
 
 /// The track a file is, as an index into `tracks`, and whether that is a guess from its name.
@@ -59,10 +56,7 @@ fn pair(t: &Tags, stem: &str, tracks: &[Track]) -> Option<(usize, bool)> {
     }
 
     // Without the " (2)" of a second copy.
-    let bare = stem
-        .rsplit_once(" (")
-        .filter(|(_, n)| n.strip_suffix(')').is_some_and(|n| n.parse::<u32>().is_ok()))
-        .map_or(stem, |(bare, _)| bare);
+    let bare = stem.rsplit_once(" (").filter(|(_, n)| n.strip_suffix(')').is_some_and(|n| n.parse::<u32>().is_ok())).map_or(stem, |(bare, _)| bare);
     let name = words(bare);
     let ends: Vec<usize> = all.iter().copied().filter(|&i| !titles[i].trim().is_empty() && name.ends_with(&titles[i])).collect();
     let longest = ends.iter().map(|&i| titles[i].len()).max();
@@ -807,7 +801,19 @@ mod tests {
     fn form(track: &str, disc: &str, year: &str) -> Accept {
         let [track, disc, year] = [track, disc, year].map(String::from);
         let empty = String::new;
-        Accept { seen: empty(), song: empty(), title: empty(), artist: empty(), album_artist: empty(), album: empty(), track, disc, year, album_id: 1, ids: empty() }
+        Accept {
+            seen: empty(),
+            song: empty(),
+            title: empty(),
+            artist: empty(),
+            album_artist: empty(),
+            album: empty(),
+            track,
+            disc,
+            year,
+            album_id: 1,
+            ids: empty(),
+        }
     }
 
     #[test]
@@ -930,7 +936,11 @@ mod tests {
     /// Accept replaces a whole tag, so "Now" shows all of it, also what Zuppa doesn't parse.
     #[test]
     fn now_shows_the_whole_overwritten_tag() {
-        use lofty::{config::WriteOptions, prelude::*, tag::{ItemValue, Tag, TagItem, TagType}};
+        use lofty::{
+            config::WriteOptions,
+            prelude::*,
+            tag::{ItemValue, Tag, TagItem, TagType},
+        };
         let dir = std::env::temp_dir().join(format!("zuppa-now-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("x.flac");

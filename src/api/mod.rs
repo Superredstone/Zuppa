@@ -49,10 +49,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .method_not_allowed_fallback(async || (StatusCode::METHOD_NOT_ALLOWED, Json(json!({ "message": "MethodNotAllowed" }))))
         .with_state(state.clone());
     // As the outer router's fallback, so that the layers (key first) see every request before `v1` looks at the path.
-    let guarded = Router::new()
-        .fallback_service(v1)
-        .layer(middleware::from_fn(plain_path))
-        .layer(middleware::from_fn_with_state(state, check_key));
+    let guarded = Router::new().fallback_service(v1).layer(middleware::from_fn(plain_path)).layer(middleware::from_fn_with_state(state, check_key));
     Router::new().route("/ping", get(async || Json(json!({ "status": "OK" })))).nest_service("/api/v1", guarded)
 }
 
@@ -343,9 +340,7 @@ fn to_row(v: &Value) -> Result<(String, String, String, bool), String> {
     if v["implementation"] != "Torznab" {
         return Err("Zuppa only takes Torznab (torrent) indexers.".into());
     }
-    let field = |n: &str| {
-        v["fields"].as_array().and_then(|f| f.iter().find(|f| f["name"] == n)).and_then(|f| f["value"].as_str()).unwrap_or_default()
-    };
+    let field = |n: &str| v["fields"].as_array().and_then(|f| f.iter().find(|f| f["name"] == n)).and_then(|f| f["value"].as_str()).unwrap_or_default();
     let name = v["name"].as_str().unwrap_or_default().trim();
     let base = field("baseUrl").trim().trim_end_matches('/');
     if name.is_empty() || base.is_empty() {
@@ -369,16 +364,12 @@ fn resource(id: i64, stored: &str) -> Value {
 }
 
 async fn list(State(s): State<AppState>) -> Result<Response, AppError> {
-    let rows: Vec<(i64, String)> =
-        sqlx::query_as("SELECT id, prowlarr FROM indexers WHERE prowlarr IS NOT NULL ORDER BY id").fetch_all(&s.db).await?;
+    let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, prowlarr FROM indexers WHERE prowlarr IS NOT NULL ORDER BY id").fetch_all(&s.db).await?;
     Ok(Json(rows.iter().map(|(id, p)| resource(*id, p)).collect::<Vec<_>>()).into_response())
 }
 
 async fn one(State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
-    let row: Option<String> = sqlx::query_scalar("SELECT prowlarr FROM indexers WHERE id = $1 AND prowlarr IS NOT NULL")
-        .bind(id)
-        .fetch_optional(&s.db)
-        .await?;
+    let row: Option<String> = sqlx::query_scalar("SELECT prowlarr FROM indexers WHERE id = $1 AND prowlarr IS NOT NULL").bind(id).fetch_optional(&s.db).await?;
     Ok(match row {
         Some(p) => Json(resource(id, &p)).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
@@ -396,15 +387,26 @@ async fn save(s: &AppState, id: i64, mut v: Value) -> Result<Response, AppError>
     let status = if id == 0 { StatusCode::CREATED } else { StatusCode::OK };
     let saved: Result<Option<i64>, _> = if id == 0 {
         sqlx::query_scalar("INSERT INTO indexers (name, url, api_key, enabled, prowlarr) VALUES ($1, $2, $3, $4, $5) RETURNING id")
-            .bind(&name).bind(&url).bind(&api_key).bind(enabled).bind(&stored)
-            .fetch_optional(&s.db).await
+            .bind(&name)
+            .bind(&url)
+            .bind(&api_key)
+            .bind(enabled)
+            .bind(&stored)
+            .fetch_optional(&s.db)
+            .await
     } else {
         sqlx::query_scalar(
             "UPDATE indexers SET name = $2, url = $3, api_key = $4, enabled = $5, prowlarr = $6
              WHERE id = $1 AND prowlarr IS NOT NULL RETURNING id",
         )
-        .bind(id).bind(&name).bind(&url).bind(&api_key).bind(enabled).bind(&stored)
-        .fetch_optional(&s.db).await
+        .bind(id)
+        .bind(&name)
+        .bind(&url)
+        .bind(&api_key)
+        .bind(enabled)
+        .bind(&stored)
+        .fetch_optional(&s.db)
+        .await
     };
     match saved {
         Ok(Some(id)) => {

@@ -207,14 +207,25 @@ async fn events(db: &PgPool, q: &Q, artists: &[i64], since: Option<DateTime<Utc>
     }
     let (album, hash) = (q.id("albumId")?, q.text("downloadId"));
     let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) {HISTORY}")))
-        .bind(&names).bind(artists).bind(album).bind(since).bind(hash)
+        .bind(&names)
+        .bind(artists)
+        .bind(album)
+        .bind(since)
+        .bind(hash)
         .fetch_one(db)
         .await?;
     let direction = if page.0 { "DESC" } else { "ASC" };
-    let rows: Vec<Event> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT h.* {HISTORY} ORDER BY added_at {direction}, id {direction} LIMIT $6 OFFSET $7")))
-        .bind(&names).bind(artists).bind(album).bind(since).bind(hash).bind(page.1).bind(page.2)
-        .fetch_all(db)
-        .await?;
+    let rows: Vec<Event> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT h.* {HISTORY} ORDER BY added_at {direction}, id {direction} LIMIT $6 OFFSET $7")))
+            .bind(&names)
+            .bind(artists)
+            .bind(album)
+            .bind(since)
+            .bind(hash)
+            .bind(page.1)
+            .bind(page.2)
+            .fetch_all(db)
+            .await?;
     let quality = crate::settings::active_quality(db).await?;
     let mut records: Vec<Value> = rows
         .iter()
@@ -308,15 +319,20 @@ mod tests {
 
     /// A download of `album`; its client can't be reached.
     async fn download(db: &PgPool, album: i64, state: &str, message: &str) -> i64 {
-        sqlx::query(
-            "INSERT INTO download_clients (kind, name, url) VALUES ('qbittorrent', 'Offline', 'http://127.0.0.1:1') ON CONFLICT DO NOTHING",
-        )
-        .execute(db).await.unwrap();
+        sqlx::query("INSERT INTO download_clients (kind, name, url) VALUES ('qbittorrent', 'Offline', 'http://127.0.0.1:1') ON CONFLICT DO NOTHING")
+            .execute(db)
+            .await
+            .unwrap();
         sqlx::query_scalar(
             "INSERT INTO downloads (release_group_id, title, state, message, client_id, link, hash)
              VALUES ($1, 'A - Album FLAC', $2, $3, (SELECT id FROM download_clients), 'magnet:x', 'abc') RETURNING id",
         )
-        .bind(album).bind(state).bind(message).fetch_one(db).await.unwrap()
+        .bind(album)
+        .bind(state)
+        .bind(message)
+        .fetch_one(db)
+        .await
+        .unwrap()
     }
 
     #[sqlx::test]
@@ -324,14 +340,28 @@ mod tests {
     async fn queue_works_with_client_offline(db: PgPool) {
         let api = Api::new(&db).await;
         let (artist, first) = album(&db, "A", "2019").await;
-        let ids = [first, album_of(&db, artist, "B", "").await, album_of(&db, artist, "C", "").await, album_of(&db, artist, "D", "").await, album_of(&db, artist, "E", "").await];
-        for (id, (state, message)) in ids.iter().zip([("downloading", ""), ("review", "Two albums"), ("upgrade", ""), ("failed", "Broken"), ("failed", "Ignored")]) {
+        let ids = [
+            first,
+            album_of(&db, artist, "B", "").await,
+            album_of(&db, artist, "C", "").await,
+            album_of(&db, artist, "D", "").await,
+            album_of(&db, artist, "E", "").await,
+        ];
+        for (id, (state, message)) in
+            ids.iter().zip([("downloading", ""), ("review", "Two albums"), ("upgrade", ""), ("failed", "Broken"), ("failed", "Ignored")])
+        {
             download(&db, *id, state, message).await;
         }
         download(&db, first, "imported", "").await;
         let q = api.valid("queue?includeArtist=true&includeAlbum=true&sortKey=added&sortDirection=ascending", "QueueResourcePagingResource").await;
         assert_eq!(q["totalRecords"], 4, "imported and ignored downloads are settled");
-        let of = |i: usize| (q["records"][i]["status"].as_str().unwrap(), q["records"][i]["trackedDownloadState"].as_str().unwrap(), q["records"][i]["trackedDownloadStatus"].as_str().unwrap());
+        let of = |i: usize| {
+            (
+                q["records"][i]["status"].as_str().unwrap(),
+                q["records"][i]["trackedDownloadState"].as_str().unwrap(),
+                q["records"][i]["trackedDownloadStatus"].as_str().unwrap(),
+            )
+        };
         assert_eq!(of(0), ("downloadClientUnavailable", "downloading", "warning"));
         assert_eq!(of(1), ("completed", "importBlocked", "warning"));
         assert_eq!(of(2), ("completed", "importPending", "ok"));
@@ -415,7 +445,11 @@ mod tests {
         assert_eq!(api.valid("wanted/cutoff", "AlbumResourcePagingResource").await["totalRecords"], 0);
         // An MP3 below a FLAC target.
         sqlx::query("UPDATE quality_profiles SET upgrade_until = (SELECT id FROM formats WHERE name = 'FLAC')").execute(&db).await.unwrap();
-        sqlx::query("INSERT INTO files (path, size, format, bitrate, release_group_id) VALUES ('/music/a.mp3', 1, 'mp3', 320, $1)").bind(first).execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO files (path, size, format, bitrate, release_group_id) VALUES ('/music/a.mp3', 1, 'mp3', 320, $1)")
+            .bind(first)
+            .execute(&db)
+            .await
+            .unwrap();
         assert_eq!(api.get("wanted/cutoff").await["records"][0]["id"], first);
         assert_eq!(api.get("wanted/missing").await["totalRecords"], 1);
     }

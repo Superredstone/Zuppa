@@ -4,7 +4,10 @@
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{Query, RawPathParams, State, rejection::{BytesRejection, RawPathParamsRejection}},
+    extract::{
+        Query, RawPathParams, State,
+        rejection::{BytesRejection, RawPathParamsRejection},
+    },
     http::{HeaderMap, Method, StatusCode, Uri, header},
     response::{IntoResponse, Response},
     routing::{MethodFilter, get, on},
@@ -86,9 +89,16 @@ fn version(endpoints: &'static [Endpoint]) -> Router<AppState> {
         let method = Method::from_bytes(e.method.as_bytes()).ok().and_then(|m| MethodFilter::try_from(m).ok()).expect("a known method");
         router = router.route(
             e.path,
-            on(method, move |State(s): State<AppState>, headers: HeaderMap, path: Result<RawPathParams, RawPathParamsRejection>, uri: Uri, body: Result<Bytes, BytesRejection>| async move {
-                answer(&s, e, &headers, path, &uri, body).await.unwrap_or_else(|failed| failed)
-            }),
+            on(
+                method,
+                move |State(s): State<AppState>,
+                      headers: HeaderMap,
+                      path: Result<RawPathParams, RawPathParamsRejection>,
+                      uri: Uri,
+                      body: Result<Bytes, BytesRejection>| async move {
+                    answer(&s, e, &headers, path, &uri, body).await.unwrap_or_else(|failed| failed)
+                },
+            ),
         );
     }
     router.method_not_allowed_fallback(wrong_method)
@@ -117,7 +127,14 @@ async fn key(s: &AppState, headers: &HeaderMap) -> Result<bool, Response> {
     }
 }
 
-async fn answer(s: &AppState, e: &'static Endpoint, headers: &HeaderMap, path: Result<RawPathParams, RawPathParamsRejection>, uri: &Uri, body: Result<Bytes, BytesRejection>) -> Result<Response, Response> {
+async fn answer(
+    s: &AppState,
+    e: &'static Endpoint,
+    headers: &HeaderMap,
+    path: Result<RawPathParams, RawPathParamsRejection>,
+    uri: &Uri,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, Response> {
     if !mcp::allowed(key(s, headers).await?, e.tool) {
         return Err(error(StatusCode::FORBIDDEN, "read_only", "This API key is read-only"));
     }

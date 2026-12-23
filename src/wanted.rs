@@ -139,12 +139,7 @@ fn status(r: &Row, today: NaiveDate, now: DateTime<Utc>, progress: Option<f64>) 
     // The note is saved just after the download row it sent, so "Sent" means that download is the latest event.
     let failed_last = r.dl_state.as_deref() == Some("failed") && (sent || r.dl_at > r.last_search_at);
     match (&r.last_search_note, r.last_search_at) {
-        _ if failed_last => (
-            "ready",
-            "Download failed",
-            "is-danger",
-            format!("“{dl_title}” failed ({dl_message}); the next search picks a different release"),
-        ),
+        _ if failed_last => ("ready", "Download failed", "is-danger", format!("“{dl_title}” failed ({dl_message}); the next search picks a different release")),
         (Some(note), Some(at)) if !sent => ("nothing", "Nothing usable", "is-warning", format!("Searched {}: {note}", ago(now, at))),
         // Sent, but its download was removed since.
         (Some(note), Some(at)) => ("ready", "Download removed", "is-light", format!("Searched {}: {note}", ago(now, at))),
@@ -187,10 +182,7 @@ async fn below_target(db: &PgPool, ids: &[i64]) -> anyhow::Result<HashMap<i64, S
     let Some(target) = q.upgrade_until.and_then(|u| q.formats.iter().find(|f| f.id == u)) else { return Ok(HashMap::new()) };
     let cutoff = q.rank(target);
     let files: Vec<(i64, String, Option<i32>, Option<i32>)> =
-        sqlx::query_as("SELECT release_group_id, format, bitrate, bit_depth FROM files WHERE release_group_id = ANY($1)")
-            .bind(ids)
-            .fetch_all(db)
-            .await?;
+        sqlx::query_as("SELECT release_group_id, format, bitrate, bit_depth FROM files WHERE release_group_id = ANY($1)").bind(ids).fetch_all(db).await?;
     let mut by_album: HashMap<i64, Vec<Option<&crate::sources::torznab::Format>>> = HashMap::new();
     for (id, ext, br, bd) in &files {
         by_album.entry(*id).or_default().push(q.file_format(ext, *br, *bd));
@@ -246,12 +238,11 @@ pub(crate) async fn incomplete(db: &PgPool, ids: &[i64]) -> anyhow::Result<HashM
     for (rg, disc, position, title, recording_id, length_ms, format) in tracks {
         by_album.entry(rg).or_default().0.push(Track { disc, position, title, recording_id, length_ms, format });
     }
-    let files: Vec<TrackFile> = sqlx::query_as(
-        "SELECT id, release_group_id, disc, track, title, format, path, mb_recording_id, duration FROM files WHERE release_group_id = ANY($1)",
-    )
-    .bind(by_album.keys().copied().collect::<Vec<_>>())
-    .fetch_all(db)
-    .await?;
+    let files: Vec<TrackFile> =
+        sqlx::query_as("SELECT id, release_group_id, disc, track, title, format, path, mb_recording_id, duration FROM files WHERE release_group_id = ANY($1)")
+            .bind(by_album.keys().copied().collect::<Vec<_>>())
+            .fetch_all(db)
+            .await?;
     for f in files {
         if let Some(a) = f.release_group_id.and_then(|rg| by_album.get_mut(&rg)) {
             a.1.push(f);
@@ -259,8 +250,7 @@ pub(crate) async fn incomplete(db: &PgPool, ids: &[i64]) -> anyhow::Result<HashM
     }
     for (id, (tracks, files)) in by_album {
         let rows = merge_tracks(tracks, files);
-        let missing: Vec<(i32, i32)> =
-            rows.iter().filter(|r| r.file.is_none()).map(|r| (r.disc.unwrap_or(1), r.track.unwrap_or(0))).collect();
+        let missing: Vec<(i32, i32)> = rows.iter().filter(|r| r.file.is_none()).map(|r| (r.disc.unwrap_or(1), r.track.unwrap_or(0))).collect();
         if !missing.is_empty() {
             let total = rows.iter().filter(|r| r.track.is_some() && r.disc.is_some()).count();
             out.insert(id, (format!("{} of {total} tracks · {}", total - missing.len(), missing_text(&missing)), false));
@@ -395,12 +385,7 @@ async fn page(user: User, State(s): State<AppState>, Query(t): Query<Tab>) -> Re
     for i in items {
         match groups.last_mut() {
             Some(g) if g.artist_id == i.artist_id => g.items.push(i),
-            _ => groups.push(Group {
-                artist_id: i.artist_id,
-                artist: i.artist.clone(),
-                mbid: i.artist_mbid.clone(),
-                items: vec![i],
-            }),
+            _ => groups.push(Group { artist_id: i.artist_id, artist: i.artist.clone(), mbid: i.artist_mbid.clone(), items: vec![i] }),
         }
     }
     let q = crate::settings::active_quality(&s.db).await?;
@@ -455,10 +440,11 @@ async fn find(_: User, State(s): State<AppState>, Path(id): Path<i64>, Query(t):
 
 /// Albums with a file below the profile's upgrade target.
 pub(crate) async fn upgrade_ids(db: &PgPool, monitored: bool) -> anyhow::Result<Vec<i64>> {
-    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM release_groups r WHERE monitored = $1 AND EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id)")
-        .bind(monitored)
-        .fetch_all(db)
-        .await?;
+    let ids: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM release_groups r WHERE monitored = $1 AND EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id)")
+            .bind(monitored)
+            .fetch_all(db)
+            .await?;
     Ok(below_target(db, &ids).await?.into_keys().collect())
 }
 
@@ -496,8 +482,7 @@ struct Unmonitored {
 }
 
 async fn unmonitor(_: User, State(s): State<AppState>, Path(id): Path<i64>, Query(t): Query<Tab>) -> Result<Response, AppError> {
-    let title: String =
-        sqlx::query_scalar("UPDATE release_groups SET monitored = false WHERE id = $1 RETURNING title").bind(id).fetch_one(&s.db).await?;
+    let title: String = sqlx::query_scalar("UPDATE release_groups SET monitored = false WHERE id = $1 RETURNING title").bind(id).fetch_one(&s.db).await?;
     render(Unmonitored { id, title, tab: t.name() })
 }
 

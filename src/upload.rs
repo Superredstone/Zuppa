@@ -228,10 +228,8 @@ struct Card {
 
 impl Card {
     async fn new(db: &PgPool, batch: Uuid, mut songs: Vec<Song>, album: Option<Album>) -> Result<Self, sqlx::Error> {
-        let have: Vec<(i32, Option<i32>)> = sqlx::query_as("SELECT coalesce(disc, 1), track FROM files WHERE release_group_id = $1")
-            .bind(album.as_ref().map(|a| a.id))
-            .fetch_all(db)
-            .await?;
+        let have: Vec<(i32, Option<i32>)> =
+            sqlx::query_as("SELECT coalesce(disc, 1), track FROM files WHERE release_group_id = $1").bind(album.as_ref().map(|a| a.id)).fetch_all(db).await?;
         for s in &mut songs {
             s.there = s.track().is_some_and(|t| have.contains(&(s.tags.disc.unwrap_or(1), Some(t))));
             s.ticked &= !s.there;
@@ -448,7 +446,15 @@ mod tests {
 
     #[test]
     fn track_from_tag_or_file_name() {
-        let song = |file: &str, track| Song { id: Uuid::nil(), file: file.into(), format: String::new(), size: 0, tags: Tags { track, ..Default::default() }, ticked: true, there: false };
+        let song = |file: &str, track| Song {
+            id: Uuid::nil(),
+            file: file.into(),
+            format: String::new(),
+            size: 0,
+            tags: Tags { track, ..Default::default() },
+            ticked: true,
+            there: false,
+        };
         assert_eq!(song("03 - Numb.mp3", None).track(), Some(3));
         assert_eq!(song("03 - Numb.mp3", Some(5)).track(), Some(5));
         assert_eq!(song("Numb.mp3", None).track(), None);

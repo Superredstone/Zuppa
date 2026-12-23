@@ -92,7 +92,11 @@ fn parse_results(body: &str) -> anyhow::Result<Vec<Release>> {
             Event::Empty(e) => {
                 let Some(it) = item.as_mut() else { continue };
                 let attr = |key: &str| {
-                    e.attributes().flatten().find(|a| a.key.local_name().as_ref() == key).and_then(|a| a.normalized_value(quick_xml::XmlVersion::Implicit1_0).ok()).map(|v| v.into_owned())
+                    e.attributes()
+                        .flatten()
+                        .find(|a| a.key.local_name().as_ref() == key)
+                        .and_then(|a| a.normalized_value(quick_xml::XmlVersion::Implicit1_0).ok())
+                        .map(|v| v.into_owned())
                 };
                 match e.local_name().as_ref() {
                     "enclosure" if it.link.is_empty() => it.link = attr("url").unwrap_or_default(),
@@ -143,12 +147,7 @@ fn parse_results(body: &str) -> anyhow::Result<Vec<Release>> {
 // shortcut: only splits off accents; letters like ø, ß, æ stay as they are, add a table if searches miss.
 pub(crate) fn words(s: &str) -> String {
     use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
-    let s: String = s
-        .nfd()
-        .filter(|c| !is_combining_mark(*c))
-        .flat_map(char::to_lowercase)
-        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
-        .collect();
+    let s: String = s.nfd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase).map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
     format!(" {} ", s.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
@@ -397,13 +396,12 @@ mod tests {
             rel("Daft Punk - Discovery (2001) [MP3 320]", Some(90)),
             rel("Daft.Punk-Discovery-2001-FLAC", Some(5)),
             rel("Daft Punk - Discovery [FLAC 24bit]", Some(50)),
-            rel("Daft Punk - Homework [FLAC]", Some(500)),   // wrong album
-            rel("Daft Punk - Discovery MP3", Some(0)),       // no seeders
-            rel("Daft Punk - Discovery Deluxe", None),       // unknown format
-            rel("Daft Punkers - Discovery FLAC", Some(9)),   // artist only as part of a word
+            rel("Daft Punk - Homework [FLAC]", Some(500)), // wrong album
+            rel("Daft Punk - Discovery MP3", Some(0)),     // no seeders
+            rel("Daft Punk - Discovery Deluxe", None),     // unknown format
+            rel("Daft Punkers - Discovery FLAC", Some(9)), // artist only as part of a word
         ];
-        let mut titles: Vec<_> =
-            results.into_iter().filter_map(|r| Some((super::score(&r, "Daft Punk", "Discovery", &all()).ok()?, r.title))).collect();
+        let mut titles: Vec<_> = results.into_iter().filter_map(|r| Some((super::score(&r, "Daft Punk", "Discovery", &all()).ok()?, r.title))).collect();
         titles.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
         assert_eq!(
             titles,

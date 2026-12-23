@@ -4,7 +4,10 @@ use std::collections::HashMap;
 use super::*;
 use crate::{
     library::{self, TrackFile},
-    metadata::{self, musicbrainz::{AlbumHit, Artist, Track}},
+    metadata::{
+        self,
+        musicbrainz::{AlbumHit, Artist, Track},
+    },
     sources::torznab::Quality,
 };
 
@@ -96,8 +99,7 @@ pub(super) async fn resources(db: &PgPool, fixed: &Fixed, which: Which<'_>) -> s
 }
 
 fn resource(r: Row, fixed: &Fixed, artists: &HashMap<i64, Value>) -> Value {
-    let media: Vec<Value> =
-        r.discs.iter().zip(&r.formats).map(|(n, f)| json!({ "mediumNumber": n, "mediumName": "", "mediumFormat": f })).collect();
+    let media: Vec<Value> = r.discs.iter().zip(&r.formats).map(|(n, f)| json!({ "mediumNumber": n, "mediumName": "", "mediumFormat": f })).collect();
     let mut v = json!({
         "id": r.id, "title": r.title, "disambiguation": "", "overview": "", "artistId": r.artist_id, "foreignAlbumId": r.mbid,
         "monitored": r.monitored, "anyReleaseOk": true, "profileId": fixed.quality, "duration": r.duration, "albumType": r.primary_type,
@@ -171,14 +173,16 @@ async fn one(State(s): State<AppState>, Path(id): Path<i64>) -> Answer {
 
 /// An album of the metadata source that isn't in Zuppa; `artist` is its artist if that one is.
 fn found(a: &AlbumHit, artist: Option<&Value>, fixed: &Fixed) -> Value {
-    let row = Row { mbid: a.id.clone(), title: a.title.clone(), primary_type: a.primary_type.clone(), first_release_date: a.date.clone(), ..Default::default() };
+    let row =
+        Row { mbid: a.id.clone(), title: a.title.clone(), primary_type: a.primary_type.clone(), first_release_date: a.date.clone(), ..Default::default() };
     let mut v = resource(row, fixed, &HashMap::new());
     let cover = cover_url(&a.id);
     v["images"] = json!([{ "url": cover, "remoteUrl": cover, "coverType": "cover", "extension": ".jpg" }]);
     v["remoteCover"] = json!(cover);
     v["artistId"] = artist.map_or(json!(0), |a| a["id"].clone());
     v["artist"] = artist.cloned().unwrap_or_else(|| {
-        let a = Artist { id: a.artist_id.clone(), name: a.artist.clone(), sort_name: a.artist.clone(), disambiguation: String::new(), country: None, image: None };
+        let a =
+            Artist { id: a.artist_id.clone(), name: a.artist.clone(), sort_name: a.artist.clone(), disambiguation: String::new(), country: None, image: None };
         super::artists::found(&a, fixed)
     });
     v
@@ -199,7 +203,8 @@ async fn lookup(State(s): State<AppState>, q: Q) -> Answer {
     let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM release_groups WHERE mbid::text = ANY($1)").bind(mbids).fetch_all(&s.db).await?;
     let known = resources(&s.db, &fixed, Which::Ids(&ids)).await?;
     let artists = super::artists::known(&s.db, &fixed, &hits.iter().map(|a| a.artist_id.as_str()).collect::<Vec<_>>()).await?;
-    let shown = |a: &AlbumHit| known.iter().find(|k| k["foreignAlbumId"] == a.id.as_str()).cloned().unwrap_or_else(|| found(a, artists.get(&a.artist_id), &fixed));
+    let shown =
+        |a: &AlbumHit| known.iter().find(|k| k["foreignAlbumId"] == a.id.as_str()).cloned().unwrap_or_else(|| found(a, artists.get(&a.artist_id), &fixed));
     Ok(Json(hits.iter().map(shown).collect::<Vec<_>>()).into_response())
 }
 
@@ -216,7 +221,9 @@ async fn add(State(s): State<AppState>, Body(body): Body) -> Answer {
         Some((_, true)) => return Ok(bad("ForeignAlbumId", "This album has already been added.")),
         Some((id, false)) => id,
         None => {
-            let Some(artist) = id(&body["artist"]["foreignArtistId"]) else { return Ok(bad("Artist", "artist.foreignArtistId must be a MusicBrainz artist ID")) };
+            let Some(artist) = id(&body["artist"]["foreignArtistId"]) else {
+                return Ok(bad("Artist", "artist.foreignArtistId must be a MusicBrainz artist ID"));
+            };
             let there: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM artists WHERE mbid = $1)").bind(artist).fetch_one(&s.db).await?;
             if !there {
                 super::artists::insert(&s.db, &fixed, &body["artist"], "none").await?;
@@ -313,7 +320,14 @@ async fn track_resources(db: &PgPool, albums: &[i64]) -> sqlx::Result<Vec<Value>
     for album in rows.chunk_by(|a, b| a.release_group_id == b.release_group_id) {
         let list = album
             .iter()
-            .map(|t| Track { disc: t.disc, position: t.position, title: t.title.clone(), recording_id: t.recording_id.clone(), length_ms: t.length_ms, format: None })
+            .map(|t| Track {
+                disc: t.disc,
+                position: t.position,
+                title: t.title.clone(),
+                recording_id: t.recording_id.clone(),
+                length_ms: t.length_ms,
+                format: None,
+            })
             .collect();
         // Tracks come back in the same order; files without a track follow them and have no place here.
         let merged = library::merge_tracks(list, by_album.remove(&album[0].release_group_id).unwrap_or_default());
@@ -335,7 +349,8 @@ async fn tracks(State(s): State<AppState>, q: Q) -> Answer {
     // Zuppa's one edition of an album has the album's id.
     let album = q.id("albumId")?.or(q.id("albumReleaseId")?);
     let albums: Vec<i64> = if let Some(album) = album {
-        let Some(mbid): Option<String> = sqlx::query_scalar("SELECT mbid::text FROM release_groups WHERE id = $1").bind(album).fetch_optional(&s.db).await? else {
+        let Some(mbid): Option<String> = sqlx::query_scalar("SELECT mbid::text FROM release_groups WHERE id = $1").bind(album).fetch_optional(&s.db).await?
+        else {
             return Ok(Json(json!([])).into_response());
         };
         // Fetches the tracklist if needed, like the album's page. Not done for a whole artist: that could be hundreds of lookups.
@@ -455,10 +470,19 @@ mod tests {
     async fn with_file(db: &PgPool, album: i64) -> i64 {
         for n in [1, 2] {
             sqlx::query("INSERT INTO tracks (release_group_id, disc, position, title, recording_id, length_ms) VALUES ($1, 1, $2, 'T', $2::text, 1000)")
-                .bind(album).bind(n).execute(db).await.unwrap();
+                .bind(album)
+                .bind(n)
+                .execute(db)
+                .await
+                .unwrap();
         }
-        sqlx::query_scalar("INSERT INTO files (path, size, format, release_group_id, disc, track, bitrate) VALUES ('/music/a.mp3', 5, 'mp3', $1, 1, 2, 320) RETURNING id")
-            .bind(album).fetch_one(db).await.unwrap()
+        sqlx::query_scalar(
+            "INSERT INTO files (path, size, format, release_group_id, disc, track, bitrate) VALUES ('/music/a.mp3', 5, 'mp3', $1, 1, 2, 320) RETURNING id",
+        )
+        .bind(album)
+        .fetch_one(db)
+        .await
+        .unwrap()
     }
 
     #[sqlx::test]
@@ -472,12 +496,18 @@ mod tests {
 
         let a = api.valid("artist", "ArtistResource").await[0].clone();
         assert_eq!((&a["monitored"], &a["monitorNewItems"]), (&json!(true), &json!("none")));
-        assert_eq!(a["statistics"], json!({ "albumCount": 2, "trackFileCount": 1, "trackCount": 2, "totalTrackCount": 3, "sizeOnDisk": 5, "percentOfTracks": 50.0 }));
+        assert_eq!(
+            a["statistics"],
+            json!({ "albumCount": 2, "trackFileCount": 1, "trackCount": 2, "totalTrackCount": 3, "sizeOnDisk": 5, "percentOfTracks": 50.0 })
+        );
 
         let albums = api.valid(&format!("album?artistId={artist}"), "AlbumResource").await;
         assert_eq!(albums.as_array().unwrap().len(), 2);
         let one = api.valid(&format!("album/{id}"), "AlbumResource").await;
-        assert_eq!((&one["releaseDate"], &one["statistics"]["percentOfTracks"], &one["artist"]["id"]), (&json!("2019-01-01T00:00:00Z"), &json!(50.0), &json!(artist)));
+        assert_eq!(
+            (&one["releaseDate"], &one["statistics"]["percentOfTracks"], &one["artist"]["id"]),
+            (&json!("2019-01-01T00:00:00Z"), &json!(50.0), &json!(artist))
+        );
         assert_eq!(api.get(&format!("album?foreignAlbumId={}", one["foreignAlbumId"].as_str().unwrap())).await, json!([one]));
         assert_eq!(api.get(&format!("album?albumIds={id}&albumIds={undated}")).await.as_array().unwrap().len(), 2);
         assert_eq!(api.call("GET", "album?artistId=x", Value::Null).await.0, 400);
@@ -501,7 +531,11 @@ mod tests {
         let api = Api::new(&db).await;
         let (artist, id) = album(&db, "A", "2019").await;
         sqlx::query("INSERT INTO images (key, data) SELECT 'cover:' || mbid, $2 FROM release_groups WHERE id = $1")
-            .bind(id).bind(&b"\xFF\xD8\xFFx"[..]).execute(&db).await.unwrap();
+            .bind(id)
+            .bind(&b"\xFF\xD8\xFFx"[..])
+            .execute(&db)
+            .await
+            .unwrap();
         sqlx::query("INSERT INTO images (key) SELECT 'artist:' || mbid FROM artists WHERE id = $1").bind(artist).execute(&db).await.unwrap();
         let url = api.get(&format!("album/{id}")).await["images"][0]["url"].as_str().unwrap().replace("/api/v1/", "");
         assert_eq!(api.call("GET", &url, Value::Null).await.0, 200);
@@ -540,7 +574,11 @@ mod tests {
         assert_eq!(api.call("POST", "album", body.clone()).await.0, 400);
         sqlx::query("UPDATE release_groups SET monitored = false").execute(&db).await.unwrap();
         assert_eq!(api.call("POST", "album", body).await, (201, v));
-        for wrong in [json!({}), json!({ "foreignAlbumId": uuid::Uuid::new_v4() }), json!({ "foreignAlbumId": uuid::Uuid::new_v4(), "artist": { "foreignArtistId": "x" } })] {
+        for wrong in [
+            json!({}),
+            json!({ "foreignAlbumId": uuid::Uuid::new_v4() }),
+            json!({ "foreignAlbumId": uuid::Uuid::new_v4(), "artist": { "foreignArtistId": "x" } }),
+        ] {
             assert_eq!(api.call("POST", "album", wrong.clone()).await.0, 400, "{wrong}");
         }
     }

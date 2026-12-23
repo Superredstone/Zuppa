@@ -8,7 +8,15 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::{AppError, AppState, auth::User, render, sources::{ClientRow, KINDS, torznab::{self, IndexerRow}}};
+use crate::{
+    AppError, AppState,
+    auth::User,
+    render,
+    sources::{
+        ClientRow, KINDS,
+        torznab::{self, IndexerRow},
+    },
+};
 
 pub fn routes() -> Router<AppState> {
     Router::new()

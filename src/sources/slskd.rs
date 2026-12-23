@@ -121,10 +121,7 @@ impl Slskd {
         let id = uuid::Uuid::new_v4();
         let r = self.req(reqwest::Method::POST, "searches").json(&json!({ "id": id, "searchText": query })).send().await?;
         // slskd answers 409 when it is not logged in to the Soulseek server.
-        anyhow::ensure!(
-            r.status() != reqwest::StatusCode::CONFLICT,
-            "slskd is not connected to Soulseek; check its Soulseek username and password"
-        );
+        anyhow::ensure!(r.status() != reqwest::StatusCode::CONFLICT, "slskd is not connected to Soulseek; check its Soulseek username and password");
         r.error_for_status()?;
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -327,7 +324,8 @@ mod tests {
         assert_eq!(out[0].title, "a / Art / Alb [MP3 320] (2 tracks, u)");
         assert_eq!(out[0].size, 20);
 
-        let t = |state: &str| Transfer { id: String::new(), filename: "x\\1.flac".into(), size: 10, state: state.into(), bytes_transferred: 5, average_speed: 0.0 };
+        let t =
+            |state: &str| Transfer { id: String::new(), filename: "x\\1.flac".into(), size: 10, state: state.into(), bytes_transferred: 5, average_speed: 0.0 };
         assert_eq!(folder_item(&[t("Completed, Succeeded")], 1, "x", String::new()).status(), "Completed");
         assert_eq!(folder_item(&[t("Completed, Succeeded"), t("Completed, Errored")], 1, "x", String::new()).status(), "Error");
         assert_eq!(folder_item(&[t("Queued, Remotely")], 1, "x", String::new()).status(), "Queued");

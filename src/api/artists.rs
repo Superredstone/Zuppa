@@ -1,6 +1,9 @@
 //! Artists in Lidarr's format.
 use super::*;
-use crate::{library, metadata::{self, musicbrainz::Artist}};
+use crate::{
+    library,
+    metadata::{self, musicbrainz::Artist},
+};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -194,7 +197,8 @@ pub(super) async fn insert(db: &PgPool, fixed: &Fixed, body: &Value, default: &s
     }
     fixed.check(body)?;
     if let Some(path) = body["path"].as_str().filter(|p| !p.is_empty()) {
-        let inside = std::path::Path::new(path).strip_prefix(&fixed.root).is_ok_and(|rest| rest.components().all(|c| matches!(c, std::path::Component::Normal(_))));
+        let inside =
+            std::path::Path::new(path).strip_prefix(&fixed.root).is_ok_and(|rest| rest.components().all(|c| matches!(c, std::path::Component::Normal(_))));
         if !inside {
             return Err(Fail(bad("Path", format!("Must be inside Zuppa's music folder: {}", fixed.root))));
         }
@@ -209,7 +213,11 @@ pub(super) async fn insert(db: &PgPool, fixed: &Fixed, body: &Value, default: &s
     let id = library::detached(async move {
         let (id, _) = library::add_official_artist(&pool, adding.mbid, &adding.option, adding.monitor_new, None).await?;
         if !adding.only.is_empty() {
-            sqlx::query("UPDATE release_groups SET monitored = true WHERE artist_id = $1 AND mbid = ANY($2)").bind(id).bind(&adding.only).execute(&pool).await?;
+            sqlx::query("UPDATE release_groups SET monitored = true WHERE artist_id = $1 AND mbid = ANY($2)")
+                .bind(id)
+                .bind(&adding.only)
+                .execute(&pool)
+                .await?;
         }
         sqlx::query("INSERT INTO artist_tags SELECT $1, unnest($2::bigint[]) ON CONFLICT DO NOTHING").bind(id).bind(&tags).execute(&pool).await?;
         if adding.search {
@@ -254,7 +262,8 @@ async fn edit(db: &PgPool, fixed: &Fixed, ids: &[i64], body: &Value, apply: &str
     fixed.check(body)?;
     let tags = tag_ids(db, body).await?;
     let current = resources(db, fixed, Some(ids)).await?;
-    let any: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT artist_id FROM release_groups WHERE monitored AND artist_id = ANY($1)").bind(ids).fetch_all(db).await?;
+    let any: Vec<i64> =
+        sqlx::query_scalar("SELECT DISTINCT artist_id FROM release_groups WHERE monitored AND artist_id = ANY($1)").bind(ids).fetch_all(db).await?;
     let changes = current.iter().map(|a| change(a, any.iter().any(|id| a["id"] == *id), body)).collect::<Result<Vec<_>, _>>()?;
     let mut tx = db.begin().await?;
     for c in changes {
@@ -319,7 +328,11 @@ async fn remove(State(s): State<AppState>, Path(id): Path<i64>, q: Q) -> Answer 
         return Ok(Json(json!({})).into_response());
     }
     let there: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM artists WHERE id = $1)").bind(id).fetch_one(&s.db).await?;
-    Ok(if there { bad("id", "This artist has a download that is running or waiting for you. Finish or remove it on Zuppa's Downloads page first") } else { missing() })
+    Ok(if there {
+        bad("id", "This artist has a download that is running or waiting for you. Finish or remove it on Zuppa's Downloads page first")
+    } else {
+        missing()
+    })
 }
 
 #[cfg(test)]
@@ -334,7 +347,10 @@ mod tests {
         sqlx::query("DELETE FROM release_groups").execute(&db).await.unwrap();
         let a = api.valid("artist", "ArtistResource").await[0].clone();
         assert_eq!((&a["monitored"], &a["path"]), (&json!(false), &json!("/music/AC+DC")));
-        assert_eq!(a["statistics"], json!({ "albumCount": 0, "trackFileCount": 0, "trackCount": 0, "totalTrackCount": 0, "sizeOnDisk": 0, "percentOfTracks": 0.0 }));
+        assert_eq!(
+            a["statistics"],
+            json!({ "albumCount": 0, "trackFileCount": 0, "trackCount": 0, "totalTrackCount": 0, "sizeOnDisk": 0, "percentOfTracks": 0.0 })
+        );
         assert_eq!(api.get(&format!("artist?mbId={}", a["mbId"].as_str().unwrap())).await, json!([a]));
         assert_eq!(api.get("artist?mbId=other").await, json!([]));
         assert_eq!(api.call("GET", "artist/999", Value::Null).await.0, 404);
@@ -418,7 +434,12 @@ mod tests {
         let (id, alb) = album(&db, "A", "2019").await;
         let file = std::env::temp_dir().join(format!("zuppa-api-{}.mp3", uuid::Uuid::new_v4()));
         std::fs::write(&file, b"x").unwrap();
-        sqlx::query("INSERT INTO files (path, size, format, release_group_id) VALUES ($1, 1, 'mp3', $2)").bind(file.to_str()).bind(alb).execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO files (path, size, format, release_group_id) VALUES ($1, 1, 'mp3', $2)")
+            .bind(file.to_str())
+            .bind(alb)
+            .execute(&db)
+            .await
+            .unwrap();
         let path = format!("artist/{id}");
         assert_eq!(api.call("DELETE", &format!("{path}?deleteFiles=true"), Value::Null).await.0, 400);
         assert_eq!(api.call("GET", &path, Value::Null).await.0, 200);
@@ -483,19 +504,35 @@ mod tests {
     #[test]
     fn what_ombi_asks_for() {
         let album = "6e335887-60ba-38f0-95af-fae7774336bf";
-        let body = Body::parse(format!(r#"{{"monitored": true, "addOptions": {{"monitor": 3, "monitored": true, "AlbumsToMonitor": ["{album}"]}}}}"#).as_bytes()).ok().unwrap();
+        let body =
+            Body::parse(format!(r#"{{"monitored": true, "addOptions": {{"monitor": 3, "monitored": true, "AlbumsToMonitor": ["{album}"]}}}}"#).as_bytes())
+                .ok()
+                .unwrap();
         let a = Adding::parse(&body, "all").ok().unwrap();
         assert_eq!((a.option.as_str(), a.only), ("none", vec![album.parse().unwrap()]));
         let of = |v: Value| Adding::parse(&v, "all").ok().map(|a| (a.option, a.monitor_new));
         assert_eq!(of(json!({ "monitorNewItems": 1, "addOptions": { "monitor": 4 } })), Some(("latest".into(), false)));
-        for wrong in [json!({ "addOptions": { "monitor": 7 } }), json!({ "addOptions": { "monitor": true } }), json!({ "monitorNewItems": 9 }), json!({ "monitored": "no" }), json!({ "addOptions": { "albumsToMonitor": ["x"] } })] {
+        for wrong in [
+            json!({ "addOptions": { "monitor": 7 } }),
+            json!({ "addOptions": { "monitor": true } }),
+            json!({ "monitorNewItems": 9 }),
+            json!({ "monitored": "no" }),
+            json!({ "addOptions": { "albumsToMonitor": ["x"] } }),
+        ] {
             assert_eq!(of(wrong.clone()), None, "{wrong}");
         }
     }
 
     #[test]
     fn found_artist_is_valid() {
-        let hit = Artist { id: uuid::Uuid::new_v4().to_string(), name: "A".into(), sort_name: "A".into(), disambiguation: String::new(), country: None, image: Some("https://x/a.jpg".into()) };
+        let hit = Artist {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: "A".into(),
+            sort_name: "A".into(),
+            disambiguation: String::new(),
+            country: None,
+            image: Some("https://x/a.jpg".into()),
+        };
         let v = found(&hit, &Fixed { root: "/music".into(), quality: 1 });
         assert_matches("ArtistResource", &v);
         assert_eq!((&v["id"], &v["monitored"], &v["remotePoster"]), (&json!(0), &json!(false), &json!("https://x/a.jpg")));

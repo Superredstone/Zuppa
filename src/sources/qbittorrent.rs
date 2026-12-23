@@ -2,7 +2,10 @@
 use super::torrent_file::{Resolved, Source};
 use anyhow::{Context, bail};
 use reqwest::multipart::{Form, Part};
-use std::{collections::{HashMap, HashSet}, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 /// Tag put on every torrent Zuppa adds, so the Downloads page lists only ours.
 pub const TAG: &str = "zuppa";
@@ -110,10 +113,7 @@ impl Qbit {
         if !(url.starts_with("http://") || url.starts_with("https://")) {
             bail!("The URL must start with http:// or https://");
         }
-        let http = reqwest::Client::builder()
-            .cookie_store(true)
-            .timeout(Duration::from_secs(10))
-            .build()?;
+        let http = reqwest::Client::builder().cookie_store(true).timeout(Duration::from_secs(10)).build()?;
         let res = http
             .post(format!("{url}/api/v2/auth/login"))
             .form(&[("username", username), ("password", password)])
@@ -133,14 +133,7 @@ impl Qbit {
     }
 
     pub async fn version(&self) -> anyhow::Result<String> {
-        Ok(self
-            .http
-            .get(format!("{}/api/v2/app/version", self.url))
-            .send()
-            .await?
-            .error_for_status()?
-            .text()
-            .await?)
+        Ok(self.http.get(format!("{}/api/v2/app/version", self.url)).send().await?.error_for_status()?.text().await?)
     }
 
     /// Torrents Zuppa added (tagged `TAG`), newest first.
@@ -197,12 +190,7 @@ impl Qbit {
 
     /// Deletes tags altogether, which also takes them off their torrents.
     pub async fn delete_tags(&self, tags: &[String]) -> anyhow::Result<()> {
-        self.http
-            .post(format!("{}/api/v2/torrents/deleteTags", self.url))
-            .form(&[("tags", tags.join(","))])
-            .send()
-            .await?
-            .error_for_status()?;
+        self.http.post(format!("{}/api/v2/torrents/deleteTags", self.url)).form(&[("tags", tags.join(","))]).send().await?.error_for_status()?;
         Ok(())
     }
 
@@ -214,12 +202,7 @@ impl Qbit {
     }
 
     async fn set_tags(&self, action: &str, hash: &str, tags: &str) -> anyhow::Result<()> {
-        self.http
-            .post(format!("{}/api/v2/torrents/{action}", self.url))
-            .form(&[("hashes", hash), ("tags", tags)])
-            .send()
-            .await?
-            .error_for_status()?;
+        self.http.post(format!("{}/api/v2/torrents/{action}", self.url)).form(&[("hashes", hash), ("tags", tags)]).send().await?.error_for_status()?;
         Ok(())
     }
 
@@ -241,7 +224,8 @@ mod tests {
 
     fn t(hashes: [&str; 3], tags: &str) -> Torrent {
         serde_json::from_value(serde_json::json!({ "name": "", "progress": 1.0, "size": 0, "state": "stalledUP", "dlspeed": 0, "eta": 0, "content_path": "",
-            "tags": tags, "hash": hashes[0], "infohash_v1": hashes[1], "infohash_v2": hashes[2] })).unwrap()
+            "tags": tags, "hash": hashes[0], "infohash_v1": hashes[1], "infohash_v2": hashes[2] }))
+        .unwrap()
     }
 
     #[test]

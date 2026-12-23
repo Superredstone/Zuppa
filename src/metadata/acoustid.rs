@@ -8,11 +8,7 @@ use tokio::{
 };
 
 static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
-        .user_agent(concat!("Zuppa/", env!("CARGO_PKG_VERSION")))
-        .timeout(Duration::from_secs(20))
-        .build()
-        .expect("reqwest client")
+    reqwest::Client::builder().user_agent(concat!("Zuppa/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(20)).build().expect("reqwest client")
 });
 /// AcoustID allows 3 requests per second.
 static LAST: Mutex<Option<Instant>> = Mutex::const_new(None);
@@ -63,8 +59,7 @@ struct Id {
 /// (0.0, []) when AcoustID knows nothing about the fingerprint.
 fn best(r: Response) -> (f32, Vec<String>) {
     let Some(top) = r.results.into_iter().max_by(|a, b| a.score.total_cmp(&b.score)) else { return (0.0, vec![]) };
-    let mut ids: Vec<String> =
-        top.recordings.into_iter().flat_map(|r| r.releasegroups).map(|g| g.id.to_lowercase()).collect();
+    let mut ids: Vec<String> = top.recordings.into_iter().flat_map(|r| r.releasegroups).map(|g| g.id.to_lowercase()).collect();
     ids.sort();
     ids.dedup();
     (top.score, ids)
@@ -93,13 +88,7 @@ pub async fn lookup(key: &str, duration: i32, fingerprint: &str) -> anyhow::Resu
     // POST form: fingerprints are too long for a query string.
     let r: Response = HTTP
         .post("https://api.acoustid.org/v2/lookup")
-        .form(&[
-            ("client", key),
-            ("duration", &duration),
-            ("fingerprint", fingerprint),
-            ("meta", "recordings releasegroups"),
-            ("format", "json"),
-        ])
+        .form(&[("client", key), ("duration", &duration), ("fingerprint", fingerprint), ("meta", "recordings releasegroups"), ("format", "json")])
         .send()
         .await
         .context("Could not reach AcoustID")?

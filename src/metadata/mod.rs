@@ -1,5 +1,5 @@
-pub mod musicbrainz;
 pub mod acoustid;
+pub mod musicbrainz;
 pub mod skyhook;
 
 /// Settings key for the artist/album metadata source: "skyhook" (default) or "musicbrainz".

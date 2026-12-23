@@ -71,8 +71,7 @@ pub struct Message<'a> {
     pub body: &'a str,
 }
 
-static HTTP: LazyLock<reqwest::Client> =
-    LazyLock::new(|| reqwest::Client::builder().timeout(Duration::from_secs(10)).build().expect("HTTP client"));
+static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| reqwest::Client::builder().timeout(Duration::from_secs(10)).build().expect("HTTP client"));
 
 /// A `notifications` row.
 #[derive(Clone, sqlx::FromRow)]
@@ -183,11 +182,9 @@ pub fn routes() -> Router<AppState> {
 /// Page path, title and intro of a group.
 fn group_page(g: Group) -> (&'static str, &'static str, &'static str) {
     match g {
-        Group::Message => (
-            "/settings/notifications",
-            "Notifications",
-            "Get told when releases are grabbed, imports land, upgrades wait for you or a download needs a look.",
-        ),
+        Group::Message => {
+            ("/settings/notifications", "Notifications", "Get told when releases are grabbed, imports land, upgrades wait for you or a download needs a look.")
+        }
         Group::Media => (
             "/settings/media-servers",
             "Media servers",

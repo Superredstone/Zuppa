@@ -161,12 +161,7 @@ async fn remove(keys: &Keys, _: User, State(s): State<AppState>, Path(id): Path<
 
 /// Whether the bearer token is read-only, or None if there is no such key of this kind or it has expired; records its use.
 pub(crate) async fn authorized(s: &AppState, headers: &HeaderMap, keys: &Keys) -> sqlx::Result<Option<bool>> {
-    let Some(token) = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .filter(|t| !t.is_empty())
-    else {
+    let Some(token) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).filter(|t| !t.is_empty()) else {
         return Ok(None);
     };
     sqlx::query_scalar(
@@ -225,13 +220,10 @@ pub(crate) fn allowed(read_only: bool, name: &str) -> bool {
 
 pub(crate) fn tools() -> Value {
     let none = json!({ "type": "object", "properties": {} });
-    let id = |key: &str, what: &str| {
-        json!({ "type": "object", "properties": { key: { "type": "integer", "description": what } }, "required": [key] })
-    };
+    let id = |key: &str, what: &str| json!({ "type": "object", "properties": { key: { "type": "integer", "description": what } }, "required": [key] });
     // A custom-item tool: (name, type, description) per argument.
     let args = |props: &[(&str, &str, &str)], required: &[&str]| {
-        let props: serde_json::Map<String, Value> =
-            props.iter().map(|(n, t, d)| (n.to_string(), json!({ "type": t, "description": d }))).collect();
+        let props: serde_json::Map<String, Value> = props.iter().map(|(n, t, d)| (n.to_string(), json!({ "type": t, "description": d }))).collect();
         json!({ "type": "object", "properties": props, "required": required })
     };
     // `schema` plus an argument with fixed options.
@@ -242,7 +234,8 @@ pub(crate) fn tools() -> Value {
     // `args` plus the files an import leaves out.
     let skipping = |props: &[(&str, &str, &str)], required: &[&str]| {
         let mut schema = args(props, required);
-        schema["properties"]["skip"] = json!({ "type": "array", "items": { "type": "string" }, "description": "Files to leave out, as the `from` paths preview_import shows" });
+        schema["properties"]["skip"] =
+            json!({ "type": "array", "items": { "type": "string" }, "description": "Files to leave out, as the `from` paths preview_import shows" });
         schema
     };
     const EXTERNAL: &[(&str, &str, &str)] = &[("client_id", "integer", "From list_external"), ("hash", "string", "From list_external")];
@@ -544,11 +537,8 @@ async fn upkeep_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, To
     match name {
         "scan_library" => {
             let last = library::setting(db, "library.last_scan").await.map_err(sql)?;
-            let status = if crate::jobs::enqueue_once(db, "library_scan", Value::Null).await.map_err(sql)? {
-                "Scan queued."
-            } else {
-                "A scan is already queued."
-            };
+            let status =
+                if crate::jobs::enqueue_once(db, "library_scan", Value::Null).await.map_err(sql)? { "Scan queued." } else { "A scan is already queued." };
             Ok(json!({ "status": status, "previous_result": last }))
         }
         "refresh_artist" => {
@@ -638,8 +628,7 @@ const NO_ARTIST: &str = "No artist has this artist_id";
 const NO_ALBUM: &str = "No album has this album_id";
 
 async fn album_exists(db: &sqlx::PgPool, id: i64) -> Result<(), ToolError> {
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM release_groups WHERE id = $1)").bind(id).fetch_one(db).await.map_err(internal)?;
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM release_groups WHERE id = $1)").bind(id).fetch_one(db).await.map_err(internal)?;
     if exists { Ok(()) } else { Err(NO_ALBUM.into()) }
 }
 
@@ -674,7 +663,9 @@ async fn official_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, 
             let (artist, album) = library::add_official_album(db, mbid(args, "artist_mbid")?, mbid(args, "album_mbid")?, false).await.map_err(e)?;
             match album {
                 Some(album) => Ok(json!({ "artist_id": artist, "album_id": album })),
-                None => Err(format!("The artist is in Zuppa (artist_id {artist}), but its album list doesn't have this album, so nothing was monitored.").into()),
+                None => {
+                    Err(format!("The artist is in Zuppa (artist_id {artist}), but its album list doesn't have this album, so nothing was monitored.").into())
+                }
             }
         }
         "monitor_album" => {
@@ -723,11 +714,7 @@ async fn official_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, 
         "grab_release" => {
             let album = id(args, "album_id")?;
             let release = needed(text(args, "release_id")?, "release_id")?;
-            let (title, link) = release
-                .parse()
-                .ok()
-                .and_then(|r| listed(album, r))
-                .ok_or("Unknown release_id for this album; list the releases again")?;
+            let (title, link) = release.parse().ok().and_then(|r| listed(album, r)).ok_or("Unknown release_id for this album; list the releases again")?;
             library::send(db, album, &title, &link).await.map_err(e)?;
             Ok(json!(format!("Sent “{title}”; follow it in the downloads.")))
         }
@@ -768,9 +755,14 @@ async fn custom_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, To
         "list_songs" => {
             let album = id(args, "album_id")?;
             custom::load_tracklist(db, album).await.map_err(e)?;
-            rows(s, "SELECT disc, position AS number, title, custom,
+            rows(
+                s,
+                "SELECT disc, position AS number, title, custom,
                        (length_ms / 60000) || ':' || lpad((length_ms / 1000 % 60)::text, 2, '0') AS length
-                     FROM tracks WHERE release_group_id = $1 ORDER BY disc, position", Some(album)).await
+                     FROM tracks WHERE release_group_id = $1 ORDER BY disc, position",
+                Some(album),
+            )
+            .await
         }
         "add_custom_artist" => {
             let f = ArtistForm { name: needed(text(args, "name")?, "name")? };
@@ -855,13 +847,27 @@ async fn call(s: &AppState, name: &str, args: &Value) -> Value {
 /// Runs a tool, for MCP and the REST API. The caller checks that the key may use it.
 pub(crate) async fn run(s: &AppState, name: &str, args: &Value) -> Result<Value, ToolError> {
     match name {
-        "list_artists" => rows(s, "SELECT a.id, a.name, a.custom, count(r.id) AS albums, count(r.id) FILTER (WHERE r.monitored) AS monitored,
+        "list_artists" => {
+            rows(
+                s,
+                "SELECT a.id, a.name, a.custom, count(r.id) AS albums, count(r.id) FILTER (WHERE r.monitored) AS monitored,
                    count(r.id) FILTER (WHERE r.monitored AND NOT EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id)) AS wanted
-                 FROM artists a LEFT JOIN release_groups r ON r.artist_id = a.id GROUP BY a.id ORDER BY a.sort_name", None).await,
+                 FROM artists a LEFT JOIN release_groups r ON r.artist_id = a.id GROUP BY a.id ORDER BY a.sort_name",
+                None,
+            )
+            .await
+        }
         "list_albums" => match args["artist_id"].as_i64() {
-            Some(a) => rows(s, "SELECT r.id, r.title, r.primary_type, r.first_release_date, r.monitored, r.custom,
+            Some(a) => {
+                rows(
+                    s,
+                    "SELECT r.id, r.title, r.primary_type, r.first_release_date, r.monitored, r.custom,
                        (SELECT count(*) FROM files f WHERE f.release_group_id = r.id) AS files
-                     FROM release_groups r WHERE r.artist_id = $1 ORDER BY r.first_release_date", Some(a)).await,
+                     FROM release_groups r WHERE r.artist_id = $1 ORDER BY r.first_release_date",
+                    Some(a),
+                )
+                .await
+            }
             None => Err("artist_id is required".into()),
         },
         "search_album" => match args["album_id"].as_i64() {
@@ -931,8 +937,29 @@ mod tests {
     fn read_only_tokens_cannot_change_anything() {
         let names: Vec<_> = allowed_tools(true).iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect();
         // A new tool must be added here on purpose before a read-only token can use it.
-        assert_eq!(names, ["list_artists", "list_albums", "list_songs", "wanted", "downloads", "calendar", "logs", "list_files", "list_review", "preview_import", "list_external", "suggest_external",
-                           "preview_rename", "find_official_artist", "find_official_album", "list_releases", "list_covers", "list_photos"]);
+        assert_eq!(
+            names,
+            [
+                "list_artists",
+                "list_albums",
+                "list_songs",
+                "wanted",
+                "downloads",
+                "calendar",
+                "logs",
+                "list_files",
+                "list_review",
+                "preview_import",
+                "list_external",
+                "suggest_external",
+                "preview_rename",
+                "find_official_artist",
+                "find_official_album",
+                "list_releases",
+                "list_covers",
+                "list_photos"
+            ]
+        );
         assert!(allowed(true, "wanted") && !allowed(true, "grab_release") && !allowed(true, "no_such_tool"));
         assert!(allowed(false, "grab_release"));
     }

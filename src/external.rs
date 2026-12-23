@@ -16,7 +16,11 @@ use crate::{
     downloads,
     library::{self, Tags},
     render,
-    sources::{Client, ClientRow, qbittorrent::{Qbit, Torrent}, torznab::words},
+    sources::{
+        Client, ClientRow,
+        qbittorrent::{Qbit, Torrent},
+        torznab::words,
+    },
 };
 
 pub fn routes() -> Router<AppState> {
@@ -223,10 +227,8 @@ pub(crate) fn suggest(name: &str, tags: &[Tags], albums: Vec<Album>) -> Vec<Albu
         .into_iter()
         .filter_map(|a| {
             let artist = words(&a.artist);
-            let tagged = tags.iter().any(|t| {
-                downloads::belongs(t, &a.title, &a.mbid)
-                    && [&t.album_artist, &t.artist].into_iter().flatten().any(|x| words(x) == artist)
-            });
+            let tagged =
+                tags.iter().any(|t| downloads::belongs(t, &a.title, &a.mbid) && [&t.album_artist, &t.artist].into_iter().flatten().any(|x| words(x) == artist));
             let title = words(&a.title);
             // The longest title is the most specific: "Weezer - Pinkerton" also mentions the album "Weezer".
             (tagged || name.contains(&title) && name.contains(&artist)).then_some((Reverse((tagged, title.len())), a))
@@ -298,7 +300,15 @@ mod tests {
 
     #[test]
     fn suggests_by_tags_then_name() {
-        let all = || vec![album(1, "Weezer", "Weezer"), album(2, "Weezer", "Pinkerton"), album(3, "Björk", "Post"), album(4, "Other", "Pinkerton"), album(5, "Weezer", "???")];
+        let all = || {
+            vec![
+                album(1, "Weezer", "Weezer"),
+                album(2, "Weezer", "Pinkerton"),
+                album(3, "Björk", "Post"),
+                album(4, "Other", "Pinkerton"),
+                album(5, "Weezer", "???"),
+            ]
+        };
         let ids = |name: &str, tags: &[Tags]| suggest(name, tags, all()).iter().map(|a| a.id).collect::<Vec<_>>();
         assert_eq!(ids("Weezer - Pinkerton (1996) [FLAC]", &[]), [2, 1]);
         assert_eq!(ids("Bjork.Post.1995.MP3", &[]), [3]);
@@ -312,7 +322,10 @@ mod tests {
     #[test]
     fn listed_by_the_zuppa_tag() {
         let t = |tags: &str| -> Torrent {
-            serde_json::from_value(serde_json::json!({ "name": "", "progress": 1.0, "size": 0, "state": "stalledUP", "dlspeed": 0, "eta": 0, "tags": tags, "content_path": "" })).unwrap()
+            serde_json::from_value(
+                serde_json::json!({ "name": "", "progress": 1.0, "size": 0, "state": "stalledUP", "dlspeed": 0, "eta": 0, "tags": tags, "content_path": "" }),
+            )
+            .unwrap()
         };
         assert!(t("mine, zuppa, zuppa:7").listed());
         assert!(t("zuppa").listed());

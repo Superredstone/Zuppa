@@ -20,10 +20,7 @@ use crate::{
 };
 
 pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/calendar", get(page))
-        .route("/calendar.ics", get(ics))
-        .route("/calendar/token", post(regenerate))
+    Router::new().route("/calendar", get(page)).route("/calendar.ics", get(ics)).route("/calendar/token", post(regenerate))
 }
 
 #[derive(sqlx::FromRow)]
@@ -102,7 +99,8 @@ async fn page(user: User, State(s): State<AppState>, headers: HeaderMap) -> Resu
     let mut months: Vec<(String, Vec<Item>)> = Vec::new();
     let mut undated = Vec::new();
     for r in rows(&s.db, today).await? {
-        let mut i = Item { id: r.id, title: r.title, kind: r.primary_type, artist_id: r.artist_id, artist: r.artist, when: String::new(), until: String::new() };
+        let mut i =
+            Item { id: r.id, title: r.title, kind: r.primary_type, artist_id: r.artist_id, artist: r.artist, when: String::new(), until: String::new() };
         match full_date(&r.date) {
             Some(d) => {
                 i.when = d.format("%a %-d %b").to_string();

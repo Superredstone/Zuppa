@@ -2,10 +2,10 @@
 use askama::Template;
 use axum::{
     Form, Router,
+    extract::Path,
     extract::State,
     http::{HeaderMap, header},
     response::{IntoResponse, Redirect, Response},
-    extract::Path,
     routing::{get, post},
 };
 use serde::Deserialize;
@@ -212,11 +212,7 @@ async fn profiles(db: &sqlx::PgPool) -> Result<Vec<ProfileView>, sqlx::Error> {
     Ok(rows
         .into_iter()
         .map(|(id, name, ids, upgrade_until)| {
-            let mut rows: Vec<_> = ids
-                .iter()
-                .filter_map(|i| formats.iter().find(|f| f.id == *i))
-                .map(|f| (f.id, f.name.clone(), true))
-                .collect();
+            let mut rows: Vec<_> = ids.iter().filter_map(|i| formats.iter().find(|f| f.id == *i)).map(|f| (f.id, f.name.clone(), true)).collect();
             let allowed = rows.len();
             rows.extend(formats.iter().filter(|f| !ids.contains(&f.id)).map(|f| (f.id, f.name.clone(), false)));
             // An upgrade target the profile no longer allows means nothing; show it as off.
@@ -261,17 +257,9 @@ struct EditForm {
 }
 
 /// Every click saves at once and returns the refreshed list (htmx swaps it in).
-async fn quality_edit(
-    _: User,
-    State(s): State<AppState>,
-    Path((id, action)): Path<(i64, String)>,
-    Form(f): Form<EditForm>,
-) -> Result<Response, AppError> {
-    let mut ids: Vec<i64> = sqlx::query_scalar("SELECT format_ids FROM quality_profiles WHERE id = $1")
-        .bind(id)
-        .fetch_optional(&s.db)
-        .await?
-        .unwrap_or_default();
+async fn quality_edit(_: User, State(s): State<AppState>, Path((id, action)): Path<(i64, String)>, Form(f): Form<EditForm>) -> Result<Response, AppError> {
+    let mut ids: Vec<i64> =
+        sqlx::query_scalar("SELECT format_ids FROM quality_profiles WHERE id = $1").bind(id).fetch_optional(&s.db).await?.unwrap_or_default();
     let is_active = profiles(&s.db).await?.iter().any(|p| p.id == id && p.active);
     let pos = ids.iter().position(|x| *x == f.format);
     match (action.as_str(), pos) {
@@ -307,11 +295,7 @@ async fn quality_edit(
 async fn rename(db: &sqlx::PgPool, sql: &'static str, id: i64, name: &str) -> Result<(), sqlx::Error> {
     let name = name.trim();
     if !name.is_empty() {
-        sqlx::query(sql)
-            .bind(id)
-            .bind(name)
-            .execute(db)
-            .await?;
+        sqlx::query(sql).bind(id).bind(name).execute(db).await?;
     }
     Ok(())
 }
@@ -330,8 +314,13 @@ struct FormatsList {
 }
 
 /// Size presets offered next to each format: (label, min MB, max MB per file).
-const PRESETS: [(&str, &str, &str); 5] =
-    [("Any size", "", ""), ("Lossy (1–25 MB)", "1", "25"), ("MP3 320 (4–30 MB)", "4", "30"), ("FLAC (10–150 MB)", "10", "150"), ("Hi-res (30–300 MB)", "30", "300")];
+const PRESETS: [(&str, &str, &str); 5] = [
+    ("Any size", "", ""),
+    ("Lossy (1–25 MB)", "1", "25"),
+    ("MP3 320 (4–30 MB)", "4", "30"),
+    ("FLAC (10–150 MB)", "10", "150"),
+    ("Hi-res (30–300 MB)", "30", "300"),
+];
 
 async fn formats_page(user: User, State(s): State<AppState>) -> Result<Response, AppError> {
     render(FormatsPage { user: Some(user), formats: all_formats(&s.db).await? })
@@ -366,12 +355,7 @@ fn mb(v: &str) -> Option<i32> {
     v.trim().parse::<f64>().ok().filter(|n| *n >= 0.0).map(|n| n.round() as i32)
 }
 
-async fn format_edit(
-    _: User,
-    State(s): State<AppState>,
-    Path((id, action)): Path<(i64, String)>,
-    Form(f): Form<FormatForm>,
-) -> Result<Response, AppError> {
+async fn format_edit(_: User, State(s): State<AppState>, Path((id, action)): Path<(i64, String)>, Form(f): Form<FormatForm>) -> Result<Response, AppError> {
     let db = &s.db;
     match action.as_str() {
         "rename" => {
@@ -462,7 +446,10 @@ async fn format_test(_: User, State(s): State<AppState>, axum::extract::Query(q)
             (Some(i), Ok(())) => ("is-success", format!("Matches {}: choice #{} in the active profile.", f.name, i + 1)),
         },
     };
-    let html = format!(r#"<div class="notification {class} py-2" role="status">{}</div>"#, askama::filters::escape(&text, askama::filters::Html).map(|e| e.to_string()).unwrap_or_default());
+    let html = format!(
+        r#"<div class="notification {class} py-2" role="status">{}</div>"#,
+        askama::filters::escape(&text, askama::filters::Html).map(|e| e.to_string()).unwrap_or_default()
+    );
     Ok(axum::response::Html(html).into_response())
 }
 

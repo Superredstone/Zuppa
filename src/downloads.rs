@@ -102,10 +102,7 @@ async fn replace(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Res
 async fn replace_files(db: &PgPool, id: i64) -> anyhow::Result<()> {
     let _lock = IMPORTING.lock().await;
     let (rg, staged, targets): (i64, Vec<String>, Vec<String>) =
-        sqlx::query_as("SELECT release_group_id, staged, targets FROM downloads WHERE id = $1 AND state = 'upgrade'")
-            .bind(id)
-            .fetch_one(db)
-            .await?;
+        sqlx::query_as("SELECT release_group_id, staged, targets FROM downloads WHERE id = $1 AND state = 'upgrade'").bind(id).fetch_one(db).await?;
     let old: Vec<String> = sqlx::query_scalar("SELECT path FROM files WHERE release_group_id = $1").bind(rg).fetch_all(db).await?;
     let stage_dir = staging_dir(db, id).await?;
     // Committed after the files have moved, so that only the commit itself can still fail then.
@@ -440,10 +437,8 @@ async fn import_preview(user: User, State(s): State<AppState>, Path(id): Path<i6
 
 /// The preview with the user's per-file choices applied (none on first view).
 async fn preview_page(db: &PgPool, user: User, id: i64, choices: &[(String, String)]) -> Result<Response, AppError> {
-    let album: String = sqlx::query_scalar("SELECT r.title FROM downloads d JOIN release_groups r ON r.id = d.release_group_id WHERE d.id = $1")
-        .bind(id)
-        .fetch_one(db)
-        .await?;
+    let album: String =
+        sqlx::query_scalar("SELECT r.title FROM downloads d JOIN release_groups r ON r.id = d.release_group_id WHERE d.id = $1").bind(id).fetch_one(db).await?;
     let path = content_path(db, id).await;
     let plan = match &path {
         Ok(p) => plan_with(db, id, p, choices).await,
@@ -461,7 +456,12 @@ async fn preview_page(db: &PgPool, user: User, id: i64, choices: &[(String, Stri
 
 /// The user confirms a download whose files didn't look like the album: import it as that album,
 /// leaving out the form's `skip:<file>` files. Shows the preview again if nothing would be imported.
-async fn import_anyway(user: User, State(s): State<AppState>, Path(id): Path<i64>, axum::Form(choices): axum::Form<Vec<(String, String)>>) -> Result<Response, AppError> {
+async fn import_anyway(
+    user: User,
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+    axum::Form(choices): axum::Form<Vec<(String, String)>>,
+) -> Result<Response, AppError> {
     let path = content_path(&s.db, id).await?;
     if !plan_with(&s.db, id, &path, &choices).await.is_ok_and(|p| !p.files.is_empty()) {
         return preview_page(&s.db, user, id, &choices).await;
@@ -473,8 +473,7 @@ async fn import_anyway(user: User, State(s): State<AppState>, Path(id): Path<i64
 
 /// Content path and plan of a finished download that waits for the user, for MCP. `skip` lists downloaded files to leave out.
 async fn waiting_plan(db: &PgPool, id: i64, skip: &[String]) -> anyhow::Result<(String, Plan, Vec<(String, String)>)> {
-    let row: Option<(String, String)> =
-        sqlx::query_as("SELECT state, message FROM downloads WHERE id = $1").bind(id).fetch_optional(db).await?;
+    let row: Option<(String, String)> = sqlx::query_as("SELECT state, message FROM downloads WHERE id = $1").bind(id).fetch_optional(db).await?;
     let (state, message) = row.context("No download has this download_id")?;
     anyhow::ensure!(
         state == "review" || state == "failed" && message != "Ignored",
@@ -556,11 +555,7 @@ pub(crate) async fn forget(db: &PgPool, id: i64, keep: bool, ignore: bool, delet
     } else {
         take_off(db, id, delete_files).await?;
     }
-    let sql = if ignore {
-        "UPDATE downloads SET state = 'failed', message = 'Ignored' WHERE id = $1"
-    } else {
-        "DELETE FROM downloads WHERE id = $1"
-    };
+    let sql = if ignore { "UPDATE downloads SET state = 'failed', message = 'Ignored' WHERE id = $1" } else { "DELETE FROM downloads WHERE id = $1" };
     sqlx::query(sql).bind(id).execute(db).await?;
     Ok(())
 }
@@ -574,10 +569,11 @@ async fn retry(_: User, State(s): State<AppState>, Path(id): Path<i64>, axum::Fo
 /// Takes a download off its client, marks it failed so searches skip it, and searches its album again in the background.
 pub(crate) async fn retry_search(db: &PgPool, id: i64, delete_files: bool) -> anyhow::Result<()> {
     take_off(db, id, delete_files).await?;
-    let album: i64 = sqlx::query_scalar("UPDATE downloads SET state = 'failed', message = 'Retried with a new search' WHERE id = $1 RETURNING release_group_id")
-        .bind(id)
-        .fetch_one(db)
-        .await?;
+    let album: i64 =
+        sqlx::query_scalar("UPDATE downloads SET state = 'failed', message = 'Retried with a new search' WHERE id = $1 RETURNING release_group_id")
+            .bind(id)
+            .fetch_one(db)
+            .await?;
     let db = db.clone();
     tokio::spawn(async move {
         // Not `search_wanted`: it does nothing while another run is going.
@@ -591,8 +587,7 @@ pub(crate) async fn retry_search(db: &PgPool, id: i64, delete_files: bool) -> an
 
 /// The client download `id` was sent to, and its link; None when that client was removed from Zuppa.
 async fn client_of(db: &PgPool, id: i64) -> anyhow::Result<Option<(ClientRow, String)>> {
-    let (client, link): (Option<i64>, String) =
-        sqlx::query_as("SELECT client_id, link FROM downloads WHERE id = $1").bind(id).fetch_one(db).await?;
+    let (client, link): (Option<i64>, String) = sqlx::query_as("SELECT client_id, link FROM downloads WHERE id = $1").bind(id).fetch_one(db).await?;
     Ok(ClientRow::all(db).await?.into_iter().find(|c| Some(c.id) == client).map(|c| (c, link)))
 }
 
@@ -738,19 +733,15 @@ impl Drop for ClearProgress {
 
 /// Searches one album now (the Wanted page's "Find it"), as an upgrade if it has files below the profile's target.
 pub(crate) async fn search_album_now(db: &PgPool, id: i64) -> anyhow::Result<String> {
-    let busy: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM downloads WHERE release_group_id = $1 AND state IN ('downloading', 'review', 'upgrade'))",
-    )
-    .bind(id)
-    .fetch_one(db)
-    .await?;
+    let busy: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM downloads WHERE release_group_id = $1 AND state IN ('downloading', 'review', 'upgrade'))")
+            .bind(id)
+            .fetch_one(db)
+            .await?;
     if busy {
         return Ok("Already downloading or waiting for you on the Downloads page".into());
     }
-    let files: i64 = sqlx::query_scalar("SELECT count(*) FROM files WHERE release_group_id = $1")
-    .bind(id)
-    .fetch_one(db)
-    .await?;
+    let files: i64 = sqlx::query_scalar("SELECT count(*) FROM files WHERE release_group_id = $1").bind(id).fetch_one(db).await?;
     let quality = crate::settings::active_quality(db).await?;
     let mut worst = None;
     if files > 0 {
@@ -787,11 +778,7 @@ async fn search_one(db: &PgPool, quality: &crate::sources::torznab::Quality, id:
         },
         None => nothing_usable(total, rejected.as_ref().map(|(t, w)| (t.as_str(), w.as_str())), worst.is_some(), errors.len()),
     };
-    sqlx::query("UPDATE release_groups SET last_search_at = now(), last_search_note = $2 WHERE id = $1")
-        .bind(id)
-        .bind(&note)
-        .execute(db)
-        .await?;
+    sqlx::query("UPDATE release_groups SET last_search_at = now(), last_search_note = $2 WHERE id = $1").bind(id).bind(&note).execute(db).await?;
     Ok(note)
 }
 
@@ -841,8 +828,7 @@ async fn check(db: &PgPool) -> anyhow::Result<()> {
     for e in errors {
         tracing::warn!("download client {e}");
     }
-    let waiting: Vec<(i64, Option<i64>)> =
-        sqlx::query_as("SELECT id, client_id FROM downloads WHERE state = 'downloading'").fetch_all(db).await?;
+    let waiting: Vec<(i64, Option<i64>)> = sqlx::query_as("SELECT id, client_id FROM downloads WHERE state = 'downloading'").fetch_all(db).await?;
     for (client, t) in items {
         match t.download_id {
             // Match the client too: a torrent can match a download whose client was removed.
@@ -872,12 +858,7 @@ pub(crate) async fn finish(db: &PgPool, id: i64, content_path: &str, force: bool
 /// Saves what became of a download and tells everyone who cares.
 async fn record(db: &PgPool, id: i64, state: &str, message: String) -> anyhow::Result<()> {
     tracing::info!("download {id}: {state}: {message}");
-    sqlx::query("UPDATE downloads SET state = $2, message = $3 WHERE id = $1")
-        .bind(id)
-        .bind(state)
-        .bind(&message)
-        .execute(db)
-        .await?;
+    sqlx::query("UPDATE downloads SET state = $2, message = $3 WHERE id = $1").bind(id).bind(state).bind(&message).execute(db).await?;
     if state == "imported" {
         crate::jobs::enqueue_once(db, "library_scan", serde_json::Value::Null).await?;
         crate::notify::library_changed(db);
@@ -1004,10 +985,13 @@ async fn plan_import(db: &PgPool, id: i64, content_path: &str, add: bool) -> any
             }
         }
         anyhow::ensure!(!files.is_empty(), "no audio files in {}", src.display());
-        let tagged: Vec<_> = files.into_iter().map(|(p, _, ext)| {
-            let t = library::read_tags(p.as_ref());
-            (p, ext, t)
-        }).collect();
+        let tagged: Vec<_> = files
+            .into_iter()
+            .map(|(p, _, ext)| {
+                let t = library::read_tags(p.as_ref());
+                (p, ext, t)
+            })
+            .collect();
         plan_files(tagged, &root, &stage, &template, &artist, &album2, &mbid, &date, upgrade, &media)
     })
     .await??;
@@ -1121,11 +1105,7 @@ async fn place(db: &PgPool, id: i64, Plan { rg, upgrade, stage, files, .. }: Pla
         }
         link_all(&files)?;
         let dir = files[0].target.parent().map(|d| d.display().to_string()).unwrap_or_default();
-        let msg = if upgrade {
-            format!("Upgrade ready: {} files for {dir}", files.len())
-        } else {
-            format!("{} files imported to {dir}", files.len())
-        };
+        let msg = if upgrade { format!("Upgrade ready: {} files for {dir}", files.len()) } else { format!("{} files imported to {dir}", files.len()) };
         let s = |p: &PathBuf| p.to_string_lossy().into_owned();
         let (staged, targets) = files.iter().map(|f| (s(&f.to), s(&f.target))).unzip::<_, _, Vec<_>, Vec<_>>();
         anyhow::Ok((msg, staged, targets))
@@ -1179,8 +1159,7 @@ fn link_all(files: &[Planned]) -> anyhow::Result<()> {
 /// A file belongs to the album when its MusicBrainz release-group tag is that album,
 /// or its album tag names it (ignoring case, accents and punctuation).
 pub(crate) fn belongs(t: &library::Tags, album: &str, mbid: &str) -> bool {
-    t.mb_release_group_id.as_deref().is_some_and(|g| g.eq_ignore_ascii_case(mbid))
-        || t.album.as_deref().is_some_and(|a| words(a) == words(album))
+    t.mb_release_group_id.as_deref().is_some_and(|g| g.eq_ignore_ascii_case(mbid)) || t.album.as_deref().is_some_and(|a| words(a) == words(album))
 }
 
 /// "1.2 GB"-style size.
@@ -1323,7 +1302,13 @@ fn compare(v: &str, x: f64, bytes: bool) -> bool {
         ">" => x > n,
         "<" => x < n,
         // Equality on sizes within 1%, since they are shown rounded.
-        _ => if bytes { (x - n).abs() <= n * 0.01 } else { x == n },
+        _ => {
+            if bytes {
+                (x - n).abs() <= n * 0.01
+            } else {
+                x == n
+            }
+        }
     }
 }
 
@@ -1365,7 +1350,8 @@ mod tests {
         let song = src.join("01 - Song.mp3");
         std::fs::write(&song, b"music").unwrap();
         crate::library::set_setting(&db, "library.path", dir.join("lib").to_str().unwrap()).await.unwrap();
-        let artist: i64 = sqlx::query_scalar("INSERT INTO artists (mbid, name, sort_name) VALUES (gen_random_uuid(), 'A', 'A') RETURNING id").fetch_one(&db).await.unwrap();
+        let artist: i64 =
+            sqlx::query_scalar("INSERT INTO artists (mbid, name, sort_name) VALUES (gen_random_uuid(), 'A', 'A') RETURNING id").fetch_one(&db).await.unwrap();
         let rg: i64 = sqlx::query_scalar(
             "INSERT INTO release_groups (artist_id, mbid, title, first_release_date) VALUES ($1, gen_random_uuid(), 'B', '2000') RETURNING id",
         )
@@ -1374,7 +1360,11 @@ mod tests {
         .await
         .unwrap();
         sqlx::query("INSERT INTO files (path, size, format, release_group_id) VALUES ('/old.mp3', 1, 'mp3', $1)").bind(rg).execute(&db).await.unwrap();
-        let id: i64 = sqlx::query_scalar("INSERT INTO downloads (release_group_id, title, state) VALUES ($1, 'T', 'review') RETURNING id").bind(rg).fetch_one(&db).await.unwrap();
+        let id: i64 = sqlx::query_scalar("INSERT INTO downloads (release_group_id, title, state) VALUES ($1, 'T', 'review') RETURNING id")
+            .bind(rg)
+            .fetch_one(&db)
+            .await
+            .unwrap();
         let path = src.to_str().unwrap();
 
         // As after a crash: the song is already staged, as a hardlink to the download.
@@ -1402,13 +1392,18 @@ mod tests {
     async fn failed_replace_keeps_the_album(db: sqlx::PgPool) {
         let root = std::env::temp_dir().join(format!("zuppa-replace-{}", std::process::id()));
         crate::library::set_setting(&db, "library.path", root.to_str().unwrap()).await.unwrap();
-        let artist: i64 = sqlx::query_scalar("INSERT INTO artists (mbid, name, sort_name) VALUES (gen_random_uuid(), 'A', 'A') RETURNING id").fetch_one(&db).await.unwrap();
+        let artist: i64 =
+            sqlx::query_scalar("INSERT INTO artists (mbid, name, sort_name) VALUES (gen_random_uuid(), 'A', 'A') RETURNING id").fetch_one(&db).await.unwrap();
         let rg: i64 = sqlx::query_scalar("INSERT INTO release_groups (artist_id, mbid, title) VALUES ($1, gen_random_uuid(), 'B') RETURNING id")
             .bind(artist)
             .fetch_one(&db)
             .await
             .unwrap();
-        let id: i64 = sqlx::query_scalar("INSERT INTO downloads (release_group_id, title, state) VALUES ($1, 'T', 'upgrade') RETURNING id").bind(rg).fetch_one(&db).await.unwrap();
+        let id: i64 = sqlx::query_scalar("INSERT INTO downloads (release_group_id, title, state) VALUES ($1, 'T', 'upgrade') RETURNING id")
+            .bind(rg)
+            .fetch_one(&db)
+            .await
+            .unwrap();
         let stage = super::staging_dir(&db, id).await.unwrap();
         std::fs::create_dir_all(&stage).unwrap();
         std::fs::create_dir_all(root.join("B")).unwrap();
@@ -1498,11 +1493,7 @@ mod tests {
     #[test]
     fn belongs_by_album_tag_or_mbid() {
         let mbid = "6e8d1b8e-0000-0000-0000-000000000000";
-        let tag = |album: Option<&str>, rg: Option<&str>| Tags {
-            album: album.map(Into::into),
-            mb_release_group_id: rg.map(Into::into),
-            ..Default::default()
-        };
+        let tag = |album: Option<&str>, rg: Option<&str>| Tags { album: album.map(Into::into), mb_release_group_id: rg.map(Into::into), ..Default::default() };
         assert!(super::belongs(&tag(Some("Ágætis byrjun!"), None), "Agætis Byrjun", mbid));
         assert!(super::belongs(&tag(Some("Other"), Some(&mbid.to_uppercase())), "Album", mbid));
         assert!(!super::belongs(&tag(Some("Album (Live)"), None), "Album", mbid));
@@ -1512,7 +1503,13 @@ mod tests {
     #[test]
     fn plans_targets_tags_and_off_files() {
         use std::path::Path;
-        let t = |album: &str, track| Tags { album: Some(album.into()), album_artist: Some("A".into()), title: Some(format!("T{track}")), track: Some(track), ..Default::default() };
+        let t = |album: &str, track| Tags {
+            album: Some(album.into()),
+            album_artist: Some("A".into()),
+            title: Some(format!("T{track}")),
+            track: Some(track),
+            ..Default::default()
+        };
         let files = || vec![("/dl/1.flac".to_owned(), "flac".to_owned(), t("Album", 1)), ("/dl/2.flac".into(), "flac".into(), t("Other", 2))];
         let root = Path::new("/nonexistent-zuppa-lib");
         let plan = super::plan_files(files(), root, Path::new("/stage"), "{artist}/{album}/{track} {title}", "A", "Album", "x", "2001", false, &[]).unwrap();
@@ -1548,8 +1545,16 @@ mod tests {
         let now = chrono::Utc::now();
         let left = |state: &str, needs_check, minutes| {
             super::DownloadRow {
-                id: 1, album_id: 1, album: String::new(), artist_id: 1, artist: String::new(), title: String::new(),
-                state: state.into(), message: String::new(), added_at: now - chrono::TimeDelta::minutes(minutes), hash: String::new(),
+                id: 1,
+                album_id: 1,
+                album: String::new(),
+                artist_id: 1,
+                artist: String::new(),
+                title: String::new(),
+                state: state.into(),
+                message: String::new(),
+                added_at: now - chrono::TimeDelta::minutes(minutes),
+                hash: String::new(),
                 client: None,
                 needs_check,
             }
@@ -1564,11 +1569,34 @@ mod tests {
     fn filters_downloads() {
         use super::{DownloadRow, Filter, Torrent};
         let t = |name: &str, state: &str, size: i64, progress: f64| Torrent {
-            name: name.into(), progress, size, state: state.into(), dlspeed: 0, eta: 0,
-            tags: String::new(), content_path: String::new(), hash: String::new(),
-            infohash_v1: String::new(), infohash_v2: String::new(), download_id: None, client: "qBittorrent".into(),
+            name: name.into(),
+            progress,
+            size,
+            state: state.into(),
+            dlspeed: 0,
+            eta: 0,
+            tags: String::new(),
+            content_path: String::new(),
+            hash: String::new(),
+            infohash_v1: String::new(),
+            infohash_v2: String::new(),
+            download_id: None,
+            client: "qBittorrent".into(),
         };
-        let d = |state: &str| DownloadRow { title: String::new(), added_at: chrono::DateTime::UNIX_EPOCH, id: 1, album_id: 1, album: "The Wall".into(), artist_id: 1, artist: "Pink Floyd".into(), state: state.into(), message: String::new(), hash: String::new(), client: None, needs_check: false };
+        let d = |state: &str| DownloadRow {
+            title: String::new(),
+            added_at: chrono::DateTime::UNIX_EPOCH,
+            id: 1,
+            album_id: 1,
+            album: "The Wall".into(),
+            artist_id: 1,
+            artist: "Pink Floyd".into(),
+            state: state.into(),
+            message: String::new(),
+            hash: String::new(),
+            client: None,
+            needs_check: false,
+        };
         let a = t("PF - The Wall [FLAC]", "downloading", 600 << 20, 0.5);
         let b = t("Other", "error", 2 << 30, 0.1);
         let m = |q: &str, t: &Torrent, d: Option<&DownloadRow>| Filter::parse(q).matches(t, d);

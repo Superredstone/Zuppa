@@ -73,11 +73,15 @@ fn update(id: i64, change: impl FnOnce(&mut Command)) {
 fn start(db: PgPool, name: &'static str, body: Value, work: Work) -> Value {
     static NEXT: AtomicI64 = AtomicI64::new(1);
     let mut commands = COMMANDS.lock().unwrap();
-    if let Some(same) = commands.iter().find(|c| c.name == name && c.body == body && if matches!(work, Work::Scan) { c.status == "queued" } else { c.ended.is_none() }) {
+    if let Some(same) =
+        commands.iter().find(|c| c.name == name && c.body == body && if matches!(work, Work::Scan) { c.status == "queued" } else { c.ended.is_none() })
+    {
         return same.resource();
     }
     // Running ones are never dropped, as programs still ask for them.
-    while commands.len() >= MAX && let Some(old) = commands.iter().position(|c| c.ended.is_some()) {
+    while commands.len() >= MAX
+        && let Some(old) = commands.iter().position(|c| c.ended.is_some())
+    {
         commands.remove(old);
     }
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -129,7 +133,8 @@ impl Work {
                 while jobs::is_active(db, "library_scan").await? {
                     tokio::time::sleep(Duration::from_millis(500)).await;
                 }
-                let last: Option<String> = sqlx::query_scalar("SELECT status FROM jobs WHERE kind = 'library_scan' ORDER BY id DESC LIMIT 1").fetch_optional(db).await?;
+                let last: Option<String> =
+                    sqlx::query_scalar("SELECT status FROM jobs WHERE kind = 'library_scan' ORDER BY id DESC LIMIT 1").fetch_optional(db).await?;
                 anyhow::ensure!(last.as_deref() != Some("failed"), "The library scan failed");
             }
             Work::Search(albums) => {
@@ -278,7 +283,9 @@ mod tests {
     #[ignore = "needs DATABASE_URL"]
     async fn wrong_commands(db: PgPool) {
         let api = Api::new(&db).await;
-        for wrong in [json!({}), json!({ "name": "Backup" }), json!({ "name": "AlbumSearch" }), json!({ "name": "ArtistSearch" }), json!({ "name": "RefreshAlbum" })] {
+        for wrong in
+            [json!({}), json!({ "name": "Backup" }), json!({ "name": "AlbumSearch" }), json!({ "name": "ArtistSearch" }), json!({ "name": "RefreshAlbum" })]
+        {
             assert_eq!(api.call("POST", "command", wrong.clone()).await.0, 400, "{wrong}");
         }
         assert_eq!(api.call("GET", "command/999999999", Value::Null).await.0, 404);
@@ -309,7 +316,12 @@ mod tests {
         let (_, other) = album(&db, "Other", "2019").await;
         sqlx::query("UPDATE quality_profiles SET upgrade_until = (SELECT id FROM formats WHERE name = 'FLAC')").execute(&db).await.unwrap();
         for (id, format) in [(upgradable, "mp3"), (good, "flac"), (other, "mp3")] {
-            sqlx::query("INSERT INTO files (path, size, format, bitrate, release_group_id) VALUES ($1::bigint::text, 1, $2, 320, $1)").bind(id).bind(format).execute(&db).await.unwrap();
+            sqlx::query("INSERT INTO files (path, size, format, bitrate, release_group_id) VALUES ($1::bigint::text, 1, $2, 320, $1)")
+                .bind(id)
+                .bind(format)
+                .execute(&db)
+                .await
+                .unwrap();
         }
         assert_eq!(searchable_albums(&db, artist).await.unwrap(), [missing, upgradable]);
     }

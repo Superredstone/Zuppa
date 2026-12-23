@@ -171,12 +171,7 @@ pub async fn release_groups(mbid: &uuid::Uuid) -> anyhow::Result<Vec<ReleaseGrou
 pub async fn artist_image(mbid: &uuid::Uuid, width: u32) -> anyhow::Result<Option<String>> {
     let search: serde_json::Value = HTTP
         .get("https://www.wikidata.org/w/api.php")
-        .query(&[
-            ("action", "query"),
-            ("list", "search"),
-            ("format", "json"),
-            ("srsearch", &format!("haswbstatement:P434={mbid}")),
-        ])
+        .query(&[("action", "query"), ("list", "search"), ("format", "json"), ("srsearch", &format!("haswbstatement:P434={mbid}"))])
         .send()
         .await?
         .error_for_status()?
@@ -185,20 +180,13 @@ pub async fn artist_image(mbid: &uuid::Uuid, width: u32) -> anyhow::Result<Optio
     let Some(qid) = search["query"]["search"][0]["title"].as_str().map(str::to_owned) else {
         return Ok(None);
     };
-    let entity: serde_json::Value = HTTP
-        .get(format!("https://www.wikidata.org/wiki/Special:EntityData/{qid}.json"))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    Ok(entity["entities"][&qid]["claims"]["P18"][0]["mainsnak"]["datavalue"]["value"]
-        .as_str()
-        .map(|file| {
-            let mut u = reqwest::Url::parse(&format!("https://commons.wikimedia.org/wiki/Special:FilePath/?width={width}")).unwrap();
-            u.path_segments_mut().unwrap().pop().push(&file.replace(' ', "_"));
-            u.to_string()
-        }))
+    let entity: serde_json::Value =
+        HTTP.get(format!("https://www.wikidata.org/wiki/Special:EntityData/{qid}.json")).send().await?.error_for_status()?.json().await?;
+    Ok(entity["entities"][&qid]["claims"]["P18"][0]["mainsnak"]["datavalue"]["value"].as_str().map(|file| {
+        let mut u = reqwest::Url::parse(&format!("https://commons.wikimedia.org/wiki/Special:FilePath/?width={width}")).unwrap();
+        u.path_segments_mut().unwrap().pop().push(&file.replace(' ', "_"));
+        u.to_string()
+    }))
 }
 
 #[derive(sqlx::FromRow)]
@@ -244,11 +232,7 @@ pub async fn tracklist(release_group: &str) -> anyhow::Result<Vec<Track>> {
     struct Rec {
         id: String,
     }
-    let res: Res = get(
-        "release",
-        &[("release-group", release_group), ("status", "official"), ("inc", "recordings"), ("limit", "25")],
-    )
-    .await?;
+    let res: Res = get("release", &[("release-group", release_group), ("status", "official"), ("inc", "recordings"), ("limit", "25")]).await?;
     let Some(r) = res.releases.into_iter().min_by_key(|r| (r.date.is_empty(), r.date.clone())) else {
         return Ok(Vec::new());
     };

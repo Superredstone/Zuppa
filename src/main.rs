@@ -1,5 +1,6 @@
 mod api;
 mod auth;
+mod calendar;
 mod custom;
 mod downloads;
 mod external;
@@ -17,7 +18,6 @@ mod sources;
 mod upload;
 mod version;
 mod wanted;
-mod calendar;
 mod watch;
 
 use askama::Template;
@@ -40,10 +40,7 @@ async fn main() -> anyhow::Result<()> {
     use tracing_subscriber::prelude::*;
     let (log_layer, log_rx) = logs::layer();
     tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "zuppa=info,tower_http=info".into()),
-        )
+        .with(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "zuppa=info,tower_http=info".into()))
         .with(tracing_subscriber::fmt::layer())
         .with(log_layer)
         .init();
@@ -119,18 +116,15 @@ async fn main() -> anyhow::Result<()> {
         .layer(header(axum::http::header::X_FRAME_OPTIONS, "DENY"))
         .layer(header(axum::http::header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"))
         // Paths only: a query string can hold an API key or a calendar token.
-        .layer(tower_http::trace::TraceLayer::new_for_http().make_span_with(|r: &axum::extract::Request| {
-            tracing::debug_span!("request", method = %r.method(), path = r.uri().path())
-        }))
+        .layer(
+            tower_http::trace::TraceLayer::new_for_http()
+                .make_span_with(|r: &axum::extract::Request| tracing::debug_span!("request", method = %r.method(), path = r.uri().path())),
+        )
         .with_state(state);
 
     let bind = std::env::var("BIND").unwrap_or_else(|_| "0.0.0.0:8080".into());
     tracing::info!("listening on {bind}");
-    axum::serve(
-        tokio::net::TcpListener::bind(bind).await?,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .await?;
+    axum::serve(tokio::net::TcpListener::bind(bind).await?, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
     Ok(())
 }
 

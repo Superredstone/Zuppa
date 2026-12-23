@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::{
     AppError, AppState,
     auth::User,
-    metadata::{self, acoustid, skyhook, musicbrainz as mb},
+    metadata::{self, acoustid, musicbrainz as mb, skyhook},
     render,
 };
 
@@ -22,13 +22,17 @@ use crate::{
 // Unmatched files whose credited artists (whole tag or any `credit_names` part) are all not added yet,
 // grouped per single credited name; ignored names are left out.
 // shortcut: a comma in a band name ("Earth, Wind & Fire") splits it; add such a band by search once and its files match.
-macro_rules! suggestions_sql { () => { "SELECT min(c) AS name, count(DISTINCT f.id) FROM files f
+macro_rules! suggestions_sql {
+    () => {
+        "SELECT min(c) AS name, count(DISTINCT f.id) FROM files f
      CROSS JOIN LATERAL credit_names(coalesce(f.album_artist, f.artist)) c
      WHERE f.release_group_id IS NULL
        AND NOT EXISTS (SELECT 1 FROM artists a WHERE norm_name(a.name) = norm_name(coalesce(f.album_artist, f.artist))
                           OR norm_name(a.name) IN (SELECT norm_name(x) FROM credit_names(coalesce(f.album_artist, f.artist)) x))
        AND norm_name(c) NOT IN (SELECT key FROM ignored_artist_names)
-     GROUP BY norm_name(c) ORDER BY count(DISTINCT f.id) DESC, name" }; }
+     GROUP BY norm_name(c) ORDER BY count(DISTINCT f.id) DESC, name"
+    };
+}
 
 pub(crate) const AUDIO: &[&str] = &["flac", "mp3", "m4a", "ogg", "opus", "wav", "wv", "ape", "aiff", "aif"];
 
@@ -144,7 +148,7 @@ async fn suggest_artists(_: User, State(s): State<AppState>, Query(sq): Query<Se
             .fetch_all(&s.db)
             .await?
     };
-    render(ArtistsSuggest { q, artists , source: metadata::source_name(&s.db).await? })
+    render(ArtistsSuggest { q, artists, source: metadata::source_name(&s.db).await? })
 }
 
 #[derive(Deserialize)]
@@ -182,7 +186,20 @@ async fn artists(user: User, State(s): State<AppState>, Query(sq): Query<SearchQ
     }
     let (default_types, default_exclude) = default_filter(&s.db).await?;
     let chips = chips(&[("monitored", "Monitored"), ("unmonitored", "Not monitored"), ("missing", "Missing albums")], artists.iter().map(ArtistRow::cats));
-    render(ArtistsPage { user: Some(user), q, artists, chips, types: Vec::new(), results, albums, album_search, error, source: metadata::source_name(&s.db).await?, default_types, default_exclude })
+    render(ArtistsPage {
+        user: Some(user),
+        q,
+        artists,
+        chips,
+        types: Vec::new(),
+        results,
+        albums,
+        album_search,
+        error,
+        source: metadata::source_name(&s.db).await?,
+        default_types,
+        default_exclude,
+    })
 }
 
 #[derive(Deserialize)]
@@ -228,11 +245,7 @@ pub(crate) async fn load_cover(db: &PgPool, mbid: &Uuid) -> anyhow::Result<Optio
 }
 
 /// The image kept in `images` under `key`, fetched the first time; `None` when the source has none.
-async fn load_image(
-    db: &PgPool,
-    key: String,
-    fetch: impl Future<Output = anyhow::Result<Option<(Vec<u8>, String)>>>,
-) -> anyhow::Result<Option<Vec<u8>>> {
+async fn load_image(db: &PgPool, key: String, fetch: impl Future<Output = anyhow::Result<Option<(Vec<u8>, String)>>>) -> anyhow::Result<Option<Vec<u8>>> {
     let q = "SELECT data FROM images WHERE key = $1";
     if let Some(data) = sqlx::query_scalar(q).bind(&key).fetch_optional(db).await? {
         return Ok(data);
@@ -297,10 +310,8 @@ struct CoverList {
 
 /// Folders holding the album's files.
 async fn album_dirs(db: &PgPool, id: i64) -> Result<Vec<std::path::PathBuf>, sqlx::Error> {
-    let paths: Vec<String> = sqlx::query_scalar("SELECT path FROM files WHERE coalesce(manual_release_group_id, release_group_id) = $1")
-        .bind(id)
-        .fetch_all(db)
-        .await?;
+    let paths: Vec<String> =
+        sqlx::query_scalar("SELECT path FROM files WHERE coalesce(manual_release_group_id, release_group_id) = $1").bind(id).fetch_all(db).await?;
     let mut dirs: Vec<std::path::PathBuf> = paths.iter().filter_map(|p| std::path::Path::new(p).parent().map(Into::into)).collect();
     dirs.sort();
     dirs.dedup();
@@ -312,8 +323,7 @@ async fn cover_modal(_: User, State(s): State<AppState>, Path(id): Path<i64>) ->
 }
 
 async fn cover_list(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
-    let (mbid, custom): (String, bool) =
-        sqlx::query_as("SELECT mbid::text, custom FROM release_groups WHERE id = $1").bind(id).fetch_one(&s.db).await?;
+    let (mbid, custom): (String, bool) = sqlx::query_as("SELECT mbid::text, custom FROM release_groups WHERE id = $1").bind(id).fetch_one(&s.db).await?;
     if custom {
         return render(CoverList { releases: Vec::new(), error: false });
     }
@@ -615,9 +625,7 @@ pub(crate) async fn covers_overview(db: &PgPool, id: i64) -> anyhow::Result<serd
     let covers = mb::cover_releases(&official_album(db, id).await?.to_string()).await?;
     Ok(covers
         .iter()
-        .map(|c| {
-            serde_json::json!({ "cover_id": c.id, "title": c.title, "release_date": c.date, "country": c.country, "url": release_cover(&c.id) })
-        })
+        .map(|c| serde_json::json!({ "cover_id": c.id, "title": c.title, "release_date": c.date, "country": c.country, "url": release_cover(&c.id) }))
         .collect())
 }
 
@@ -684,12 +692,11 @@ pub(crate) async fn add_official_album(db: &PgPool, artist: Uuid, mbid: Uuid, mo
     if new && monitor_new {
         sqlx::query("UPDATE artists SET monitor_new = true WHERE id = $1").bind(artist).execute(db).await?;
     }
-    let album: Option<i64> =
-        sqlx::query_scalar("UPDATE release_groups SET monitored = true WHERE mbid = $1 AND artist_id = $2 RETURNING id")
-            .bind(mbid)
-            .bind(artist)
-            .fetch_optional(db)
-            .await?;
+    let album: Option<i64> = sqlx::query_scalar("UPDATE release_groups SET monitored = true WHERE mbid = $1 AND artist_id = $2 RETURNING id")
+        .bind(mbid)
+        .bind(artist)
+        .fetch_optional(db)
+        .await?;
     match_files(db).await?;
     Ok((artist, album))
 }
@@ -697,9 +704,7 @@ pub(crate) async fn add_official_album(db: &PgPool, artist: Uuid, mbid: Uuid, mo
 /// Adds the artist and its albums unless already added; returns its id and whether it was new.
 /// Callers run `match_files` afterwards.
 pub(crate) async fn insert_artist(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, bool)> {
-    if let Some(id) =
-        sqlx::query_scalar::<_, i64>("SELECT id FROM artists WHERE mbid = $1").bind(mbid).fetch_optional(db).await?
-    {
+    if let Some(id) = sqlx::query_scalar::<_, i64>("SELECT id FROM artists WHERE mbid = $1").bind(mbid).fetch_optional(db).await? {
         return Ok((id, false));
     }
     let (id, ..) = refresh(db, mbid).await.map_err(crate::custom::unknown_artist)?;
@@ -759,13 +764,15 @@ pub(crate) async fn default_filter(db: &PgPool) -> anyhow::Result<(String, Strin
 macro_rules! type_ok {
     ($t:literal, $s:literal) => {
         concat!(
-            "(", $t, " = ANY(COALESCE(a.monitor_types, string_to_array((SELECT value FROM settings WHERE key = 'monitor.types'), ','), '{Album,EP,Single}'))",
-            " AND NOT ", $s, " && COALESCE(a.exclude_secondary, string_to_array((SELECT value FROM settings WHERE key = 'monitor.exclude'), ','), '{}'))"
+            "(",
+            $t,
+            " = ANY(COALESCE(a.monitor_types, string_to_array((SELECT value FROM settings WHERE key = 'monitor.types'), ','), '{Album,EP,Single}'))",
+            " AND NOT ",
+            $s,
+            " && COALESCE(a.exclude_secondary, string_to_array((SELECT value FROM settings WHERE key = 'monitor.exclude'), ','), '{}'))"
         )
     };
 }
-
-
 
 /// Re-applies a monitoring option to the artist's albums and sets whether new albums come in monitored.
 async fn monitor_artist(_: User, State(s): State<AppState>, Path(id): Path<i64>, Form(f): Form<MonitorForm>) -> Result<Response, AppError> {
@@ -776,13 +783,7 @@ async fn monitor_artist(_: User, State(s): State<AppState>, Path(id): Path<i64>,
 /// Monitors the artist's albums picked by `option` (see `pick_monitored`), unmonitors the rest
 /// (an empty or unknown option leaves albums as they are), and sets `monitor_new` and the type filter
 /// (`None` keeps the saved one). Albums failing the type filter are never picked.
-pub(crate) async fn set_monitoring(
-    db: &PgPool,
-    artist: i64,
-    option: &str,
-    monitor_new: bool,
-    filter: Filter,
-) -> anyhow::Result<()> {
+pub(crate) async fn set_monitoring(db: &PgPool, artist: i64, option: &str, monitor_new: bool, filter: Filter) -> anyhow::Result<()> {
     let mut tx = db.begin().await?;
     sqlx::query("UPDATE artists SET monitor_new = $2 WHERE id = $1").bind(artist).bind(monitor_new).execute(&mut *tx).await?;
     if let Some(own) = filter {
@@ -931,11 +932,7 @@ async fn refresh_due_locked(db: &PgPool) -> anyhow::Result<()> {
 /// unless they are custom or have files or downloads. Returns (artist id, albums added, albums removed).
 pub(crate) async fn refresh(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, u64, u64)> {
     let skyhook = metadata::use_skyhook(db).await?;
-    let (a, mut groups) = if skyhook {
-        skyhook::artist(&mbid).await?
-    } else {
-        (mb::artist(&mbid).await?, mb::release_groups(&mbid).await?)
-    };
+    let (a, mut groups) = if skyhook { skyhook::artist(&mbid).await? } else { (mb::artist(&mbid).await?, mb::release_groups(&mbid).await?) };
 
     // New albums that several custom ones could become (self-titled ones): `adopt_custom` needs the year to tell them apart.
     let undated: Vec<&mb::ReleaseGroup> = groups.iter().filter(|g| g.first_release_date.is_empty()).collect();
@@ -1032,11 +1029,7 @@ async fn adopt_custom(tx: &mut sqlx::PgConnection, artist: i64, gid: Uuid, title
     else {
         return Ok(());
     };
-    sqlx::query("UPDATE release_groups SET mbid = $2, custom = false, tracks_fetched = false WHERE id = $1")
-        .bind(id)
-        .bind(gid)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query("UPDATE release_groups SET mbid = $2, custom = false, tracks_fetched = false WHERE id = $1").bind(id).bind(gid).execute(&mut *tx).await?;
     move_image(tx, "cover", old, gid).await?;
     tracing::info!("Custom album {title} is now listed by the metadata source");
     Ok(())
@@ -1092,10 +1085,8 @@ async fn fill_dates(db: PgPool, artist_id: i64) {
 
 /// One pass over the artist's undated albums; stops at the first MusicBrainz error (usually MusicBrainz being busy).
 async fn fill_dates_pass(db: &PgPool, artist_id: i64) -> anyhow::Result<()> {
-    let rows: Vec<(i64, Uuid)> = sqlx::query_as("SELECT id, mbid FROM release_groups WHERE artist_id = $1 AND first_release_date = ''")
-        .bind(artist_id)
-        .fetch_all(db)
-        .await?;
+    let rows: Vec<(i64, Uuid)> =
+        sqlx::query_as("SELECT id, mbid FROM release_groups WHERE artist_id = $1 AND first_release_date = ''").bind(artist_id).fetch_all(db).await?;
     for (id, mbid) in rows {
         let d = metadata::release_group_date(db, &mbid).await.with_context(|| format!("Could not fetch the release date of {mbid}"))?;
         if !d.is_empty() {
@@ -1144,17 +1135,14 @@ fn resolve(key: &str, results: Vec<(String, mb::Artist)>) -> (Option<mb::Artist>
 
 /// Same normalization as `suggestions_sql!` (unaccent, alphanumerics, lowercase).
 async fn norm_keys(db: &PgPool, names: &[&str]) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT lower(regexp_replace(unaccent(n), '[^[:alnum:]]+', '', 'g')) FROM unnest($1::text[]) WITH ORDINALITY AS t(n, i) ORDER BY i",
-    )
-    .bind(names)
-    .fetch_all(db)
-    .await
+    sqlx::query_scalar("SELECT lower(regexp_replace(unaccent(n), '[^[:alnum:]]+', '', 'g')) FROM unnest($1::text[]) WITH ORDINALITY AS t(n, i) ORDER BY i")
+        .bind(names)
+        .fetch_all(db)
+        .await
 }
 
 /// shortcut: in-memory, lost on restart and never expires; move to a table if stale results matter.
-static SEARCH_CACHE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Vec<mb::Artist>>>> =
-    std::sync::LazyLock::new(Default::default);
+static SEARCH_CACHE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Vec<mb::Artist>>>> = std::sync::LazyLock::new(Default::default);
 
 /// A tag name not yet added, with the artists it may be.
 struct Suggestion {
@@ -1227,11 +1215,8 @@ async fn add_confident_artists(db: &PgPool) -> anyhow::Result<usize> {
 /// Loaded by htmx a page at a time: one metadata search per name (MusicBrainz is throttled to 1/s).
 async fn suggestions(_: User, State(s): State<AppState>, Query(q): Query<PageQuery>) -> Result<Response, AppError> {
     // One extra row tells whether there is a next page.
-    let mut names: Vec<(String, i64)> = sqlx::query_as(concat!(suggestions_sql!(), " LIMIT $1 OFFSET $2"))
-        .bind(PAGE + 1)
-        .bind(q.offset)
-        .fetch_all(&s.db)
-        .await?;
+    let mut names: Vec<(String, i64)> =
+        sqlx::query_as(concat!(suggestions_sql!(), " LIMIT $1 OFFSET $2")).bind(PAGE + 1).bind(q.offset).fetch_all(&s.db).await?;
     let next = (names.len() as i64 > PAGE).then_some(q.offset + PAGE);
     names.truncate(PAGE as usize);
     let skyhook = metadata::use_skyhook(&s.db).await?;
@@ -1246,7 +1231,6 @@ async fn suggestions(_: User, State(s): State<AppState>, Query(q): Query<PageQue
     }
     render(SuggestionsFragment { rows, next })
 }
-
 
 #[derive(sqlx::FromRow)]
 struct AlbumRow {
@@ -1369,12 +1353,7 @@ pub(crate) async fn refresh_one(db: &PgPool, id: i64) -> anyhow::Result<Option<(
     Ok(Some((added, removed)))
 }
 
-async fn artist(
-    user: User,
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-    Query(refreshed): Query<Refreshed>,
-) -> Result<Response, AppError> {
+async fn artist(user: User, State(s): State<AppState>, Path(id): Path<String>, Query(refreshed): Query<Refreshed>) -> Result<Response, AppError> {
     let Some(id) = slug_id(&id) else { return Ok(Redirect::to("/artists").into_response()) };
     let Some((mbid, name, custom, disambiguation, monitor_new, own_filter, monitor_types, exclude_secondary)) =
         sqlx::query_as::<_, (String, String, bool, String, bool, bool, String, String)>(
@@ -1382,9 +1361,9 @@ async fn artist(
                     COALESCE(array_to_string(monitor_types, ','), ''), COALESCE(array_to_string(exclude_secondary, ','), '')
              FROM artists WHERE id = $1",
         )
-            .bind(id)
-            .fetch_optional(&s.db)
-            .await?
+        .bind(id)
+        .fetch_optional(&s.db)
+        .await?
     else {
         return Ok(Redirect::to("/artists").into_response());
     };
@@ -1405,11 +1384,35 @@ async fn artist(
         &[("monitored", "Monitored"), ("unmonitored", "Not monitored"), ("files", "Have files"), ("missing", "Missing")],
         cats.iter().map(String::as_str),
     );
-    let types: std::collections::BTreeSet<&String> = albums.iter().flat_map(|a| std::iter::once(&a.primary_type).chain(&a.secondary_types)).filter(|t| !t.is_empty()).collect();
+    let types: std::collections::BTreeSet<&String> =
+        albums.iter().flat_map(|a| std::iter::once(&a.primary_type).chain(&a.secondary_types)).filter(|t| !t.is_empty()).collect();
     let types = types.into_iter().cloned().collect();
     let to_review = review_rows(&s.db, Scope { artist: Some(id), ..Default::default() }).await?.len();
     let has_files = albums.iter().any(|a| a.files > 0);
-    render(ArtistPage { user: Some(user), id, mbid, name, custom, disambiguation, albums, chips, types, today, refreshed, monitor_new, monitor_option, own_filter, monitor_types, exclude_secondary, default_types, default_exclude, monitored: monitored.len(), to_review, has_files, source: metadata::source_name(&s.db).await? })
+    render(ArtistPage {
+        user: Some(user),
+        id,
+        mbid,
+        name,
+        custom,
+        disambiguation,
+        albums,
+        chips,
+        types,
+        today,
+        refreshed,
+        monitor_new,
+        monitor_option,
+        own_filter,
+        monitor_types,
+        exclude_secondary,
+        default_types,
+        default_exclude,
+        monitored: monitored.len(),
+        to_review,
+        has_files,
+        source: metadata::source_name(&s.db).await?,
+    })
 }
 
 #[derive(sqlx::FromRow)]
@@ -1511,19 +1514,13 @@ pub(crate) fn merge_tracks(tracks: Vec<mb::Track>, mut files: Vec<TrackFile>) ->
     rows
 }
 
-async fn album(
-    user: User,
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-    Query(q): Query<AlbumQuery>,
-) -> Result<Response, AppError> {
+async fn album(user: User, State(s): State<AppState>, Path(id): Path<String>, Query(q): Query<AlbumQuery>) -> Result<Response, AppError> {
     let Some(id) = slug_id(&id) else { return Ok(Redirect::to("/artists").into_response()) };
-    let Some((artist_id, artist)) = sqlx::query_as::<_, (i64, String)>(
-        "SELECT a.id, a.name FROM release_groups r JOIN artists a ON a.id = r.artist_id WHERE r.id = $1",
-    )
-    .bind(id)
-    .fetch_optional(&s.db)
-    .await?
+    let Some((artist_id, artist)) =
+        sqlx::query_as::<_, (i64, String)>("SELECT a.id, a.name FROM release_groups r JOIN artists a ON a.id = r.artist_id WHERE r.id = $1")
+            .bind(id)
+            .fetch_optional(&s.db)
+            .await?
     else {
         return Ok(Redirect::to("/artists").into_response());
     };
@@ -1558,7 +1555,20 @@ async fn album(
     }
     let custom_songs = crate::custom::songs(&s.db, id).await?;
     let to_review = review_rows(&s.db, Scope { album: Some(id), ..Default::default() }).await?.len();
-    render(AlbumPage { user: Some(user), artist_id, artist, album, rows, show: q.show, missing, imported, to_review, tracklist_error, custom_songs, source: metadata::source_name(&s.db).await? })
+    render(AlbumPage {
+        user: Some(user),
+        artist_id,
+        artist,
+        album,
+        rows,
+        show: q.show,
+        missing,
+        imported,
+        to_review,
+        tracklist_error,
+        custom_songs,
+        source: metadata::source_name(&s.db).await?,
+    })
 }
 
 #[derive(Template)]
@@ -1625,12 +1635,7 @@ impl Source {
 /// Every enabled slskd client and indexer feed, plus problems to show (e.g. no indexer set up).
 async fn search_sources(db: &PgPool) -> anyhow::Result<(Vec<Source>, Vec<String>)> {
     use crate::sources::torznab;
-    let mut sources: Vec<Source> = crate::sources::ClientRow::enabled(db)
-        .await?
-        .into_iter()
-        .filter(|c| c.kind == "slskd")
-        .map(Source::Slskd)
-        .collect();
+    let mut sources: Vec<Source> = crate::sources::ClientRow::enabled(db).await?.into_iter().filter(|c| c.kind == "slskd").map(Source::Slskd).collect();
     let indexers: Vec<_> = torznab::IndexerRow::all(db).await?.into_iter().filter(|i| i.enabled).collect();
     let mut errors = Vec::new();
     if indexers.is_empty() && sources.is_empty() {
@@ -1646,10 +1651,7 @@ async fn search_sources(db: &PgPool) -> anyhow::Result<(Vec<Source>, Vec<String>
 
 /// (artist, album) of a release group, as searched for.
 pub(crate) async fn album_names(db: &PgPool, id: i64) -> Result<(String, String), sqlx::Error> {
-    sqlx::query_as("SELECT a.name, r.title FROM release_groups r JOIN artists a ON a.id = r.artist_id WHERE r.id = $1")
-        .bind(id)
-        .fetch_one(db)
-        .await
+    sqlx::query_as("SELECT a.name, r.title FROM release_groups r JOIN artists a ON a.id = r.artist_id WHERE r.id = $1").bind(id).fetch_one(db).await
 }
 
 #[derive(Template)]
@@ -1686,15 +1688,16 @@ struct SourceQuery {
 }
 
 /// htmx fragment: table rows for one source, so each shows up as soon as it answers.
-async fn search_source(
-    _: User,
-    State(s): State<AppState>,
-    Path(id): Path<i64>,
-    Query(q): Query<SourceQuery>,
-) -> Result<Response, AppError> {
+async fn search_source(_: User, State(s): State<AppState>, Path(id): Path<i64>, Query(q): Query<SourceQuery>) -> Result<Response, AppError> {
     let (artist, album) = album_names(&s.db, id).await?;
     let Some(source) = search_sources(&s.db).await?.0.into_iter().nth(q.source) else {
-        return render(SearchRows { label: String::new(), error: Some("Indexers changed; search again.".into()), results: vec![], album_id: id, ignored: vec![] });
+        return render(SearchRows {
+            label: String::new(),
+            error: Some("Indexers changed; search again.".into()),
+            results: vec![],
+            album_id: id,
+            ignored: vec![],
+        });
     };
     let (label, found) = source.search(&format!("{artist} {album}")).await;
     let formats = crate::settings::active_quality(&s.db).await?;
@@ -1707,10 +1710,7 @@ async fn search_source(
 }
 
 /// Searches every source for one album: (results best first, rejected last; errors to show).
-pub(crate) async fn search_album(
-    db: &PgPool,
-    id: i64,
-) -> anyhow::Result<(Vec<(Result<i32, String>, crate::sources::torznab::Release)>, Vec<String>)> {
+pub(crate) async fn search_album(db: &PgPool, id: i64) -> anyhow::Result<(Vec<(Result<i32, String>, crate::sources::torznab::Release)>, Vec<String>)> {
     let (artist, album) = album_names(db, id).await?;
     let (sources, mut errors) = search_sources(db).await?;
     let query = format!("{artist} {album}");
@@ -1886,7 +1886,12 @@ async fn remove_files(db: &PgPool, ids: &[i64]) -> anyhow::Result<()> {
 /// Removes the artist (albums and downloads cascade); its files stay on disk unless asked.
 async fn delete_artist(_: User, State(s): State<AppState>, Path(id): Path<i64>, Form(f): Form<DeleteForm>) -> Result<Response, AppError> {
     if f.delete_files {
-        let ids: Vec<i64> = sqlx::query_scalar("SELECT f.id FROM files f JOIN release_groups r ON r.id = coalesce(f.manual_release_group_id, f.release_group_id) WHERE r.artist_id = $1").bind(id).fetch_all(&s.db).await?;
+        let ids: Vec<i64> = sqlx::query_scalar(
+            "SELECT f.id FROM files f JOIN release_groups r ON r.id = coalesce(f.manual_release_group_id, f.release_group_id) WHERE r.artist_id = $1",
+        )
+        .bind(id)
+        .fetch_all(&s.db)
+        .await?;
         remove_files(&s.db, &ids).await?;
     }
     sqlx::query("DELETE FROM artists WHERE id = $1").bind(id).execute(&s.db).await?;
@@ -1895,7 +1900,11 @@ async fn delete_artist(_: User, State(s): State<AppState>, Path(id): Path<i64>, 
 
 /// Deletes the album's files and unmonitors it; the album itself comes from MusicBrainz and stays listed.
 async fn delete_album(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
-    let ids: Vec<i64> = sqlx::query_scalar("SELECT f.id FROM files f JOIN release_groups r ON r.id = coalesce(f.manual_release_group_id, f.release_group_id) WHERE r.id = $1").bind(id).fetch_all(&s.db).await?;
+    let ids: Vec<i64> =
+        sqlx::query_scalar("SELECT f.id FROM files f JOIN release_groups r ON r.id = coalesce(f.manual_release_group_id, f.release_group_id) WHERE r.id = $1")
+            .bind(id)
+            .fetch_all(&s.db)
+            .await?;
     remove_files(&s.db, &ids).await?;
     sqlx::query("UPDATE release_groups SET monitored = false WHERE id = $1").bind(id).execute(&s.db).await?;
     Ok(Redirect::to(&format!("/albums/{id}")).into_response())
@@ -1913,13 +1922,9 @@ async fn delete_song(_: User, State(s): State<AppState>, Path(id): Path<i64>) ->
 
 async fn toggle_monitor(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
     let artist: Option<i64> =
-        sqlx::query_scalar("UPDATE release_groups SET monitored = NOT monitored WHERE id = $1 RETURNING artist_id")
-            .bind(id)
-            .fetch_optional(&s.db)
-            .await?;
+        sqlx::query_scalar("UPDATE release_groups SET monitored = NOT monitored WHERE id = $1 RETURNING artist_id").bind(id).fetch_optional(&s.db).await?;
     Ok(Redirect::to(&artist.map_or("/artists".into(), |a| format!("/artists/{a}"))).into_response())
 }
-
 
 #[derive(Template)]
 #[template(path = "library.html")]
@@ -2294,9 +2299,7 @@ pub async fn match_files(db: &PgPool) -> Result<(), sqlx::Error> {
 // shortcut: fingerprints are kept when a file changes at the same path (retagging must not refingerprint);
 // clear `fingerprint` on size change if replaced audio ever matters. fpcalc runs one file at a time.
 async fn identify(db: &PgPool) -> anyhow::Result<()> {
-    let todo: Vec<(i64, String)> = sqlx::query_as("SELECT id, path FROM files WHERE fingerprint IS NULL ORDER BY path")
-        .fetch_all(db)
-        .await?;
+    let todo: Vec<(i64, String)> = sqlx::query_as("SELECT id, path FROM files WHERE fingerprint IS NULL ORDER BY path").fetch_all(db).await?;
     for (id, path) in todo {
         let (duration, fp) = match acoustid::fingerprint(&path).await {
             Ok(r) => r,
@@ -2307,12 +2310,7 @@ async fn identify(db: &PgPool) -> anyhow::Result<()> {
                 (0, String::new())
             }
         };
-        sqlx::query("UPDATE files SET duration = $2, fingerprint = $3 WHERE id = $1")
-            .bind(id)
-            .bind(duration)
-            .bind(fp)
-            .execute(db)
-            .await?;
+        sqlx::query("UPDATE files SET duration = $2, fingerprint = $3 WHERE id = $1").bind(id).bind(duration).bind(fp).execute(db).await?;
     }
     let Some(key) = setting(db, "acoustid.key").await?.filter(|k| !k.is_empty()) else { return Ok(()) };
     let todo: Vec<(i64, String, i32, String)> = sqlx::query_as(
@@ -2327,12 +2325,7 @@ async fn identify(db: &PgPool) -> anyhow::Result<()> {
             tracing::warn!("AcoustID rejected {path}: {reason}");
             (0.0, vec![])
         });
-        sqlx::query("UPDATE files SET acoustid_score = $2, acoustid_release_groups = $3 WHERE id = $1")
-            .bind(id)
-            .bind(score)
-            .bind(groups)
-            .execute(db)
-            .await?;
+        sqlx::query("UPDATE files SET acoustid_score = $2, acoustid_release_groups = $3 WHERE id = $1").bind(id).bind(score).bind(groups).execute(db).await?;
     }
     match_files(db).await?;
     Ok(())
@@ -2415,17 +2408,23 @@ async fn scan(db: &PgPool, root: std::path::PathBuf) -> anyhow::Result<usize> {
     let (found, unread) = tokio::task::spawn_blocking(move || {
         let mut out = Vec::new();
         let unread = walk(&root, &mut out).with_context(|| format!("reading {}", root.display()))?;
-        let found = out.into_iter().map(|(p, size, fmt)| {
-            let t = read_tags(p.as_ref());
-            (p, size, fmt, t)
-        }).collect::<Vec<_>>();
+        let found = out
+            .into_iter()
+            .map(|(p, size, fmt)| {
+                let t = read_tags(p.as_ref());
+                (p, size, fmt, t)
+            })
+            .collect::<Vec<_>>();
         anyhow::Ok((found, unread))
     })
     .await??;
     let n = found.len();
     if n == 0 {
         let known: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM files WHERE seen_at < $1)").bind(started).fetch_one(db).await?;
-        anyhow::ensure!(!known, "no audio files found, but the library had some. Nothing was changed; check that the music folder is mounted and its path is right");
+        anyhow::ensure!(
+            !known,
+            "no audio files found, but the library had some. Nothing was changed; check that the music folder is mounted and its path is right"
+        );
     }
     let (mut path, mut size, mut format) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
     let (mut artist, mut album_artist, mut album, mut title) = (vec![], vec![], vec![], vec![]);
@@ -2847,10 +2846,7 @@ async fn review(user: User, State(s): State<AppState>, Query(only): Query<Scope>
     let scope = scope_view(&s.db, only).await?;
     let rows = review_rows(&s.db, only).await?;
     let artist_ids: Vec<i64> = rows.iter().flat_map(|r| r.artist_ids.iter().copied()).collect();
-    let artists = sqlx::query_as("SELECT id, name FROM artists WHERE id = ANY($1) ORDER BY sort_name")
-        .bind(&artist_ids)
-        .fetch_all(&s.db)
-        .await?;
+    let artists = sqlx::query_as("SELECT id, name FROM artists WHERE id = ANY($1) ORDER BY sort_name").bind(&artist_ids).fetch_all(&s.db).await?;
     let albums = sqlx::query_as(
         "SELECT artist_id, id, title || coalesce(' (' || nullif(left(first_release_date, 4), '') || ')', '')
                 || coalesce(' · ' || primary_type, '')
@@ -2896,7 +2892,13 @@ pub(crate) async fn record_review(db: &PgPool, file: i64, album: Option<i64>) ->
     Ok(done.rows_affected() == 1)
 }
 
-async fn decide(_: User, headers: axum::http::HeaderMap, State(s): State<AppState>, Path(id): Path<i64>, Form(f): Form<DecideForm>) -> Result<Response, AppError> {
+async fn decide(
+    _: User,
+    headers: axum::http::HeaderMap,
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+    Form(f): Form<DecideForm>,
+) -> Result<Response, AppError> {
     match (f.action.as_str(), f.album) {
         ("accept", Some(rg)) => record_review(&s.db, id, Some(rg)).await?,
         ("skip", _) => record_review(&s.db, id, None).await?,
@@ -2964,15 +2966,13 @@ async fn apply_all(db: &PgPool, only: Scope) -> anyhow::Result<()> {
 /// Records what `apply_one` did to a file. Marks it as seen, so a scan that started before the move keeps the row.
 async fn save_applied(db: &PgPool, r: &PreviewRow) -> Result<(), sqlx::Error> {
     let tag = |k: &str| r.tags.iter().find(|t| t.0 == k).map(|t| t.2.clone());
-    sqlx::query(
-        "UPDATE files SET path = $2, album_artist = coalesce($3, album_artist), album = coalesce($4, album), seen_at = now() WHERE path = $1",
-    )
-    .bind(&r.from)
-    .bind(r.to.as_ref().unwrap_or(&r.from))
-    .bind(tag("Album artist"))
-    .bind(tag("Album"))
-    .execute(db)
-    .await?;
+    sqlx::query("UPDATE files SET path = $2, album_artist = coalesce($3, album_artist), album = coalesce($4, album), seen_at = now() WHERE path = $1")
+        .bind(&r.from)
+        .bind(r.to.as_ref().unwrap_or(&r.from))
+        .bind(tag("Album artist"))
+        .bind(tag("Album"))
+        .execute(db)
+        .await?;
     Ok(())
 }
 
@@ -3076,9 +3076,8 @@ fn save_swapped(tf: &lofty::file::TaggedFile, path: &std::path::Path) -> anyhow:
         tf.save_to_path(tmp, WriteOptions::default()).context("writing tags")?;
         std::fs::File::open(tmp)?.sync_all().context("writing to disk")?;
         // lofty's Ogg writer silently drops everything after a page it can't parse.
-        let saved = Probe::open(tmp)
-            .and_then(|p| p.set_file_type(tf.file_type()).read())
-            .context("The song was left as it was: it can't be read with the new tags")?;
+        let saved =
+            Probe::open(tmp).and_then(|p| p.set_file_type(tf.file_type()).read()).context("The song was left as it was: it can't be read with the new tags")?;
         anyhow::ensure!(
             saved.properties().duration() + std::time::Duration::from_secs(1) >= tf.properties().duration(),
             "The song was left as it was: saving its tags would cut off part of the audio"
@@ -3118,9 +3117,7 @@ pub(crate) mod tests {
     fn library_polls_only_the_scan_status() {
         use askama::Template;
         let scan = |scanning| super::ScanStatus { last_scan: "Done.".into(), scanning, formats: vec![], tagged: (1, 1, 1, 1) };
-        let page = |scanning| {
-            super::LibraryPage { user: None, path: "/m".into(), scan: scan(scanning), suggestions: 1 }.render().unwrap()
-        };
+        let page = |scanning| super::LibraryPage { user: None, path: "/m".into(), scan: scan(scanning), suggestions: 1 }.render().unwrap();
         let polled = scan(true).render().unwrap();
         assert!(polled.starts_with(r#"<div class="block" hx-get="/library/scan" hx-trigger="every 3s" hx-swap="outerHTML">"#));
         // Swapping the suggestions would reset the user's choices and repeat slow lookups.
@@ -3245,7 +3242,9 @@ pub(crate) mod tests {
     #[test]
     fn resolve_needs_one_exact_key() {
         use super::{mb::Artist, resolve};
-        let a = |id: &str, key: &str| (key.to_string(), Artist { id: id.into(), name: key.into(), sort_name: key.into(), disambiguation: String::new(), country: None, image: None });
+        let a = |id: &str, key: &str| {
+            (key.to_string(), Artist { id: id.into(), name: key.into(), sort_name: key.into(), disambiguation: String::new(), country: None, image: None })
+        };
         let (c, g) = resolve("acdc", vec![a("1", "acdctribute"), a("2", "acdc")]);
         assert_eq!((c.map(|x| x.id), g.is_none()), (Some("2".into()), true));
         let (c, g) = resolve("nirvana", vec![a("1", "nirvana"), a("2", "nirvana")]);
@@ -3258,9 +3257,24 @@ pub(crate) mod tests {
     #[test]
     fn merge_tracks_pairs_by_recording_then_position() {
         use super::{TrackFile, mb::Track};
-        let t = |n: i32, rec: &str| Track { disc: 1, position: n, title: format!("t{n}"), recording_id: rec.into(), length_ms: (n == 2).then_some(61_400), format: None };
+        let t = |n: i32, rec: &str| Track {
+            disc: 1,
+            position: n,
+            title: format!("t{n}"),
+            recording_id: rec.into(),
+            length_ms: (n == 2).then_some(61_400),
+            format: None,
+        };
         let f = |n: Option<i32>, rec: Option<&str>, p: &str| TrackFile {
-            id: 0, release_group_id: None, disc: None, track: n, title: None, format: "flac".into(), path: p.into(), mb_recording_id: rec.map(Into::into), duration: Some(200),
+            id: 0,
+            release_group_id: None,
+            disc: None,
+            track: n,
+            title: None,
+            format: "flac".into(),
+            path: p.into(),
+            mb_recording_id: rec.map(Into::into),
+            duration: Some(200),
         };
         let rows = super::merge_tracks(
             vec![t(1, "a"), t(2, "b"), t(3, "c")],
@@ -3332,7 +3346,11 @@ pub(crate) mod tests {
     /// Writes an ID3v2 tag into a minimal WAV, then reads it back.
     #[test]
     fn read_tags_from_wav() {
-        use lofty::{config::WriteOptions, prelude::*, tag::{Tag, TagType}};
+        use lofty::{
+            config::WriteOptions,
+            prelude::*,
+            tag::{Tag, TagType},
+        };
         let p = std::env::temp_dir().join(format!("zuppa-tags-{}.wav", std::process::id()));
         write_wav(&p);
 
@@ -3622,12 +3640,7 @@ pub(crate) mod tests {
         id3.extend(std::fs::read(&p).unwrap());
         std::fs::write(&p, id3).unwrap();
 
-        let row = super::PreviewRow {
-            from: p.to_str().unwrap().into(),
-            to: None,
-            tags: vec![("Album", String::new(), "B".into())],
-            confidence: 1.0,
-        };
+        let row = super::PreviewRow { from: p.to_str().unwrap().into(), to: None, tags: vec![("Album", String::new(), "B".into())], confidence: 1.0 };
         super::apply_one(&row).unwrap();
         use lofty::{file::TaggedFileExt, prelude::*};
         let f = lofty::read_from_path(&p).unwrap();
@@ -3731,17 +3744,34 @@ mod slug_tests {
     /// Artist and album ids of a new artist and album; `custom` applies to both.
     async fn add_album(db: &PgPool, monitored: bool, custom: bool, fetched: bool) -> (i64, i64) {
         let artist: i64 = sqlx::query_scalar("INSERT INTO artists (mbid, name, sort_name, custom, refreshed_at) VALUES ($1, 'A', 'A', $2, now()) RETURNING id")
-            .bind(Uuid::new_v4()).bind(custom).fetch_one(db).await.unwrap();
+            .bind(Uuid::new_v4())
+            .bind(custom)
+            .fetch_one(db)
+            .await
+            .unwrap();
         let album = sqlx::query_scalar(
             "INSERT INTO release_groups (mbid, artist_id, title, monitored, custom, tracks_fetched) VALUES ($1, $2, 'B', $3, $4, $5) RETURNING id",
         )
-        .bind(Uuid::new_v4()).bind(artist).bind(monitored).bind(custom).bind(fetched).fetch_one(db).await.unwrap();
+        .bind(Uuid::new_v4())
+        .bind(artist)
+        .bind(monitored)
+        .bind(custom)
+        .bind(fetched)
+        .fetch_one(db)
+        .await
+        .unwrap();
         (artist, album)
     }
 
     async fn add_track(db: &PgPool, album: i64, position: i32, title: &str, custom: bool) {
         sqlx::query("INSERT INTO tracks (release_group_id, disc, position, title, recording_id, custom) VALUES ($1, 1, $2, $3, '', $4)")
-            .bind(album).bind(position).bind(title).bind(custom).execute(db).await.unwrap();
+            .bind(album)
+            .bind(position)
+            .bind(title)
+            .bind(custom)
+            .execute(db)
+            .await
+            .unwrap();
     }
 
     async fn titles(db: &PgPool, album: i64) -> Vec<String> {
@@ -3764,7 +3794,8 @@ mod slug_tests {
         add_track(&db, id, 2, "Mine", true).await;
         store_tracklist(&db, id, &[vinyl_track("New")]).await.unwrap();
         assert_eq!(titles(&db, id).await, ["New", "Mine"]);
-        let format: Option<String> = sqlx::query_scalar("SELECT format FROM tracks WHERE release_group_id = $1 AND position = 1").bind(id).fetch_one(&db).await.unwrap();
+        let format: Option<String> =
+            sqlx::query_scalar("SELECT format FROM tracks WHERE release_group_id = $1 AND position = 1").bind(id).fetch_one(&db).await.unwrap();
         assert_eq!(format.as_deref(), Some("12\" Vinyl"));
         assert!(fetched(&db, id).await);
     }
@@ -3850,7 +3881,12 @@ mod slug_tests {
                 "INSERT INTO files (path, size, format, album_artist, album, title, track, release_group_id, manual_release_group_id, match_confidence)
                  VALUES ($1, 1, 'mp3', 'A', 'B', 'T', $2, $3, $3, 1.0)",
             )
-            .bind(old(i).to_str().unwrap()).bind(i).bind(album).execute(&db).await.unwrap();
+            .bind(old(i).to_str().unwrap())
+            .bind(i)
+            .bind(album)
+            .execute(&db)
+            .await
+            .unwrap();
         }
         let user = User { username: "u".into() };
         let request = apply(user, State(AppState { db: db.clone() }), Query(Scope::default()));
@@ -3863,7 +3899,11 @@ mod slug_tests {
         let mut saved = 0i64;
         for _ in 0..100 {
             saved = sqlx::query_scalar("SELECT count(*) FROM files WHERE starts_with(path, $1) AND manual_release_group_id = $2")
-                .bind(root.join("A").to_str().unwrap()).bind(album).fetch_one(&db).await.unwrap();
+                .bind(root.join("A").to_str().unwrap())
+                .bind(album)
+                .fetch_one(&db)
+                .await
+                .unwrap();
             if saved == i64::from(FILES) {
                 break;
             }
@@ -3876,7 +3916,11 @@ mod slug_tests {
 
     async fn add_file(db: &PgPool, album: i64) {
         sqlx::query("INSERT INTO files (path, size, format, release_group_id) VALUES ($1, 1, 'mp3', $2)")
-            .bind(format!("/m/{album}.mp3")).bind(album).execute(db).await.unwrap();
+            .bind(format!("/m/{album}.mp3"))
+            .bind(album)
+            .execute(db)
+            .await
+            .unwrap();
     }
 
     #[sqlx::test]
@@ -3908,8 +3952,16 @@ mod slug_tests {
         };
         let mut kept = vec![key("artists", "artist", custom_artist).await, key("release_groups", "cover", custom_album).await, "cover:picked".to_owned()];
         let gone = [key("artists", "artist", artist).await, key("release_groups", "cover", album).await];
-        for (k, data, manual) in [(&kept[0], None, false), (&kept[1], None, false), (&kept[2], Some(b"x"), true), (&gone[0], Some(b"x"), false), (&gone[1], None, false)] {
-            sqlx::query("INSERT INTO images (key, data, manual) VALUES ($1, $2, $3)").bind(k).bind(data.map(|d| d.to_vec())).bind(manual).execute(&db).await.unwrap();
+        for (k, data, manual) in
+            [(&kept[0], None, false), (&kept[1], None, false), (&kept[2], Some(b"x"), true), (&gone[0], Some(b"x"), false), (&gone[1], None, false)]
+        {
+            sqlx::query("INSERT INTO images (key, data, manual) VALUES ($1, $2, $3)")
+                .bind(k)
+                .bind(data.map(|d| d.to_vec()))
+                .bind(manual)
+                .execute(&db)
+                .await
+                .unwrap();
         }
 
         mark_outdated(&db).await.unwrap();

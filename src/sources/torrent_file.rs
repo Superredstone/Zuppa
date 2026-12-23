@@ -63,8 +63,7 @@ async fn fetch(link: &str) -> anyhow::Result<Resolved> {
 
 /// The v1 hash if there is one, else the v2 one.
 fn magnet_hash(url: &Url) -> Option<String> {
-    let topics: Vec<String> =
-        url.query_pairs().filter(|(k, _)| k == "xt" || k.starts_with("xt.")).map(|(_, v)| v.to_ascii_lowercase()).collect();
+    let topics: Vec<String> = url.query_pairs().filter(|(k, _)| k == "xt" || k.starts_with("xt.")).map(|(_, v)| v.to_ascii_lowercase()).collect();
     let is_hex = |h: &str, len: usize| h.len() == len && h.bytes().all(|b| b.is_ascii_hexdigit());
     let v1 = topics.iter().filter_map(|t| t.strip_prefix("urn:btih:")).find_map(|h| match h.len() {
         32 => Some(hex(&data_encoding::BASE32.decode(h.to_ascii_uppercase().as_bytes()).ok()?)),

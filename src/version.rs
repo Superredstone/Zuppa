@@ -33,11 +33,8 @@ pub fn behind() -> u32 {
 pub fn start(db: sqlx::PgPool) {
     let Some(commit) = COMMIT.filter(|c| c.len() >= 7) else { return };
     tokio::spawn(async move {
-        let http = reqwest::Client::builder()
-            .user_agent(concat!("Zuppa/", env!("CARGO_PKG_VERSION")))
-            .timeout(Duration::from_secs(20))
-            .build()
-            .expect("http client");
+        let http =
+            reqwest::Client::builder().user_agent(concat!("Zuppa/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(20)).build().expect("http client");
         let mut last: Option<std::time::Instant> = None;
         // Wakes every minute so turning checks back on takes effect soon; fetches at most every 6h.
         loop {
@@ -91,10 +88,8 @@ async fn image_config(http: &reqwest::Client, tag: &str) -> anyhow::Result<Value
 }
 
 fn outdated(config: &Value, commit: &str) -> anyhow::Result<u32> {
-    let published = config["config"]["Labels"]["org.opencontainers.image.revision"]
-        .as_str()
-        .filter(|r| !r.is_empty())
-        .context("published image has no revision label")?;
+    let published =
+        config["config"]["Labels"]["org.opencontainers.image.revision"].as_str().filter(|r| !r.is_empty()).context("published image has no revision label")?;
     Ok((published != commit) as u32)
 }
 

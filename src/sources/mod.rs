@@ -6,8 +6,8 @@ pub mod torznab;
 use anyhow::{Context, bail};
 use qbittorrent::{Qbit, Torrent, link_rows, unneeded_tags};
 use slskd::Slskd;
-use std::collections::HashMap;
 use sqlx::PgPool;
+use std::collections::HashMap;
 use torrent_file::Resolved;
 
 /// A `download_clients` row. To add a kind (e.g. slskd): extend the migration's CHECK, `KINDS`, and the matches below.
@@ -101,14 +101,9 @@ impl Client {
             }
             Client::Slskd(c) => {
                 let rows: Vec<(i64, String)> =
-                    sqlx::query_as("SELECT id, link FROM downloads WHERE client_id = $1 AND link LIKE 'slskd:%'")
-                        .bind(client_id)
-                        .fetch_all(db)
-                        .await?;
-                let wanted: HashMap<_, _> = rows
-                    .iter()
-                    .filter_map(|(id, l)| slskd::parse_link(l).map(|(_, u, d)| ((u.to_owned(), d.to_owned()), *id)))
-                    .collect();
+                    sqlx::query_as("SELECT id, link FROM downloads WHERE client_id = $1 AND link LIKE 'slskd:%'").bind(client_id).fetch_all(db).await?;
+                let wanted: HashMap<_, _> =
+                    rows.iter().filter_map(|(id, l)| slskd::parse_link(l).map(|(_, u, d)| ((u.to_owned(), d.to_owned()), *id))).collect();
                 c.items(&wanted).await
             }
         }
@@ -171,10 +166,7 @@ impl Client {
 
 /// (id, hash) of the torrents sent to this client, or to one since removed from Zuppa (it may be this one, added again).
 async fn torrent_rows(db: &PgPool, client_id: i64) -> sqlx::Result<Vec<(i64, String)>> {
-    sqlx::query_as("SELECT id, hash FROM downloads WHERE (client_id = $1 OR client_id IS NULL) AND link NOT LIKE 'slskd:%'")
-        .bind(client_id)
-        .fetch_all(db)
-        .await
+    sqlx::query_as("SELECT id, hash FROM downloads WHERE (client_id = $1 OR client_id IS NULL) AND link NOT LIKE 'slskd:%'").bind(client_id).fetch_all(db).await
 }
 
 #[cfg(test)]

@@ -128,11 +128,7 @@ async fn prune(db: &PgPool) -> Result<(), sqlx::Error> {
 }
 
 pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/logs", get(page))
-        .route("/logs/list", get(list))
-        .route("/logs/days", post(save_days))
-        .route("/logs/clear", post(clear))
+    Router::new().route("/logs", get(page)).route("/logs/list", get(list)).route("/logs/days", post(save_days)).route("/logs/clear", post(clear))
 }
 
 #[derive(Deserialize, Default)]

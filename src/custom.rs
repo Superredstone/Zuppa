@@ -16,7 +16,7 @@ use crate::{
     AppError, AppState,
     auth::User,
     library::{TYPES, cached_tracklist, clock, image_error, insert_artist, match_files, move_image, review_below},
-    metadata::{self, skyhook, musicbrainz as mb},
+    metadata::{self, musicbrainz as mb, skyhook},
     render,
 };
 
@@ -103,13 +103,11 @@ pub(crate) struct ArtistForm {
 /// The checked name; `except` is the artist being edited (0 for a new one).
 async fn check_artist<'a>(db: &PgPool, except: i64, f: &'a ArtistForm) -> anyhow::Result<&'a str> {
     let Some(name) = required(&f.name) else { return refuse("Enter a name.") };
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM artists WHERE id <> $2 AND norm_name(name) = norm_name($1) AND norm_name($1) <> '')",
-    )
-    .bind(name)
-    .bind(except)
-    .fetch_one(db)
-    .await?;
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM artists WHERE id <> $2 AND norm_name(name) = norm_name($1) AND norm_name($1) <> '')")
+        .bind(name)
+        .bind(except)
+        .fetch_one(db)
+        .await?;
     if exists { refuse("An artist with this name is already in your library.") } else { Ok(name) }
 }
 
@@ -253,8 +251,7 @@ pub(crate) async fn link_artist(db: &PgPool, id: i64, mbid: Uuid) -> anyhow::Res
     .await?;
     let Some(old) = old else { return refuse(NOT_CUSTOM) };
     move_image(&mut tx, "artist", old, mbid).await?;
-    let albums: Vec<(i64, Uuid)> =
-        sqlx::query_as("SELECT id, mbid FROM release_groups WHERE artist_id = $1 ORDER BY id").bind(id).fetch_all(&mut *tx).await?;
+    let albums: Vec<(i64, Uuid)> = sqlx::query_as("SELECT id, mbid FROM release_groups WHERE artist_id = $1 ORDER BY id").bind(id).fetch_all(&mut *tx).await?;
     // The official name may differ from the typed one.
     pin_files(&mut tx, &albums.iter().map(|a| a.0).collect::<Vec<_>>(), below).await?;
     let mut merged = Vec::new();

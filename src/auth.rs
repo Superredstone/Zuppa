@@ -12,7 +12,10 @@ use axum::{
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use serde::Deserialize;
-use std::{net::IpAddr, time::{Duration, Instant}};
+use std::{
+    net::IpAddr,
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 
 use crate::{AppError, AppState, render};
@@ -20,10 +23,7 @@ use crate::{AppError, AppState, render};
 const COOKIE: &str = "zuppa_session";
 
 pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/login", get(login_page).post(login))
-        .route("/logout", post(logout))
-        .route("/setup", get(setup_page).post(setup))
+    Router::new().route("/login", get(login_page).post(login)).route("/logout", post(logout)).route("/setup", get(setup_page).post(setup))
 }
 
 pub struct User {
@@ -35,10 +35,7 @@ impl FromRequestParts<AppState> for User {
 
     async fn from_request_parts(parts: &mut Parts, s: &AppState) -> Result<Self, Response> {
         let to_login = || Redirect::to("/login").into_response();
-        let token = CookieJar::from_headers(&parts.headers)
-            .get(COOKIE)
-            .and_then(|c| Uuid::parse_str(c.value()).ok())
-            .ok_or_else(to_login)?;
+        let token = CookieJar::from_headers(&parts.headers).get(COOKIE).and_then(|c| Uuid::parse_str(c.value()).ok()).ok_or_else(to_login)?;
         let row: Option<(String,)> = sqlx::query_as(
             "SELECT u.username FROM sessions s JOIN users u ON u.id = s.user_id
              WHERE s.token = $1 AND s.expires_at > now()",
@@ -66,9 +63,7 @@ struct Credentials {
 }
 
 async fn has_users(s: &AppState) -> Result<bool, AppError> {
-    Ok(sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)")
-        .fetch_one(&s.db)
-        .await?)
+    Ok(sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)").fetch_one(&s.db).await?)
 }
 
 async fn login_page(State(s): State<AppState>) -> Result<Response, AppError> {
@@ -87,10 +82,7 @@ async fn login(
 ) -> Result<Response, AppError> {
     let ip = client_ip(peer.ip(), &headers, *TRUST_PROXY);
     let row: Option<(i64, String)> =
-        sqlx::query_as("SELECT id, password_hash FROM users WHERE username = $1")
-            .bind(c.username.trim())
-            .fetch_optional(&s.db)
-            .await?;
+        sqlx::query_as("SELECT id, password_hash FROM users WHERE username = $1").bind(c.username.trim()).fetch_optional(&s.db).await?;
     let Some((user_id, hash)) = row else {
         return render(LoginPage { user: None, setup: false, error: Some("Wrong username or password.") });
     };
@@ -122,18 +114,13 @@ const ACCOUNT_MAX: u32 = 100;
 const ACCOUNT_WINDOW: Duration = Duration::from_secs(15 * 60);
 
 /// `TRUST_PROXY=true`: take the client IP from the reverse proxy's `X-Forwarded-For`.
-static TRUST_PROXY: std::sync::LazyLock<bool> =
-    std::sync::LazyLock::new(|| std::env::var("TRUST_PROXY").is_ok_and(|v| v == "true" || v == "1"));
+static TRUST_PROXY: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("TRUST_PROXY").is_ok_and(|v| v == "true" || v == "1"));
 
 /// After MAX_FAILS wrong passwords from one IP, refuse that IP for LOCKOUT after each further failure;
 /// after ACCOUNT_MAX recent failures from any IPs, refuse the account everywhere.
 fn locked(fails: &Fails, user_id: i64, ip: IpAddr, now: Instant) -> bool {
     let pair = fails.get(&(user_id, ip)).is_some_and(|&(n, last)| n >= MAX_FAILS && now.duration_since(last) < LOCKOUT);
-    let account: u32 = fails
-        .iter()
-        .filter(|((u, _), (_, last))| *u == user_id && now.duration_since(*last) < ACCOUNT_WINDOW)
-        .map(|(_, (n, _))| n)
-        .sum();
+    let account: u32 = fails.iter().filter(|((u, _), (_, last))| *u == user_id && now.duration_since(*last) < ACCOUNT_WINDOW).map(|(_, (n, _))| n).sum();
     pair || account >= ACCOUNT_MAX
 }
 
@@ -163,10 +150,7 @@ async fn start_session(s: &AppState, jar: CookieJar, user_id: i64, to: &str) -> 
         .execute(&s.db)
         .await?;
     // shortcut: browser-session cookie (no Max-Age); add one if users complain about re-login after closing the browser.
-    let cookie = Cookie::build((COOKIE, token.to_string()))
-        .http_only(true)
-        .same_site(SameSite::Lax)
-        .path("/");
+    let cookie = Cookie::build((COOKIE, token.to_string())).http_only(true).same_site(SameSite::Lax).path("/");
     Ok((jar.add(cookie), Redirect::to(to)).into_response())
 }
 
@@ -184,18 +168,10 @@ async fn setup_page(State(s): State<AppState>) -> Result<Response, AppError> {
     render(LoginPage { user: None, setup: true, error: None })
 }
 
-async fn setup(
-    State(s): State<AppState>,
-    jar: CookieJar,
-    Form(c): Form<Credentials>,
-) -> Result<Response, AppError> {
+async fn setup(State(s): State<AppState>, jar: CookieJar, Form(c): Form<Credentials>) -> Result<Response, AppError> {
     let username = c.username.trim().to_owned();
     if username.is_empty() || c.password.len() < 8 {
-        return render(LoginPage {
-            user: None,
-            setup: true,
-            error: Some("Username is required and the password needs at least 8 characters."),
-        });
+        return render(LoginPage { user: None, setup: true, error: Some("Username is required and the password needs at least 8 characters.") });
     }
     let hash = tokio::task::spawn_blocking(move || hash(&c.password)).await??;
     // Only creates the first user: once anyone exists this inserts nothing, even under a race.
@@ -214,14 +190,11 @@ async fn setup(
 }
 
 fn hash(password: &str) -> Result<String, argon2::password_hash::Error> {
-    Ok(Argon2::default()
-        .hash_password(password.as_bytes(), &SaltString::generate(&mut OsRng))?
-        .to_string())
+    Ok(Argon2::default().hash_password(password.as_bytes(), &SaltString::generate(&mut OsRng))?.to_string())
 }
 
 fn verify(password: &str, hash: &str) -> bool {
-    PasswordHash::new(hash)
-        .is_ok_and(|h| Argon2::default().verify_password(password.as_bytes(), &h).is_ok())
+    PasswordHash::new(hash).is_ok_and(|h| Argon2::default().verify_password(password.as_bytes(), &h).is_ok())
 }
 
 #[cfg(test)]

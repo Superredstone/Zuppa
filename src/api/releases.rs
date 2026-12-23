@@ -3,7 +3,10 @@ use super::*;
 use crate::{
     library,
     mcp::{Listed, listed_any, remember},
-    sources::{Outside, torznab::{Quality, Release}},
+    sources::{
+        Outside,
+        torznab::{Quality, Release},
+    },
 };
 
 /// Results per answer; `mcp` remembers the last 500, so several albums can be looked at before picking.
@@ -73,7 +76,14 @@ mod tests {
     use crate::sources::torznab::Format;
 
     fn release() -> Release {
-        Release { title: "A - Album [FLAC]".into(), link: "http://prowlarr/dl?apikey=secret".into(), size: 5_000_000_000, files: None, seeders: Some(3), indexer: Some("Nyaa".into()) }
+        Release {
+            title: "A - Album [FLAC]".into(),
+            link: "http://prowlarr/dl?apikey=secret".into(),
+            size: 5_000_000_000,
+            files: None,
+            seeders: Some(3),
+            indexer: Some("Nyaa".into()),
+        }
     }
 
     fn fixture() -> Quality {

@@ -91,10 +91,8 @@ async fn quality(db: &PgPool) -> Result<Option<Value>, Fail> {
     // Lidarr lists the best quality last.
     let mut items: Vec<_> = formats.iter().map(|f| (allowed.iter().position(|a| *a == f.id), f)).collect();
     items.sort_by_key(|(rank, _)| std::cmp::Reverse(rank.unwrap_or(usize::MAX)));
-    let items: Vec<Value> = items
-        .into_iter()
-        .map(|(rank, f)| json!({ "quality": { "id": f.id, "name": f.name }, "items": [], "allowed": rank.is_some() }))
-        .collect();
+    let items: Vec<Value> =
+        items.into_iter().map(|(rank, f)| json!({ "quality": { "id": f.id, "name": f.name }, "items": [], "allowed": rank.is_some() })).collect();
     Ok(Some(json!({
         "id": id, "name": name, "upgradeAllowed": until.is_some(), "cutoff": until.or(allowed.last().copied()).unwrap_or(0), "items": items,
         "minFormatScore": 0, "cutoffFormatScore": 0, "formatItems": [],
@@ -115,9 +113,8 @@ async fn metadata(db: &PgPool) -> Result<Value, Fail> {
     let has = |list: &str, t: &str| list.split(',').any(|x| x == t);
     let item = |i: usize, name: &str, allowed: bool| json!({ "id": i, "albumType": { "id": i, "name": name }, "allowed": allowed });
     let primary: Vec<_> = library::TYPES.iter().enumerate().map(|(i, t)| item(i, t, has(&types, t))).collect();
-    let secondary: Vec<_> = std::iter::once(item(0, "Studio", true))
-        .chain(library::SECONDARY_TYPES.iter().enumerate().map(|(i, t)| item(i + 1, t, !has(&exclude, t))))
-        .collect();
+    let secondary: Vec<_> =
+        std::iter::once(item(0, "Studio", true)).chain(library::SECONDARY_TYPES.iter().enumerate().map(|(i, t)| item(i + 1, t, !has(&exclude, t)))).collect();
     let official = json!({ "id": 0, "releaseStatus": { "id": 0, "name": "Official" }, "allowed": true });
     Ok(json!({ "id": ONLY, "name": "Standard", "primaryAlbumTypes": primary, "secondaryAlbumTypes": secondary, "releaseStatuses": [official] }))
 }

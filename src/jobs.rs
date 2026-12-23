@@ -19,10 +19,7 @@ pub async fn enqueue_once(db: &PgPool, kind: &str, payload: serde_json::Value) -
 }
 
 pub async fn is_active(db: &PgPool, kind: &str) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM jobs WHERE kind = $1 AND status IN ('queued', 'running'))")
-        .bind(kind)
-        .fetch_one(db)
-        .await
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM jobs WHERE kind = $1 AND status IN ('queued', 'running'))").bind(kind).fetch_one(db).await
 }
 
 /// Requeues jobs a previous process left running, then starts the worker loop.
