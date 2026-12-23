@@ -1632,14 +1632,26 @@ impl Source {
     }
 }
 
-/// Every enabled slskd client and indexer feed, plus problems to show (e.g. no indexer set up).
-async fn search_sources(db: &PgPool) -> anyhow::Result<(Vec<Source>, Vec<String>)> {
+/// Problem shown when tags leave nothing to search.
+pub(crate) const NO_FIT: &str = "No indexer fits this artist's tags; change the tags of the artist or of an indexer.";
+
+/// Every enabled slskd client and every indexer feed that serves the album's artist, plus problems to show (e.g. no
+/// indexer set up). An indexer with tags only serves artists sharing one.
+async fn search_sources(db: &PgPool, album: i64) -> anyhow::Result<(Vec<Source>, Vec<String>)> {
     use crate::sources::torznab;
     let mut sources: Vec<Source> = crate::sources::ClientRow::enabled(db).await?.into_iter().filter(|c| c.kind == "slskd").map(Source::Slskd).collect();
-    let indexers: Vec<_> = torznab::IndexerRow::all(db).await?.into_iter().filter(|i| i.enabled).collect();
+    let mut indexers: Vec<_> = torznab::IndexerRow::all(db).await?.into_iter().filter(|i| i.enabled).collect();
     let mut errors = Vec::new();
     if indexers.is_empty() && sources.is_empty() {
         errors.push("No indexer is set up; add one on the Indexers page.".into());
+    }
+    let tags: Vec<i64> = sqlx::query_scalar("SELECT t.tag_id FROM artist_tags t JOIN release_groups r ON r.artist_id = t.artist_id WHERE r.id = $1")
+        .bind(album)
+        .fetch_all(db)
+        .await?;
+    indexers.retain(|i| i.tags.is_empty() || i.tags.iter().any(|t| tags.contains(t)));
+    if errors.is_empty() && indexers.is_empty() && sources.is_empty() {
+        errors.push(NO_FIT.into());
     }
     for ix in indexers {
         let (found, err) = ix.feeds().await;
@@ -1665,7 +1677,7 @@ struct SearchResults {
 
 /// htmx fragment: the results table, with one row per source that loads that source's results.
 async fn interactive_search(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
-    let (sources, errors) = search_sources(&s.db).await?;
+    let (sources, errors) = search_sources(&s.db, id).await?;
     let sources = sources.iter().map(|x| x.label().to_owned()).collect();
     render(SearchResults { errors, sources, album_id: id })
 }
@@ -1690,7 +1702,7 @@ struct SourceQuery {
 /// htmx fragment: table rows for one source, so each shows up as soon as it answers.
 async fn search_source(_: User, State(s): State<AppState>, Path(id): Path<i64>, Query(q): Query<SourceQuery>) -> Result<Response, AppError> {
     let (artist, album) = album_names(&s.db, id).await?;
-    let Some(source) = search_sources(&s.db).await?.0.into_iter().nth(q.source) else {
+    let Some(source) = search_sources(&s.db, id).await?.0.into_iter().nth(q.source) else {
         return render(SearchRows {
             label: String::new(),
             error: Some("Indexers changed; search again.".into()),
@@ -1712,7 +1724,7 @@ async fn search_source(_: User, State(s): State<AppState>, Path(id): Path<i64>, 
 /// Searches every source for one album: (results best first, rejected last; errors to show).
 pub(crate) async fn search_album(db: &PgPool, id: i64) -> anyhow::Result<(Vec<(Result<i32, String>, crate::sources::torznab::Release)>, Vec<String>)> {
     let (artist, album) = album_names(db, id).await?;
-    let (sources, mut errors) = search_sources(db).await?;
+    let (sources, mut errors) = search_sources(db, id).await?;
     let query = format!("{artist} {album}");
     let mut jobs = tokio::task::JoinSet::new();
     for source in sources {
@@ -3763,6 +3775,54 @@ mod slug_tests {
         .await
         .unwrap();
         (artist, album)
+    }
+
+    /// Tags 1 (rock) and 2 (jazz), and an indexer for rock only.
+    async fn add_rock_indexer(db: &PgPool) {
+        sqlx::raw_sql(
+            "INSERT INTO tags (id, label) VALUES (1, 'rock'), (2, 'jazz');
+             INSERT INTO indexers (id, name, url) VALUES (1, 'rock', 'http://x/api');
+             INSERT INTO indexer_tags VALUES (1, 1);",
+        )
+        .execute(db)
+        .await
+        .unwrap();
+    }
+
+    async fn found_sources(db: &PgPool, album: i64) -> (Vec<String>, Vec<String>) {
+        let (sources, errors) = search_sources(db, album).await.unwrap();
+        (sources.iter().map(|s| s.label().to_owned()).collect(), errors)
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn tagged_indexers_serve_matching_artists(db: PgPool) {
+        let (artist, album) = add_album(&db, true, false, true).await;
+        add_rock_indexer(&db).await;
+        sqlx::raw_sql(
+            "INSERT INTO indexers (id, name, url, enabled) VALUES (2, 'open', 'http://x/api', true), (3, 'off', 'http://x/api', false);
+             INSERT INTO indexer_tags VALUES (3, 1);",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        for (tags, expected) in [(vec![], vec!["open"]), (vec![1], vec!["rock", "open"]), (vec![2], vec!["open"]), (vec![1, 2], vec!["rock", "open"])] {
+            crate::tags::set(&mut db.acquire().await.unwrap(), crate::tags::On::Artist, artist, &tags).await.unwrap();
+            let (sources, errors) = found_sources(&db, album).await;
+            assert_eq!((sources, errors.len()), (expected.iter().map(|s| s.to_string()).collect(), 0), "artist tags {tags:?}");
+        }
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn says_when_no_indexer_fits(db: PgPool) {
+        let (_, album) = add_album(&db, true, false, true).await;
+        let (sources, errors) = found_sources(&db, album).await;
+        assert!(sources.is_empty() && errors[0].starts_with("No indexer is set up"), "{errors:?}");
+        add_rock_indexer(&db).await;
+        assert_eq!(found_sources(&db, album).await, (vec![], vec![NO_FIT.to_string()]));
+        sqlx::query("INSERT INTO download_clients (kind, name, url) VALUES ('slskd', 'soulseek', 'http://x')").execute(&db).await.unwrap();
+        assert_eq!(found_sources(&db, album).await, (vec!["soulseek".to_string()], vec![]));
     }
 
     async fn add_track(db: &PgPool, album: i64, position: i32, title: &str, custom: bool) {
