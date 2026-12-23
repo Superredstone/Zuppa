@@ -220,7 +220,7 @@ fn missing_text(missing: &[(i32, i32)]) -> String {
 
 /// Incomplete albums among `ids`: (note, unchecked). Stored tracklists are compared like the album page;
 /// albums without one by their tag totals.
-async fn incomplete(db: &PgPool, ids: &[i64]) -> anyhow::Result<HashMap<i64, (String, bool)>> {
+pub(crate) async fn incomplete(db: &PgPool, ids: &[i64]) -> anyhow::Result<HashMap<i64, (String, bool)>> {
     use crate::library::{TagCheck, TrackFile, merge_tracks};
     use crate::metadata::musicbrainz::Track;
     let mut out = HashMap::new();
@@ -235,7 +235,8 @@ async fn incomplete(db: &PgPool, ids: &[i64]) -> anyhow::Result<HashMap<i64, (St
     type TrackRow = (i64, i32, i32, String, String, Option<i32>, Option<String>);
     let tracks: Vec<TrackRow> = sqlx::query_as(
         "SELECT t.release_group_id, t.disc, t.position, t.title, t.recording_id, t.length_ms, t.format FROM tracks t
-         JOIN release_groups r ON r.id = t.release_group_id WHERE r.tracks_fetched AND t.release_group_id = ANY($1)
+         JOIN release_groups r ON r.id = t.release_group_id WHERE t.release_group_id = ANY($1)
+           AND (r.tracks_fetched OR EXISTS (SELECT 1 FROM tracks o WHERE o.release_group_id = r.id AND NOT o.custom))
          ORDER BY t.disc, t.position",
     )
     .bind(ids)
@@ -455,8 +456,11 @@ async fn find(_: User, State(s): State<AppState>, Path(id): Path<i64>, Query(t):
 /// Incomplete tab: fetches and stores the album's tracklist now, then shows what it says.
 async fn check(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
     let mbid: String = sqlx::query_scalar("SELECT mbid::text FROM release_groups WHERE id = $1").bind(id).fetch_one(&s.db).await?;
-    let flash = Some(match crate::library::cached_tracklist(&s.db, id, &mbid).await {
-        Ok(_) => "Tracklist checked".into(),
+    let checked = crate::library::cached_tracklist(&s.db, id, &mbid).await;
+    let current: bool = sqlx::query_scalar("SELECT tracks_fetched FROM release_groups WHERE id = $1").bind(id).fetch_one(&s.db).await?;
+    let flash = Some(match checked {
+        Ok(_) if current => "Tracklist checked".into(),
+        Ok(_) => "Couldn't get a new tracklist, so the stored one is used".into(),
         Err(e) => format!("Couldn't get the tracklist: {e:#}"),
     });
     match items(&s.db, Some(id), "incomplete").await?.into_iter().next() {

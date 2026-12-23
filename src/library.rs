@@ -885,10 +885,17 @@ impl Drop for ClearRefresh {
     }
 }
 
+/// One run at a time: the hourly loop and Refresh all would double MusicBrainz's request rate.
+static REFRESH_RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Refreshes the artists that are due; does nothing if a run is going.
 async fn refresh_due(db: &PgPool) -> anyhow::Result<()> {
-    // One run at a time: the hourly loop and Refresh all would double MusicBrainz's request rate.
-    static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let Ok(_running) = RUNNING.try_lock() else { return Ok(()) };
+    let Ok(_running) = REFRESH_RUNNING.try_lock() else { return Ok(()) };
+    refresh_due_locked(db).await
+}
+
+/// `refresh_due` for callers that hold `REFRESH_RUNNING`.
+async fn refresh_due_locked(db: &PgPool) -> anyhow::Result<()> {
     let due: Vec<(Uuid, String)> = sqlx::query_as(
         "SELECT mbid, name FROM artists WHERE NOT custom AND (refreshed_at IS NULL OR refreshed_at < now() - interval '1 day') ORDER BY refreshed_at NULLS FIRST",
     )
@@ -2077,13 +2084,14 @@ pub(crate) fn tag_check(files: &[(Option<i32>, Option<i32>, Option<i32>)]) -> Ta
     if want > have { TagCheck::Short(have, want) } else { TagCheck::Complete }
 }
 
-/// Monitored albums with files and no stored tracklist, as (id, mbid, tag check).
+/// Monitored albums with files and no stored tracklist (an outdated one counts as stored), as (id, mbid, tag check).
 pub(crate) async fn unchecked_albums(db: &PgPool) -> Result<Vec<(i64, String, TagCheck)>, sqlx::Error> {
     type Ints = Vec<Option<i32>>;
     let rows: Vec<(i64, String, Ints, Ints, Ints)> = sqlx::query_as(
         "SELECT r.id, r.mbid::text, array_agg(f.disc), array_agg(f.track_total), array_agg(f.disc_total)
          FROM release_groups r JOIN files f ON f.release_group_id = r.id
-         WHERE r.monitored AND NOT r.tracks_fetched GROUP BY r.id",
+         WHERE r.monitored AND NOT r.tracks_fetched
+           AND NOT EXISTS (SELECT 1 FROM tracks t WHERE t.release_group_id = r.id AND NOT t.custom) GROUP BY r.id",
     )
     .fetch_all(db)
     .await?;
@@ -2157,7 +2165,14 @@ async fn fill_tracklists_now(db: &PgPool) {
 async fn mark_outdated(db: &PgPool) -> sqlx::Result<()> {
     let mut tx = db.begin().await?;
     sqlx::query("UPDATE artists SET refreshed_at = NULL WHERE NOT custom").execute(&mut *tx).await?;
-    sqlx::query("UPDATE release_groups SET tracks_fetched = false WHERE NOT custom").execute(&mut *tx).await?;
+    // Not the albums whose songs were all typed as the source had none: `store_tracklist` would replace those.
+    sqlx::query(
+        "UPDATE release_groups r SET tracks_fetched = false WHERE NOT custom
+           AND (EXISTS (SELECT 1 FROM tracks t WHERE t.release_group_id = r.id AND NOT t.custom)
+                OR NOT EXISTS (SELECT 1 FROM tracks t WHERE t.release_group_id = r.id))",
+    )
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "DELETE FROM images WHERE NOT manual AND key NOT IN (SELECT 'artist:' || mbid FROM artists WHERE custom
                                                              UNION ALL SELECT 'cover:' || mbid FROM release_groups WHERE custom)",
@@ -2190,15 +2205,13 @@ pub(crate) async fn start_refetch(db: &PgPool) -> sqlx::Result<()> {
     tokio::spawn(async move {
         let _clear = clear;
         // A run already going chose its artists or albums before they were marked: wait for it, then do the rest.
-        let pause = || tokio::time::sleep(std::time::Duration::from_secs(2));
-        while REFRESH_PROGRESS.lock().unwrap().is_some() {
-            pause().await;
-        }
-        if let Err(e) = refresh_due(&db).await {
+        let running = REFRESH_RUNNING.lock().await;
+        if let Err(e) = refresh_due_locked(&db).await {
             tracing::warn!("Artist refresh failed: {e:#}");
         }
+        drop(running);
         while filling_tracklists() {
-            pause().await;
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
         fill_tracklists_now(&db).await;
         write_images(db);
@@ -3765,5 +3778,32 @@ mod slug_tests {
         left.sort();
         kept.sort();
         assert_eq!(left, kept);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn mark_outdated_spares_typed_tracklists(db: PgPool) {
+        // The source had no tracklist for this official album, so the user typed it.
+        let (_, album) = add_album(&db, true, false, true).await;
+        add_track(&db, album, 1, "Typed", true).await;
+        mark_outdated(&db).await.unwrap();
+        assert!(fetched(&db, album).await);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn outdated_tracklists_still_count_as_checked(db: PgPool) {
+        let (_, outdated) = add_album(&db, true, false, false).await;
+        add_track(&db, outdated, 1, "One", false).await;
+        add_track(&db, outdated, 2, "Two", false).await;
+        let (_, missing) = add_album(&db, true, false, false).await;
+        for id in [outdated, missing] {
+            add_file(&db, id).await;
+        }
+        sqlx::query("UPDATE files SET disc = 1, track = 1").execute(&db).await.unwrap();
+        let unchecked: Vec<i64> = unchecked_albums(&db).await.unwrap().into_iter().map(|a| a.0).collect();
+        assert_eq!(unchecked, [missing]);
+        let incomplete = crate::wanted::incomplete(&db, &[outdated, missing]).await.unwrap();
+        assert_eq!(incomplete.keys().copied().collect::<Vec<_>>(), [outdated]);
     }
 }
