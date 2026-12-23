@@ -724,48 +724,72 @@ pub(crate) async fn add_official_album(db: &PgPool, artist: Uuid, mbid: Uuid, mo
         .fetch_optional(db)
         .await?;
     match_files(db).await?;
-    if new {
-        settle_roots(db, &[artist], None).await?;
-    }
     Ok((artist, album))
 }
 
-/// Puts newly added artists in `root`, or in the root folder holding most of their files (the first one when they
-/// have none), and gives them its profiles and tags. Its monitoring is only for the dialogs: an artist found by a
-/// scan must not start downloads by itself.
-/// Runs after `match_files`; files that match no album count by the artist ID or name in their tags.
+/// `settle_root` for each of `artists`, all or none.
 pub(crate) async fn settle_roots(db: &PgPool, artists: &[i64], root: Option<i64>) -> sqlx::Result<()> {
     let mut tx = db.begin().await?;
+    for &artist in artists {
+        settle_root(&mut tx, artist, root).await?;
+    }
+    tx.commit().await
+}
+
+/// Puts a newly added artist in `root`, or in the root folder holding most of its files (the first one when it
+/// has none), and gives it its profiles and tags, instead of the tags of the folder it was in. Its monitoring is only
+/// for the dialogs: an artist found by a scan must not start downloads by itself.
+/// Files not matched yet count when their tags name the artist, or when `match_files` would match them to its albums.
+async fn settle_root(tx: &mut sqlx::PgConnection, artist: i64, root: Option<i64>) -> sqlx::Result<()> {
     sqlx::query(
-        "UPDATE artists a SET root_folder_id = coalesce((SELECT id FROM root_folders WHERE id = $2),
-             (SELECT root_folder_of(f.path) FROM files f LEFT JOIN release_groups r ON r.id = f.release_group_id
-              WHERE r.artist_id = a.id OR (r.id IS NULL AND (f.mb_artist_id = a.mbid OR norm_name(coalesce(f.album_artist, f.artist)) = norm_name(a.name)))
-              GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT 1), root_folder_id)
-         WHERE id = ANY($1)",
+        "DELETE FROM artist_tags t USING artists a, root_folder_tags d
+         WHERE a.id = $1 AND t.artist_id = a.id AND d.root_folder_id = a.root_folder_id AND d.tag_id = t.tag_id",
     )
-    .bind(artists)
+    .bind(artist)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "WITH names AS (SELECT norm_name(n) AS name FROM artists, unnest(aliases || name || sort_name) n WHERE id = $1 AND norm_name(n) <> ''),
+              albums AS (SELECT mbid::text AS mbid, norm_name(title) AS title FROM release_groups WHERE artist_id = $1)
+         UPDATE artists a SET root_folder_id = coalesce((SELECT id FROM root_folders WHERE id = $2),
+             (SELECT root_folder_of(f.path) FROM files f LEFT JOIN release_groups r ON r.id = f.release_group_id
+              CROSS JOIN LATERAL (SELECT coalesce(f.album_artist, f.artist) AS artist) t
+              WHERE r.artist_id = $1 OR (r.id IS NULL AND (
+                  f.mb_artist_id = (SELECT mbid FROM artists WHERE id = $1)
+                  OR norm_name(t.artist) = (SELECT norm_name(name) FROM artists WHERE id = $1)
+                  OR lower(f.mb_release_group_id) IN (SELECT mbid FROM albums)
+                  OR (f.acoustid_score >= 0.5 AND f.acoustid_release_groups && ARRAY(SELECT mbid FROM albums))
+                  OR (norm_name(f.album) IN (SELECT title FROM albums)
+                      AND (norm_name(t.artist) IN (SELECT name FROM names)
+                           OR EXISTS (SELECT 1 FROM credit_names(t.artist) c WHERE norm_name(c) IN (SELECT name FROM names))))))
+              GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT 1), root_folder_id)
+         WHERE id = $1",
+    )
+    .bind(artist)
     .bind(root)
     .execute(&mut *tx)
     .await?;
     sqlx::query(
         "UPDATE artists a SET quality_profile_id = coalesce(d.quality_profile_id, a.quality_profile_id),
                 metadata_profile_id = coalesce(d.metadata_profile_id, a.metadata_profile_id)
-         FROM root_folders d WHERE d.id = a.root_folder_id AND a.id = ANY($1)",
+         FROM root_folders d WHERE d.id = a.root_folder_id AND a.id = $1",
     )
-    .bind(artists)
+    .bind(artist)
     .execute(&mut *tx)
     .await?;
     sqlx::query(
         "INSERT INTO artist_tags SELECT a.id, t.tag_id FROM artists a JOIN root_folder_tags t ON t.root_folder_id = a.root_folder_id
-         WHERE a.id = ANY($1) ON CONFLICT DO NOTHING",
+         WHERE a.id = $1 ON CONFLICT DO NOTHING",
     )
-    .bind(artists)
+    .bind(artist)
     .execute(&mut *tx)
     .await?;
-    tx.commit().await
+    Ok(())
 }
 
-/// Adds the artist and its albums unless already added; returns its id and whether it was new.
+/// Adds the artist and its albums unless already added; returns its id and whether it was missing when asked: also true
+/// when a scan adds it during the fetch, so that a user's add still applies its choices.
+/// The row comes with its root folder, profiles and tags (see `save_artist`); only a user's choice may change them later.
 /// Callers run `match_files` afterwards.
 pub(crate) async fn insert_artist(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, bool)> {
     if let Some(id) = sqlx::query_scalar::<_, i64>("SELECT id FROM artists WHERE mbid = $1").bind(mbid).fetch_optional(db).await? {
@@ -1003,12 +1027,19 @@ pub(crate) async fn refresh(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, u64
         g.first_release_date = metadata::release_group_date(db, &Uuid::parse_str(&g.id)?).await?;
     }
 
+    save_artist(db, mbid, a, groups).await
+}
+
+/// The part of `refresh` after the fetch. An artist that wasn't there gets its root folder in the same transaction:
+/// done later, that could replace what a user picked meanwhile.
+async fn save_artist(db: &PgPool, mbid: Uuid, a: mb::Artist, groups: Vec<mb::ReleaseGroup>) -> anyhow::Result<(i64, u64, u64)> {
     let mut tx = db.begin().await?;
-    let id: i64 = sqlx::query_scalar(
+    // xmax = 0 only on a fresh insert.
+    let (id, new): (i64, bool) = sqlx::query_as(
         "INSERT INTO artists (mbid, name, sort_name, disambiguation, aliases, refreshed_at) VALUES ($1, $2, $3, $4, $5, now())
          ON CONFLICT (mbid) DO UPDATE SET name = EXCLUDED.name, sort_name = EXCLUDED.sort_name,
              disambiguation = EXCLUDED.disambiguation, aliases = EXCLUDED.aliases, refreshed_at = now()
-         RETURNING id",
+         RETURNING id, xmax = 0",
     )
     .bind(mbid)
     .bind(&a.name)
@@ -1022,7 +1053,7 @@ pub(crate) async fn refresh(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, u64
         let gid = Uuid::parse_str(&g.id)?;
         keep.push(gid);
         adopt_custom(&mut tx, id, gid, &g.title, g.primary_type.as_deref().unwrap_or_default(), &g.first_release_date).await?;
-        // xmax = 0 only on a fresh insert. A group already held by another artist is left alone.
+        // A group already held by another artist is left alone.
         // A new album comes in monitored when the artist has monitor_new on and its metadata profile allows the album.
         let inserted: Option<bool> = sqlx::query_scalar(concat!(
             "INSERT INTO release_groups (mbid, artist_id, title, primary_type, first_release_date, secondary_types, monitored)
@@ -1056,6 +1087,9 @@ pub(crate) async fn refresh(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, u64
     .execute(&mut *tx)
     .await?
     .rows_affected();
+    if new {
+        settle_root(&mut tx, id, None).await?;
+    }
     tx.commit().await?;
     Ok((id, added, removed))
 }
@@ -1149,7 +1183,6 @@ async fn fill_dates_pass(db: &PgPool, artist_id: i64) -> anyhow::Result<()> {
 
 /// Ticked checkboxes arrive as repeated `mbid` fields.
 async fn bulk_add(_: User, State(s): State<AppState>, Form(f): Form<Vec<(String, String)>>) -> Result<Response, AppError> {
-    let mut added = Vec::new();
     for (k, v) in f {
         if k != "mbid" {
             continue;
@@ -1164,10 +1197,7 @@ async fn bulk_add(_: User, State(s): State<AppState>, Form(f): Form<Vec<(String,
         let Ok(mbid) = Uuid::parse_str(id) else { continue };
         // One bad artist must not stop the rest.
         match insert_artist(&s.db, mbid).await {
-            Ok((id, new)) => {
-                if new {
-                    added.push(id);
-                }
+            Ok(_) => {
                 if !tag.is_empty() {
                     sqlx::query("INSERT INTO ignored_artist_names SELECT norm_name($1) ON CONFLICT DO NOTHING").bind(tag).execute(&s.db).await?;
                 }
@@ -1176,7 +1206,6 @@ async fn bulk_add(_: User, State(s): State<AppState>, Form(f): Form<Vec<(String,
         }
     }
     match_files(&s.db).await?;
-    settle_roots(&s.db, &added, None).await?;
     Ok(Redirect::to("/artists").into_response())
 }
 
@@ -1253,23 +1282,20 @@ async fn lookup_artist(db: &PgPool, skyhook: bool, name: &str) -> Result<(Option
 async fn add_confident_artists(db: &PgPool) -> anyhow::Result<usize> {
     let names: Vec<(String, i64)> = sqlx::query_as(suggestions_sql!()).fetch_all(db).await?;
     let skyhook = metadata::use_skyhook(db).await?;
-    let mut added = Vec::new();
+    let mut added = 0;
     for (name, _) in names {
         let Some(a) = lookup_artist(db, skyhook, &name).await?.0 else { continue };
         let Ok(id) = Uuid::parse_str(&a.id) else { continue };
         // One failing artist must not stop the rest.
         match insert_artist(db, id).await {
-            Ok((id, true)) => added.push(id),
-            // Already there, maybe added by hand meanwhile: keep its folder and profiles.
-            Ok(_) => {}
+            Ok((_, new)) => added += usize::from(new),
             Err(e) => tracing::warn!("auto-adding {name}: {e:#}"),
         }
     }
-    if !added.is_empty() {
+    if added > 0 {
         match_files(db).await?;
-        settle_roots(db, &added, None).await?;
     }
-    Ok(added.len())
+    Ok(added)
 }
 
 /// Loaded by htmx a page at a time: one metadata search per name (MusicBrainz is throttled to 1/s).
@@ -2145,21 +2171,18 @@ async fn add_tagged_artists(db: &PgPool) -> anyhow::Result<usize> {
     )
     .fetch_all(db)
     .await?;
-    let mut added = Vec::new();
+    let mut added = 0;
     for id in ids {
         // One unknown or failing ID must not stop the rest.
         match insert_artist(db, id).await {
-            Ok((id, true)) => added.push(id),
-            // Already there, maybe added by hand meanwhile: keep its folder and profiles.
-            Ok(_) => {}
+            Ok((_, new)) => added += usize::from(new),
             Err(e) => tracing::warn!("adding tagged artist {id}: {e:#}"),
         }
     }
-    if !added.is_empty() {
+    if added > 0 {
         match_files(db).await?;
-        settle_roots(db, &added, None).await?;
     }
-    Ok(added.len())
+    Ok(added)
 }
 
 /// What an album's tag totals say about its completeness, before any tracklist is fetched.
@@ -4419,6 +4442,51 @@ mod slug_tests {
         assert!(!state().await[0].1, "an explicit pick wins");
         settle_roots(&db, &[without], Some(2)).await.unwrap();
         assert_eq!(state().await[2], (2, true, true, false));
+    }
+
+    /// A scan and a user add the same artist at once: `save_artist` is what each does after its fetch.
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn adding_during_a_scan_keeps_the_users_choices(db: PgPool) {
+        sqlx::raw_sql(
+            "INSERT INTO root_folders (id, name, path) VALUES (2, 'Two', '/two'), (3, 'Three', '/three');
+             INSERT INTO quality_profiles (id, name) VALUES (8, 'Eight'), (9, 'Nine');
+             UPDATE root_folders SET quality_profile_id = 8 WHERE id = 2; UPDATE root_folders SET quality_profile_id = 9 WHERE id = 3;
+             INSERT INTO tags (id, label) VALUES (8, 'two'), (9, 'three'); INSERT INTO root_folder_tags VALUES (2, 8), (3, 9);
+             INSERT INTO files (path, size, format, artist, album) VALUES ('/two/1', 1, 'mp3', 'Someone feat. Nick', 'Album'), ('/two/2', 1, 'mp3', 'Nick', 'Album'),
+                 ('/three/1', 1, 'mp3', 'Someone feat. Nick', 'Other'), ('/three/2', 1, 'mp3', 'Someone', 'Album'), ('/three/3', 1, 'mp3', 'Artist', 'Other')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let (mbid, album) = (Uuid::new_v4(), Uuid::new_v4());
+        let save = async || {
+            let artist = serde_json::json!({"id": mbid, "name": "Artist", "sort-name": "Artist", "aliases": [{"name": "Nick"}]});
+            let group = serde_json::json!({"id": album, "title": "Album", "primary-type": "Album"});
+            save_artist(&db, mbid, serde_json::from_value(artist).unwrap(), vec![serde_json::from_value(group).unwrap()]).await.unwrap().0
+        };
+        // (root folder, quality profile, tags, monitors new albums, monitored albums)
+        let state = async || -> (i64, i64, Vec<i64>, bool, i64) {
+            sqlx::query_as(
+                "SELECT root_folder_id, quality_profile_id, ARRAY(SELECT tag_id FROM artist_tags WHERE artist_id = a.id ORDER BY 1), monitor_new,
+                        (SELECT count(*) FROM release_groups WHERE artist_id = a.id AND monitored) FROM artists a",
+            )
+            .fetch_one(&db)
+            .await
+            .unwrap()
+        };
+        // The scan is first: the artist is in its folder at once, not when the scan ends.
+        let id = save().await;
+        assert_eq!(state().await, (2, 8, vec![8], false, 0));
+        // The user's add, which began before that, wins; the other folder's tags go.
+        assert_eq!(save().await, id);
+        let picked = Picked { root_folder: "3".into(), ..Default::default() };
+        settle_roots(&db, &[id], picked.root()).await.unwrap();
+        set_monitoring(&db, id, "all", true, &picked).await.unwrap();
+        assert_eq!(state().await, (3, 9, vec![9], true, 1));
+        // The user is first: the scan's fetch ends later and changes nothing.
+        assert_eq!(save().await, id);
+        assert_eq!(state().await, (3, 9, vec![9], true, 1));
     }
 
     #[sqlx::test]

@@ -209,13 +209,18 @@ pub(super) async fn insert(db: &PgPool, body: &Value, default: &str) -> Result<i
     }
     let tags = tag_ids(db, body, "tags").await?;
     let there: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM artists WHERE mbid = $1)").bind(adding.mbid).fetch_one(db).await?;
+    let refused = || Fail(bad("ForeignArtistId", "This artist has already been added."));
     if there {
-        return Err(Fail(bad("ForeignArtistId", "This artist has already been added.")));
+        return Err(refused());
     }
     let pool = db.clone();
     // Detached, so that a program hanging up can't stop it halfway.
     let id = library::detached(async move {
-        let (id, _) = library::add_official_artist(&pool, adding.mbid, &adding.option, adding.monitor_new, &chosen).await?;
+        let (id, new) = library::add_official_artist(&pool, adding.mbid, &adding.option, adding.monitor_new, &chosen).await?;
+        // Added by a scan since the check above: the choices were not applied, so say so.
+        if !new {
+            return Ok(None);
+        }
         if !adding.only.is_empty() {
             sqlx::query("UPDATE release_groups SET monitored = true WHERE artist_id = $1 AND mbid = ANY($2)")
                 .bind(id)
@@ -232,10 +237,10 @@ pub(super) async fn insert(db: &PgPool, body: &Value, default: &str) -> Result<i
         if adding.search {
             super::commands::search(pool.clone(), super::commands::missing_albums(&pool, id).await?);
         }
-        Ok(id)
+        Ok(Some(id))
     })
     .await?;
-    Ok(id)
+    id.ok_or_else(refused)
 }
 
 async fn add(State(s): State<AppState>, Body(body): Body) -> Answer {
