@@ -72,6 +72,12 @@ fn refuse<T>(why: &'static str) -> anyhow::Result<T> {
     Err(Refused(why).into())
 }
 
+/// Turns the metadata source's 404 for an artist into a refusal: the id is wrong, not the source.
+pub(crate) fn unknown_artist(e: anyhow::Error) -> anyhow::Error {
+    let missing = e.chain().filter_map(|c| c.downcast_ref::<reqwest::Error>()).any(|r| r.status() == Some(reqwest::StatusCode::NOT_FOUND));
+    if missing { Refused("The online music database has no artist with this MusicBrainz ID.").into() } else { e }
+}
+
 /// Answers a form: the page to go to, or the refusal shown inside the dialog.
 fn answer(r: anyhow::Result<String>) -> Result<Response, AppError> {
     match r {
@@ -207,6 +213,7 @@ pub(crate) async fn link_artist(db: &PgPool, id: i64, mbid: Uuid) -> anyhow::Res
     }
     let official = match insert_artist(db, mbid).await {
         Ok((official, _)) => official,
+        Err(e) if e.is::<Refused>() => return Err(e),
         Err(e) => {
             tracing::warn!("linking to artist {mbid}: {e:#}");
             return Err(e.context(Refused(UNAVAILABLE)));
@@ -561,6 +568,16 @@ pub(crate) async fn delete_song(db: &PgPool, album: i64, at: (i32, i32)) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unknown_artist_is_refused_but_an_outage_is_not() {
+        let answered = |status: u16| {
+            let res = axum::http::Response::builder().status(status).body("").unwrap();
+            anyhow::Error::from(reqwest::Response::from(res).error_for_status().unwrap_err())
+        };
+        assert!(unknown_artist(answered(404)).is::<Refused>());
+        assert!(unknown_artist(answered(503)).is::<reqwest::Error>());
+    }
 
     /// The dialog shows the friendly text, while the cause still tells the REST API what failed.
     #[test]

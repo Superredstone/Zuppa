@@ -78,7 +78,7 @@ Failure has a `code` for programs and a `message` for people:
 
 | Status | Code | When |
 |---|---|---|
-| 400 | `invalid_request` | Bad JSON or arguments, or something Zuppa refuses to do |
+| 400 | `invalid_request` | Bad JSON or arguments (including an `artist_mbid` that doesn't exist), or something Zuppa refuses to do |
 | 401 | `unauthorized` | Missing, unknown or expired key |
 | 403 | `read_only` | A read-only key on an endpoint that changes something |
 | 404 | `not_found` | Unknown endpoint or version, or nothing has the artist, album, download or file id in the address |

@@ -702,7 +702,7 @@ pub(crate) async fn insert_artist(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i6
     {
         return Ok((id, false));
     }
-    let (id, ..) = refresh(db, mbid).await?;
+    let (id, ..) = refresh(db, mbid).await.map_err(crate::custom::unknown_artist)?;
     tokio::spawn(fill_dates(db.clone(), id));
     Ok((id, true))
 }
