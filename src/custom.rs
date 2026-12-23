@@ -254,6 +254,10 @@ pub(crate) async fn link_artist(db: &PgPool, id: i64, mbid: Uuid) -> anyhow::Res
     .fetch_optional(&mut *tx)
     .await?;
     let Some(old) = old else { return refuse(NOT_CUSTOM) };
+    // A new one takes the custom artist's folder, profiles and tags, not those it was added with.
+    if new {
+        sqlx::query("DELETE FROM artist_tags WHERE artist_id = $1").bind(official).execute(&mut *tx).await?;
+    }
     move_image(&mut tx, "artist", old, mbid).await?;
     let albums: Vec<(i64, Uuid)> = sqlx::query_as("SELECT id, mbid FROM release_groups WHERE artist_id = $1 ORDER BY id").bind(id).fetch_all(&mut *tx).await?;
     // The official name may differ from the typed one.
