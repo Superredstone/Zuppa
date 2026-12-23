@@ -28,8 +28,9 @@ macro_rules! suggestions_sql {
         "SELECT min(c) AS name, count(DISTINCT f.id) FROM files f
      CROSS JOIN LATERAL credit_names(coalesce(f.album_artist, f.artist)) c
      WHERE f.release_group_id IS NULL
-       AND NOT EXISTS (SELECT 1 FROM artists a WHERE norm_name(a.name) = norm_name(coalesce(f.album_artist, f.artist))
-                          OR norm_name(a.name) IN (SELECT norm_name(x) FROM credit_names(coalesce(f.album_artist, f.artist)) x))
+       AND norm_name(coalesce(f.album_artist, f.artist)) NOT IN (SELECT norm_name(name) FROM artists UNION SELECT norm_name(sort_name) FROM artists)
+       AND NOT EXISTS (SELECT 1 FROM credit_names(coalesce(f.album_artist, f.artist)) x
+                       WHERE norm_name(x) IN (SELECT norm_name(name) FROM artists UNION SELECT norm_name(sort_name) FROM artists))
        AND norm_name(c) NOT IN (SELECT key FROM ignored_artist_names)
      GROUP BY norm_name(c) ORDER BY count(DISTINCT f.id) DESC, name"
     };
@@ -75,6 +76,7 @@ pub fn routes() -> Router<AppState> {
         .route("/library/apply", post(apply))
         .route("/library/review", get(review))
         .route("/library/review/albums", get(review_albums))
+        .route("/library/review/artists", get(review_artists).post(review_add_artist))
         .route("/library/review/{id}", post(decide))
 }
 
@@ -2347,7 +2349,8 @@ pub async fn ensure_root(db: &PgPool) -> Result<(), sqlx::Error> {
 
 /// Links files to added albums: MusicBrainz release-group ID in the tags (confidence 1.0),
 /// else an AcoustID result on that album (confidence = AcoustID score, at least 0.5),
-/// else the same album artist and album title ignoring case, accents and punctuation (0.8).
+/// else the same album artist and album title ignoring case, accents and punctuation (0.8),
+/// where the artist's sort name (often the Latin spelling) counts if no artist has that name.
 /// Recomputed from stored data, so adding an artist or rescanning both pick up new matches.
 // shortcut: a file whose AcoustID recording is on several added albums (album + compilation), or a name match
 // against two albums of the same normalized title, gets one of them at random; the review queue will settle those.
@@ -2379,6 +2382,16 @@ pub async fn match_files(db: &PgPool) -> Result<(), sqlx::Error> {
            AND lower(regexp_replace(unaccent(f.album), '[^[:alnum:]]+', '', 'g')) = lower(regexp_replace(unaccent(r.title), '[^[:alnum:]]+', '', 'g'))
            AND (norm_name(a.name) = norm_name(coalesce(f.album_artist, f.artist))
                 OR norm_name(a.name) IN (SELECT norm_name(x) FROM credit_names(coalesce(f.album_artist, f.artist)) x))",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE files f SET release_group_id = r.id, match_confidence = 0.8
+         FROM release_groups r JOIN artists a ON a.id = r.artist_id
+         WHERE f.release_group_id IS NULL AND norm_name(a.sort_name) <> ''
+           AND norm_name(f.album) = norm_name(r.title)
+           AND (norm_name(a.sort_name) = norm_name(coalesce(f.album_artist, f.artist))
+                OR norm_name(a.sort_name) IN (SELECT norm_name(x) FROM credit_names(coalesce(f.album_artist, f.artist)) x))",
     )
     .execute(&mut *tx)
     .await?;
@@ -2851,7 +2864,7 @@ struct ReviewRow {
     file_artist: Option<String>,
     file_album: Option<String>,
     title: Option<String>,
-    /// None for unmatched files; then the artists are found by tag name or credited names, if added.
+    /// None for unmatched files; then the artists are found by tag name or credited names (or sort name), if added.
     release_group_id: Option<i64>,
     artist_ids: Vec<i64>,
     match_confidence: Option<f32>,
@@ -2881,6 +2894,8 @@ struct ReviewPage {
     /// (artist id, release group id, "title (year)") for the album pickers.
     albums: Vec<(i64, i64, String)>,
     scope: Option<ScopeView>,
+    default_types: String,
+    default_exclude: String,
 }
 
 /// Files whose match is unsure or missing, waiting for a decision. An artist's include the unmatched ones credited to them.
@@ -2895,7 +2910,9 @@ async fn review_rows(db: &PgPool, scope: Scope) -> Result<Vec<ReviewRow>, sqlx::
                             WHERE norm_name(x.name) = norm_name(coalesce(f.album_artist, f.artist))
                                -- a comma in the name (\"Earth, Wind & Fire\") is split by credit_names, so look for the whole name
                                OR (x.name LIKE '%,%' AND strpos(lower(coalesce(f.album_artist, f.artist)), lower(x.name)) > 0)
-                               OR (norm_name(x.name) IN (SELECT norm_name(c) FROM credit_names(coalesce(f.album_artist, f.artist)) c)
+                               OR (norm_name(x.sort_name) = norm_name(coalesce(f.album_artist, f.artist)) AND norm_name(x.sort_name) <> '')
+                               OR ((norm_name(x.name) IN (SELECT norm_name(c) FROM credit_names(coalesce(f.album_artist, f.artist)) c)
+                                    OR norm_name(x.sort_name) IN (SELECT norm_name(c) FROM credit_names(coalesce(f.album_artist, f.artist)) c))
                                    -- but not a piece of such a name found above (\"Earth\")
                                    AND NOT EXISTS (SELECT 1 FROM artists y WHERE y.name LIKE '%,%'
                                                      AND strpos(lower(coalesce(f.album_artist, f.artist)), lower(y.name)) > 0
@@ -2974,7 +2991,57 @@ async fn review(user: User, State(s): State<AppState>, Query(only): Query<Scope>
     .bind(&artist_ids)
     .fetch_all(&s.db)
     .await?;
-    render(ReviewPage { user: Some(user), rows, artists, albums, scope })
+    let (default_types, default_exclude) = default_filter(&s.db).await?;
+    render(ReviewPage { user: Some(user), rows, artists, albums, scope, default_types, default_exclude })
+}
+
+#[derive(Template)]
+#[template(path = "review_artists.html")]
+struct ReviewArtists {
+    q: String,
+    results: Vec<mb::Artist>,
+    /// MusicBrainz ids of the results that are in Zuppa already.
+    added: Vec<String>,
+}
+
+/// htmx fragment: official artists for the Review page's "Add the artist" dialog.
+async fn review_artists(_: User, State(s): State<AppState>, Query(f): Query<SearchQuery>) -> Result<Response, AppError> {
+    let q = f.q.trim().to_owned();
+    if q.is_empty() {
+        return Ok(image_error("Enter a name."));
+    }
+    let results = match metadata::search_artists(&s.db, &q).await {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!("searching artists to add: {e:#}");
+            return Ok(image_error("The search failed. Try again later."));
+        }
+    };
+    let ids: Vec<&str> = results.iter().map(|r| r.id.as_str()).collect();
+    let added = sqlx::query_scalar("SELECT mbid::text FROM artists WHERE mbid::text = ANY($1)").bind(ids).fetch_all(&s.db).await?;
+    render(ReviewArtists { q, results, added })
+}
+
+#[derive(Deserialize)]
+struct ReviewTag {
+    /// The artist tag the search started from.
+    #[serde(default)]
+    tag: String,
+}
+
+/// Adds an artist picked on the Review page and goes back there.
+async fn review_add_artist(
+    _: User,
+    State(s): State<AppState>,
+    Query(only): Query<Scope>,
+    Query(t): Query<ReviewTag>,
+    Form(f): Form<AddForm>,
+) -> Result<Response, AppError> {
+    add_official_artist(&s.db, f.mbid, &f.monitor, f.monitor_new.is_some(), f.filter.parse()).await?;
+    // The official name may differ from the tag, which would keep it suggested (see `bulk_add`).
+    sqlx::query("INSERT INTO ignored_artist_names SELECT norm_name($1) WHERE norm_name($1) <> '' ON CONFLICT DO NOTHING").bind(&t.tag).execute(&s.db).await?;
+    let query = scope_view(&s.db, &only).await?.map(|v| v.query).unwrap_or_default();
+    Ok(Redirect::to(&format!("/library/review{query}")).into_response())
 }
 
 #[derive(Deserialize)]
@@ -4217,6 +4284,62 @@ mod slug_tests {
         assert_eq!(pinned().await, [] as [i64; 0]);
         assert_eq!(send(ids[0], album, Scope::default()).await, 200);
         assert_eq!(pinned().await, ids[..3]);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn files_match_by_sort_name(db: PgPool) {
+        let mut albums = Vec::new();
+        // The last one is really called what the first one sorts as.
+        for (name, sort) in [("マキシマム", "Maximum"), ("David Bowie", "Bowie, David"), ("ホルモン", "Hormone"), ("Hormone", "Hormone"), ("!!!", "!!!")]
+        {
+            let (artist, album) = add_album(&db, true, false, true).await;
+            sqlx::query("UPDATE artists SET name = $2, sort_name = $3 WHERE id = $1").bind(artist).bind(name).bind(sort).execute(&db).await.unwrap();
+            albums.push((artist, album));
+        }
+        let file = async |artist: &str, album: &str| -> i64 {
+            sqlx::query_scalar("INSERT INTO files (path, size, format, artist, album) VALUES ($1 || $2, 1, 'mp3', $1, $2) RETURNING id")
+                .bind(artist)
+                .bind(album)
+                .fetch_one(&db)
+                .await
+                .unwrap()
+        };
+        let (latin, feat) = (file("MAXIMUM", "b").await, file("Maximum feat. Someone", "B").await);
+        let (sorted, real) = (file("Bowie, David", "B").await, file("Hormone", "B").await);
+        let (other_title, unknown) = (file("Maximum", "C").await, file("Nobody", "B").await);
+        match_files(&db).await.unwrap();
+        let matched = async |id: i64| -> (Option<i64>, Option<f32>) {
+            sqlx::query_as("SELECT release_group_id, match_confidence FROM files WHERE id = $1").bind(id).fetch_one(&db).await.unwrap()
+        };
+        assert_eq!(matched(latin).await, (Some(albums[0].1), Some(0.8)));
+        assert_eq!(matched(feat).await.0, Some(albums[0].1));
+        assert_eq!(matched(sorted).await.0, Some(albums[1].1));
+        assert_eq!(matched(real).await.0, Some(albums[3].1));
+        assert_eq!(matched(other_title).await.0, None);
+        assert_eq!(matched(unknown).await.0, None);
+        // The unmatched one lists the artist's albums, and the artist isn't suggested again.
+        let rows = review_rows(&db, Scope::default()).await.unwrap();
+        assert_eq!(rows.iter().find(|r| r.id == other_title).unwrap().artist_ids, [albums[0].0]);
+        let suggested: Vec<(String, i64)> = sqlx::query_as(suggestions_sql!()).fetch_all(&db).await.unwrap();
+        assert_eq!(suggested, [("Nobody".to_owned(), 1)]);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn adding_from_review_goes_back_there(db: PgPool) {
+        // Already added, so nothing is fetched and its monitoring stays.
+        let (artist, album) = add_album(&db, false, false, true).await;
+        let mbid: Uuid = sqlx::query_scalar("SELECT mbid FROM artists WHERE id = $1").bind(artist).fetch_one(&db).await.unwrap();
+        let form =
+            AddForm { mbid, monitor: "all".into(), monitor_new: None, filter: FilterForm { filter: None, types: String::new(), exclude: String::new() } };
+        let only = Scope { artist: Some(artist), ..Default::default() };
+        let state = State(AppState { db: db.clone() });
+        let res =
+            review_add_artist(User { username: "t".into() }, state, Query(only), Query(ReviewTag { tag: "Other Name".into() }), Form(form)).await.ok().unwrap();
+        assert_eq!(res.headers()["location"], format!("/library/review?artist={artist}"));
+        assert!(!sqlx::query_scalar::<_, bool>("SELECT monitored FROM release_groups WHERE id = $1").bind(album).fetch_one(&db).await.unwrap());
+        assert_eq!(sqlx::query_scalar::<_, String>("SELECT key FROM ignored_artist_names").fetch_all(&db).await.unwrap(), ["othername"]);
     }
 
     #[test]

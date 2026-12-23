@@ -1,0 +1,20 @@
+{% if results.is_empty() %}
+<p class="has-text-grey">No artists found for “{{ q }}”.</p>
+{% endif %}
+{% for r in results %}
+<article class="media">
+  <figure class="media-left"><p class="image is-64x64"><img class="is-rounded" data-src="/artists/photo/{{ r.id }}" alt=""></p></figure>
+  <div class="media-content">
+    <p><strong>{{ r.name }}</strong>{% if let Some(c) = r.country %} <span class="tag">{{ c }}</span>{% endif %}</p>
+    <p class="is-size-7 has-text-grey">{{ r.disambiguation }}</p>
+  </div>
+  <div class="media-right">
+    {% if added.contains(&r.id) %}
+    <span class="tag is-success">Added</span>
+    {% else %}
+    <button type="button" class="button is-small is-primary" aria-label="Add {{ r.name }}{% if !r.disambiguation.is_empty() %} ({{ r.disambiguation }}){% endif %}" onclick="addArtist(this)"
+      data-title="Add artist" data-submit="Add artist" data-name="{{ r.name }}" data-mbid="{{ r.id }}" data-monitor-new="true"><span class="icon"><i class="fas fa-plus"></i></span><span>Add</span></button>
+    {% endif %}
+  </div>
+</article>
+{% endfor %}

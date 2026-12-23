@@ -59,7 +59,7 @@
               {% if r.group().is_some() %}<div class="control is-hidden"><button type="button" class="button is-small confirm-all" title="Confirm every file here with the same folder and album tag" disabled hx-post="/library/review/{{ r.id }}{% if let Some(s) = scope %}{{ s.query }}{% endif %}" hx-vals='{"action": "accept_all"}' hx-confirm="Confirm all?" hx-disabled-elt="this"><span class="icon"><i class="fas fa-check-double"></i></span><span></span></button></div>{% endif %}
               <div class="control"><button class="button is-small" name="action" value="skip" formnovalidate><span class="icon"><i class="fas fa-ban"></i></span><span>Skip</span></button></div>
             </div>
-            {% if r.artist_ids.is_empty() %}<p class="help">Artist not in Zuppa yet? <a href="/artists{% if let Some(v) = r.file_artist %}?q={{ v|urlencode }}{% endif %}">Add the artist</a> first, then come back.</p>{% endif %}
+            {% if r.artist_ids.is_empty() %}<p class="help">Artist not in Zuppa yet? <a href="/artists{% if let Some(v) = r.file_artist %}?q={{ v|urlencode }}{% endif %}" data-tag="{% if let Some(v) = r.file_artist %}{{ v }}{% endif %}" onclick="return findArtist(this)">Add the artist</a> first.</p>{% endif %}
           </form>
         </td>
       </tr>
@@ -67,6 +67,42 @@
     </tbody>
   </table>
 </div>
+<div class="modal" id="add-artist" role="dialog" aria-modal="true" aria-labelledby="add-artist-title">
+  <div class="modal-background"></div>
+  <div class="modal-card">
+    <header class="modal-card-head"><p class="modal-card-title" id="add-artist-title">Add the artist</p><button type="button" class="delete" aria-label="Close"></button></header>
+    <section class="modal-card-body">
+      <p class="mb-4">Adding an artist reloads this page: albums you picked but didn't confirm are cleared.</p>
+      <form class="field has-addons" id="add-artist-search" hx-get="/library/review/artists" hx-target="#add-artist-results" hx-indicator="#add-artist-loading" hx-sync="this:replace">
+        <div class="control is-expanded has-icons-left"><input class="input" type="search" name="q" aria-label="Artist name" required autocomplete="off"><span class="icon is-left"><i class="fas fa-magnifying-glass"></i></span></div>
+        <div class="control"><button class="button is-primary">Search</button></div>
+      </form>
+      <progress id="add-artist-loading" class="progress is-small is-primary htmx-indicator" aria-label="Loading"></progress>
+      <div id="add-artist-results" aria-live="polite"></div>
+    </section>
+    <footer class="modal-card-foot buttons is-justify-content-flex-end"><button type="button" class="button" data-close>Cancel</button></footer>
+  </div>
+</div>
+{% include "monitor_modal.html" %}
+<script>
+// "Add the artist": searches for the file's artist tag, then asks what to monitor.
+let artistTag = '';
+function findArtist(link) {
+  const form = document.getElementById('add-artist-search');
+  artistTag = form.elements.q.value = link.dataset.tag;
+  document.getElementById('add-artist-results').replaceChildren();
+  document.getElementById('add-artist').classList.add('is-active');
+  form.elements.q.focus();
+  if (artistTag) form.requestSubmit();
+  return false;
+}
+function addArtist(button) {
+  const query = new URLSearchParams(location.search); // keeps the page's artist or album filter
+  query.set('tag', artistTag);
+  button.dataset.action = '/library/review/artists?' + query;
+  askMonitor(button);
+}
+</script>
 {% endif %}
 <script>
 // Searchable album picker: the text box filters the file's own artists and htmx adds the other artists' albums below;
@@ -85,7 +121,7 @@ const countAll = () => {
   }
 };
 if (rows) new MutationObserver(countAll).observe(rows, { childList: true });
-for (const combo of document.querySelectorAll('.combo')) {
+for (const combo of document.querySelectorAll('tbody .combo')) {
   const [hidden, input] = combo.querySelectorAll('input');
   const more = combo.querySelector('.combo-more'), empty = combo.querySelector('.combo-empty'), hint = combo.querySelector('.combo-hint');
   const own = [...combo.querySelectorAll('[data-id]')];
