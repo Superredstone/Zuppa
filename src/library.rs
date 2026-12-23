@@ -114,7 +114,7 @@ struct ArtistsPage {
     q: String,
     artists: Vec<ArtistRow>,
     chips: Vec<Chip>,
-    /// Tags in use, for the filter's dropdown.
+    /// Every tag, for the filter's dropdown.
     types: Vec<String>,
     results: Vec<mb::Artist>,
     albums: Vec<mb::AlbumHit>,
@@ -189,13 +189,12 @@ async fn artists(user: User, State(s): State<AppState>, Query(sq): Query<SearchQ
     }
     let (default_types, default_exclude) = default_filter(&s.db).await?;
     let chips = chips(&[("monitored", "Monitored"), ("unmonitored", "Not monitored"), ("missing", "Missing albums")], artists.iter().map(ArtistRow::cats));
-    let types: std::collections::BTreeSet<String> = artists.iter().flat_map(|a| a.tags.iter().cloned()).collect();
     render(ArtistsPage {
         user: Some(user),
         q,
         artists,
         chips,
-        types: types.into_iter().collect(),
+        types: sqlx::query_scalar("SELECT label FROM tags ORDER BY label").fetch_all(&s.db).await?,
         results,
         albums,
         album_search,
@@ -3825,6 +3824,19 @@ mod slug_tests {
             let (sources, errors) = found_sources(&db, album).await;
             assert_eq!((sources, errors.len()), (expected.iter().map(|s| s.to_string()).collect(), 0), "artist tags {tags:?}");
         }
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn artists_page_filters_by_every_tag(db: PgPool) {
+        let (artist, _) = add_album(&db, true, false, true).await;
+        add_rock_indexer(&db).await;
+        crate::tags::set(&mut db.acquire().await.unwrap(), crate::tags::On::Artist, artist, &[1]).await.unwrap();
+        let query = Query(SearchQuery { q: String::new(), kind: String::new() });
+        let Ok(res) = artists(User { username: "u".into() }, State(AppState { db }), query).await else { panic!("the page failed") };
+        let page = String::from_utf8(axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
+        // Jazz is on no artist yet.
+        assert!(page.contains("<option>jazz</option><option>rock</option>") && page.contains(r#"data-types="rock""#));
     }
 
     #[sqlx::test]
