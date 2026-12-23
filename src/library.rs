@@ -84,6 +84,8 @@ struct ArtistRow {
     monitored: i64,
     /// Monitored, released albums without files.
     missing: i64,
+    /// Labels.
+    tags: Vec<String>,
 }
 
 impl ArtistRow {
@@ -112,7 +114,7 @@ struct ArtistsPage {
     q: String,
     artists: Vec<ArtistRow>,
     chips: Vec<Chip>,
-    /// Only albums have types.
+    /// Tags in use, for the filter's dropdown.
     types: Vec<String>,
     results: Vec<mb::Artist>,
     albums: Vec<mb::AlbumHit>,
@@ -165,7 +167,8 @@ async fn artists(user: User, State(s): State<AppState>, Query(sq): Query<SearchQ
     let artists: Vec<ArtistRow> = sqlx::query_as(
         "SELECT a.id, a.mbid::text AS mbid, a.name, a.disambiguation, count(r.id) AS albums, count(r.id) FILTER (WHERE r.monitored) AS monitored,
                 count(r.id) FILTER (WHERE r.monitored AND r.first_release_date <> '' AND r.first_release_date <= to_char(now(), 'YYYY-MM-DD')
-                    AND NOT EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id)) AS missing
+                    AND NOT EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id)) AS missing,
+                ARRAY(SELECT t.label FROM tags t JOIN artist_tags x ON x.tag_id = t.id WHERE x.artist_id = a.id ORDER BY t.label) AS tags
          FROM artists a LEFT JOIN release_groups r ON r.artist_id = a.id
          GROUP BY a.id ORDER BY a.sort_name",
     )
@@ -186,12 +189,13 @@ async fn artists(user: User, State(s): State<AppState>, Query(sq): Query<SearchQ
     }
     let (default_types, default_exclude) = default_filter(&s.db).await?;
     let chips = chips(&[("monitored", "Monitored"), ("unmonitored", "Not monitored"), ("missing", "Missing albums")], artists.iter().map(ArtistRow::cats));
+    let types: std::collections::BTreeSet<String> = artists.iter().flat_map(|a| a.tags.iter().cloned()).collect();
     render(ArtistsPage {
         user: Some(user),
         q,
         artists,
         chips,
-        types: Vec::new(),
+        types: types.into_iter().collect(),
         results,
         albums,
         album_search,
@@ -1293,6 +1297,14 @@ struct ArtistPage {
     to_review: usize,
     has_files: bool,
     source: &'static str,
+    /// (id, label, on this artist)
+    tags: Vec<(i64, String, bool)>,
+}
+
+impl ArtistPage {
+    fn own_tags(&self) -> Vec<&str> {
+        self.tags.iter().filter(|t| t.2).map(|t| t.1.as_str()).collect()
+    }
 }
 
 #[derive(Deserialize)]
@@ -1389,6 +1401,7 @@ async fn artist(user: User, State(s): State<AppState>, Path(id): Path<String>, Q
     let types = types.into_iter().cloned().collect();
     let to_review = review_rows(&s.db, Scope { artist: Some(id), ..Default::default() }).await?.len();
     let has_files = albums.iter().any(|a| a.files > 0);
+    let own_tags: Vec<i64> = sqlx::query_scalar("SELECT tag_id FROM artist_tags WHERE artist_id = $1").bind(id).fetch_all(&s.db).await?;
     render(ArtistPage {
         user: Some(user),
         id,
@@ -1412,6 +1425,7 @@ async fn artist(user: User, State(s): State<AppState>, Path(id): Path<String>, Q
         to_review,
         has_files,
         source: metadata::source_name(&s.db).await?,
+        tags: crate::tags::choices(&s.db, &own_tags).await?,
     })
 }
 

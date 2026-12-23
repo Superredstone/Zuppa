@@ -11,9 +11,11 @@
   <div class="media-content">
     <h1 class="title">{{ name }}{% if custom %} <span class="tag">Custom</span>{% endif %}</h1>
         <p class="subtitle is-6 has-text-grey">{{ disambiguation }}{% if monitored > 0 || monitor_new %}{% if !disambiguation.is_empty() %}<span class="mx-2">·</span>{% endif %}<span class="has-text-success is-size-7 has-text-weight-semibold"><span class="icon is-small mr-1"><i class="fas fa-eye"></i></span>{{ monitored }} of {{ albums.len() }} monitored{% if monitor_new %}, new albums too{% endif %}{% if own_filter %}, own release types{% endif %}</span>{% else %}&nbsp;{% endif %}</p>
+    {% let own_tags = self.own_tags() %}{% if !own_tags.is_empty() %}<div class="tags">{% for label in own_tags %}<span class="tag"><span class="icon"><i class="fas fa-tag"></i></span><span>{{ label }}</span></span>{% endfor %}</div>{% endif %}
     <div class="buttons">
     {% if !albums.is_empty() %}<form method="post" action="/search?artist={{ id }}"><button class="button is-small mb-0"><span class="icon"><i class="fas fa-bolt"></i></span><span>Search wanted albums</span></button></form>{% endif %}
     <button class="button is-small mb-0" onclick="askMonitor(this)" data-action="/artists/{{ id }}/monitor" data-title="Monitoring" data-submit="Apply" data-name="{{ name }}" data-monitor="{{ monitor_option }}" data-monitor-new="{{ monitor_new }}" {% if own_filter %}data-types="{{ monitor_types }}" data-exclude="{{ exclude_secondary }}"{% endif %}><span class="icon"><i class="fas fa-eye"></i></span><span>Monitor…</span></button>
+    <button type="button" class="button is-small mb-0" data-modal="artist-tags"><span class="icon"><i class="fas fa-tags"></i></span><span>Tags…</span></button>
     <button type="button" class="button is-small mb-0" data-modal="custom-album"><span class="icon"><i class="fas fa-plus"></i></span><span>Add custom album</span></button>
     {% if !custom %}<form method="post" action="/artists/{{ id }}/refresh"><button class="button is-small mb-0" title="Fetch new albums and updated details"><span class="icon"><i class="fas fa-rotate"></i></span><span>Refresh</span></button></form>{% endif %}
     <button class="button is-small mb-0" hx-get="/artists/{{ id }}/photos" hx-target="#photo-slot" hx-indicator="this"><span class="icon"><i class="fas fa-image"></i></span><span>Change photo</span></button>
@@ -31,7 +33,7 @@
 {% endif %}
 
 <div class="level mb-4">
-  <div class="level-left is-flex-shrink-1">{% if !albums.is_empty() %}{% let noun = "albums" %}{% let total = albums.len() %}{% include "list_filter.html" %}{% endif %}</div>
+  <div class="level-left is-flex-shrink-1">{% if !albums.is_empty() %}{% let noun = "albums" %}{% let type_noun = "types" %}{% let total = albums.len() %}{% include "list_filter.html" %}{% endif %}</div>
   {% if !albums.is_empty() %}<div class="level-right"><div class="buttons has-addons mb-0">
   <button class="button is-small mb-0 view-btn" data-view="cards" aria-label="Card view"><span class="icon"><i class="fas fa-grip"></i></span></button>
   <button class="button is-small mb-0 view-btn" data-view="list" aria-label="List view"><span class="icon"><i class="fas fa-list"></i></span></button>
@@ -107,6 +109,20 @@
   setAlbumView(saved === "list" ? "list" : "cards");
 </script>
 {% endif %}
+<div class="modal" id="artist-tags" role="dialog" aria-modal="true" aria-labelledby="artist-tags-title">
+  <div class="modal-background"></div>
+  <form class="modal-card" method="post" action="/artists/{{ id }}/tags">
+    <header class="modal-card-head"><p class="modal-card-title" id="artist-tags-title">Tags</p><button type="button" class="delete" aria-label="Close"></button></header>
+    <section class="modal-card-body">
+      <p class="mb-4">Indexers with tags are only searched for artists sharing one. These are not the tags inside your music files.</p>
+      {% let new_tags = "" %}{% include "tag_fields.html" %}
+    </section>
+    <footer class="modal-card-foot buttons is-justify-content-flex-end">
+      <button type="button" class="button" data-close>Cancel</button>
+      <button class="button is-primary">Save</button>
+    </footer>
+  </form>
+</div>
 <div class="modal" id="delete-modal">
   <div class="modal-background" onclick="closeDelete()"></div>
   <form class="modal-card" method="post" id="delete-form">
