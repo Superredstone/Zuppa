@@ -2,7 +2,7 @@
 use askama::Template;
 use axum::{
     Form, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     response::Response,
     routing::{get, post},
 };
@@ -19,6 +19,7 @@ use crate::{
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/settings/root-folders", get(page))
+        .route("/settings/root-folders/suggest", get(suggest))
         .route("/settings/root-folders/{id}", get(edit).post(save))
         .route("/settings/root-folders/{id}/delete", post(delete))
 }
@@ -143,6 +144,38 @@ async fn edit(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result
     })
 }
 
+#[derive(serde::Deserialize)]
+struct Typed {
+    path: String,
+}
+
+#[derive(Template)]
+#[template(path = "folder_suggestions.html")]
+struct Suggestions {
+    folders: Vec<String>,
+}
+
+async fn suggest(_: User, Query(typed): Query<Typed>) -> Result<Response, AppError> {
+    render(Suggestions { folders: matching_folders(typed.path.trim()) })
+}
+
+/// The first 100 folders whose path starts with what was typed, ignoring letter case in the last part. Hidden ones
+/// only show once their dot is typed; a folder that can't be read has none.
+fn matching_folders(typed: &str) -> Vec<String> {
+    let Some((parent, start)) = (if typed.is_empty() { "/" } else { typed }).rsplit_once('/') else { return Vec::new() };
+    if !parent.is_empty() && !parent.starts_with('/') {
+        return Vec::new();
+    }
+    let start = start.to_lowercase();
+    let Ok(entries) = std::fs::read_dir(format!("{parent}/")) else { return Vec::new() };
+    let mut names: Vec<String> = entries
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.to_lowercase().starts_with(&start) && (start.starts_with('.') || !n.starts_with('.')))
+        .collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names.into_iter().map(|n| format!("{parent}/{n}")).filter(|p| std::path::Path::new(p).is_dir()).take(100).collect()
+}
+
 async fn save(_: User, State(s): State<AppState>, Path(id): Path<i64>, Form(form): Form<Vec<(String, String)>>) -> Result<Response, AppError> {
     answer(store(&s.db, id, &form).await.map(|_| "/settings/root-folders".into()))
 }
@@ -265,6 +298,25 @@ mod tests {
 
     fn why<T: std::fmt::Debug>(r: anyhow::Result<T>) -> String {
         r.unwrap_err().downcast::<crate::custom::Refused>().unwrap().to_string()
+    }
+
+    #[test]
+    fn suggests_folders() {
+        let dir = std::env::temp_dir().join(format!("zuppa-root-suggest-{}", std::process::id()));
+        for name in ["Music/Rock", "movies", ".hidden"] {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+        }
+        std::fs::write(dir.join("mu.txt"), "").unwrap();
+        let d = dir.to_str().unwrap();
+        let found = |typed: &str| matching_folders(&format!("{d}{typed}")).iter().map(|p| p[d.len()..].to_owned()).collect::<Vec<_>>();
+        assert_eq!(found("/"), ["/movies", "/Music"]);
+        assert_eq!(found("/mu"), ["/Music"]);
+        assert_eq!(found("/Music/"), ["/Music/Rock"]);
+        assert_eq!(found("/.h"), ["/.hidden"]);
+        assert!(found("/missing/").is_empty());
+        assert!(matching_folders("src").is_empty() && matching_folders("src/").is_empty());
+        assert!(!matching_folders("").is_empty() && matching_folders("") == matching_folders("/"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[sqlx::test]
