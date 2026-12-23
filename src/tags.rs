@@ -8,10 +8,19 @@ use axum::{
 };
 use sqlx::{PgConnection, PgPool};
 
-use crate::{AppError, AppState, auth::User, render};
+use crate::{
+    AppError, AppState,
+    auth::User,
+    custom::{answer, refuse},
+    render,
+};
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/artists/{id}/tags", post(save_artist)).route("/settings/tags", get(page)).route("/settings/tags/{id}/delete", post(delete))
+    Router::new()
+        .route("/artists/{id}/tags", post(save_artist))
+        .route("/settings/tags", get(page))
+        .route("/settings/tags/{id}/rename", post(rename_tag))
+        .route("/settings/tags/{id}/delete", post(delete))
 }
 
 #[derive(Clone, Copy)]
@@ -93,15 +102,33 @@ async fn page(user: User, State(s): State<AppState>) -> Result<Response, AppErro
     render(TagsPage { user: Some(user), tags })
 }
 
-/// Deletes a tag nothing has; one given to something since the page loaded stays.
+/// Renames a tag; whether it exists. Another tag with this label is a unique violation.
+pub async fn rename(db: &PgPool, id: i64, label: &str) -> sqlx::Result<bool> {
+    let done = sqlx::query("UPDATE tags SET label = $2 WHERE id = $1").bind(id).bind(label).execute(db).await?;
+    Ok(done.rows_affected() > 0)
+}
+
+#[derive(serde::Deserialize)]
+struct RenameForm {
+    label: String,
+}
+
+async fn rename_tag(_: User, State(s): State<AppState>, Path(id): Path<i64>, Form(f): Form<RenameForm>) -> Result<Response, AppError> {
+    let label = f.label.trim().to_lowercase();
+    answer(if label.is_empty() {
+        refuse("Give the tag a name.")
+    } else {
+        match rename(&s.db, id, &label).await {
+            Ok(_) => Ok("/settings/tags".into()),
+            Err(sqlx::Error::Database(e)) if e.is_unique_violation() => refuse("Another tag has that name."),
+            Err(e) => Err(e.into()),
+        }
+    })
+}
+
+/// Deletes a tag, also from the artists and indexers that have it.
 async fn delete(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
-    sqlx::query(
-        "DELETE FROM tags WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM artist_tags WHERE tag_id = $1)
-         AND NOT EXISTS (SELECT 1 FROM indexer_tags WHERE tag_id = $1)",
-    )
-    .bind(id)
-    .execute(&s.db)
-    .await?;
+    sqlx::query("DELETE FROM tags WHERE id = $1").bind(id).execute(&s.db).await?;
     Ok(Redirect::to("/settings/tags").into_response())
 }
 
@@ -140,9 +167,8 @@ mod tests {
         assert_eq!(all.iter().map(|t| t.2).collect::<Vec<_>>(), [true, false, false]);
     }
 
-    #[sqlx::test]
-    #[ignore = "needs DATABASE_URL"]
-    async fn only_unused_tags_are_deleted(db: PgPool) {
+    /// Tag 1 on an artist, 2 on an indexer, 3 unused.
+    async fn add_tags(db: &PgPool) {
         sqlx::raw_sql(
             "INSERT INTO tags (id, label) VALUES (1, 'on artist'), (2, 'on indexer'), (3, 'unused');
              INSERT INTO artists (id, mbid, name, sort_name) VALUES (1, gen_random_uuid(), 'A', 'A');
@@ -150,14 +176,38 @@ mod tests {
              INSERT INTO artist_tags VALUES (1, 1);
              INSERT INTO indexer_tags VALUES (1, 2);",
         )
-        .execute(&db)
+        .execute(db)
         .await
         .unwrap();
-        for id in 1..=3 {
-            let user = User { username: "u".into() };
-            assert!(delete(user, State(AppState { db: db.clone() }), Path(id)).await.is_ok());
+    }
+
+    fn user() -> User {
+        User { username: "u".into() }
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn deleting_takes_a_tag_off_everything(db: PgPool) {
+        add_tags(&db).await;
+        for id in [1, 2] {
+            assert!(delete(user(), State(AppState { db: db.clone() }), Path(id)).await.is_ok());
         }
-        let left: Vec<i64> = sqlx::query_scalar("SELECT id FROM tags ORDER BY id").fetch_all(&db).await.unwrap();
-        assert_eq!(left, [1, 2]);
+        let left: Vec<i64> = sqlx::query_scalar("SELECT id FROM tags").fetch_all(&db).await.unwrap();
+        let uses: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM artist_tags) + (SELECT count(*) FROM indexer_tags)").fetch_one(&db).await.unwrap();
+        assert_eq!((left, uses), (vec![3], 0));
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn renaming_cleans_the_label_and_refuses_bad_ones(db: PgPool) {
+        add_tags(&db).await;
+        // (tag, new name, whether it is accepted, the label afterwards)
+        for (id, name, ok, after) in [(1, " Rock ", true, "rock"), (1, "Unused", false, "rock"), (1, "  ", false, "rock"), (1, "ROCK", true, "rock")] {
+            let form = Form(RenameForm { label: name.into() });
+            let Ok(res) = rename_tag(user(), State(AppState { db: db.clone() }), Path(id), form).await else { panic!("{name} failed") };
+            assert_eq!(res.headers().contains_key("HX-Redirect"), ok, "{name}");
+            let label: String = sqlx::query_scalar("SELECT label FROM tags WHERE id = $1").bind(id).fetch_one(&db).await.unwrap();
+            assert_eq!(label, after, "{name}");
+        }
     }
 }

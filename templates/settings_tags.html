@@ -3,7 +3,7 @@
 {% block content %}
 {% let tab = "/settings/tags" %}{% include "settings_tabs.html" %}
 <h1 class="title">Tags</h1>
-<p class="subtitle is-6 has-text-grey">An indexer with tags is only searched for artists sharing one; an indexer without tags is searched for every artist. Add tags on an artist or an indexer. Only unused ones can be deleted.</p>
+<p class="subtitle is-6 has-text-grey">An indexer with tags is only searched for artists sharing one; an indexer without tags is searched for every artist. Add tags on an artist or an indexer.</p>
 {% if tags.is_empty() %}
 <div class="notification">No tags yet. Add them on an artist or an indexer.</div>
 {% else %}
@@ -16,11 +16,36 @@
         <td>{{ t.label }}</td>
         <td>{{ t.artists }}</td>
         <td>{{ t.indexers.join(", ") }}</td>
-        <td>{% if t.artists == 0 && t.indexers.is_empty() %}<form class="buttons is-right" method="post" action="/settings/tags/{{ t.id }}/delete" data-confirm="Delete {{ t.label }}?"><button class="button is-small is-danger is-light"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete</span></button></form>{% endif %}</td>
+        <td>
+          <div class="buttons is-right">
+            <button type="button" class="button is-small" data-modal="rename-{{ t.id }}"><span class="icon"><i class="fas fa-pen"></i></span><span>Rename</span></button>
+            <form method="post" action="/settings/tags/{{ t.id }}/delete" data-confirm="Delete {{ t.label }}?{% if t.artists > 0 || !t.indexers.is_empty() %} It is taken off every artist and indexer that has it.{% endif %}{% if !t.indexers.is_empty() %} An indexer left without tags is searched for every artist.{% endif %}"><button class="button is-small is-danger is-light"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete</span></button></form>
+          </div>
+        </td>
       </tr>
       {% endfor %}
     </tbody>
   </table>
 </div>
+{% for t in tags %}
+<div class="modal" id="rename-{{ t.id }}" role="dialog" aria-modal="true" aria-labelledby="rename-title-{{ t.id }}">
+  <div class="modal-background"></div>
+  <form class="modal-card" hx-post="/settings/tags/{{ t.id }}/rename" hx-target="#rename-error-{{ t.id }}" hx-disabled-elt="find button.is-primary">
+    <header class="modal-card-head"><p class="modal-card-title" id="rename-title-{{ t.id }}">Rename tag</p><button type="button" class="delete" aria-label="Close"></button></header>
+    <section class="modal-card-body">
+      <div class="field">
+        <label class="label" for="label-{{ t.id }}">Name</label>
+        <div class="control"><input class="input" name="label" id="label-{{ t.id }}" value="{{ t.label }}" required autocomplete="off"></div>
+        <p class="help">Artists and indexers with this tag keep it under the new name.</p>
+      </div>
+      <div id="rename-error-{{ t.id }}" aria-live="polite"></div>
+    </section>
+    <footer class="modal-card-foot buttons is-justify-content-flex-end">
+      <button type="button" class="button" data-close>Cancel</button>
+      <button class="button is-primary">Save</button>
+    </footer>
+  </form>
+</div>
+{% endfor %}
 {% endif %}
 {% endblock %}
