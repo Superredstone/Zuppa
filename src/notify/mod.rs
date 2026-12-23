@@ -323,7 +323,7 @@ async fn save(user: User, State(s): State<AppState>, Form(f): Form<Vec<(String, 
     form.config = serde_json::to_string(&values)?;
     let mut ok = None;
     if error.is_none() && one("action") == "test" {
-        let m = Message { event: "test", title: "Zuppa test notification", body: "If you can read this, notifications work." };
+        let m = Message { event: "test", title: "Zuppa – test notification", body: "If you can read this, notifications work." };
         match form.deliver(&m).await {
             Ok(()) if group == Group::Media => ok = Some(format!("{} accepted a library rescan.", form.name)),
             Ok(()) => ok = Some(format!("Sent a test notification to {}.", form.name)),
