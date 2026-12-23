@@ -132,6 +132,9 @@ async fn lookup(State(s): State<AppState>, q: Q) -> Answer {
 
 // ---- Adding ----
 
+/// Lidarr's monitoring options, in its order; they mean the same as `library::MONITOR_OPTIONS`.
+const MONITOR: [&str; 7] = ["all", "future", "missing", "existing", "latest", "first", "none"];
+
 /// What a new artist's request asks for, checked.
 pub(super) struct Adding {
     mbid: uuid::Uuid,
@@ -139,7 +142,7 @@ pub(super) struct Adding {
     option: String,
     monitor_new: bool,
     /// Monitor only these albums.
-    only: Vec<String>,
+    only: Vec<uuid::Uuid>,
     search: bool,
 }
 
@@ -147,36 +150,33 @@ impl Adding {
     /// `default` is the monitoring option for a request without one.
     pub(super) fn parse(body: &Value, default: &str) -> Result<Self, Fail> {
         let options = &body["addOptions"];
-        let monitored = body["monitored"].as_bool().unwrap_or(true);
-        let asked = options["monitor"].as_str().unwrap_or(default).to_ascii_lowercase();
-        if !library::MONITOR_OPTIONS.contains(&asked.as_str()) {
-            return Err(Fail(bad("addOptions.monitor", format!("Must be one of: {}", library::MONITOR_OPTIONS.join(", ")))));
-        }
-        let only: Vec<String> = options["albumsToMonitor"].as_array().into_iter().flatten().filter_map(|m| m.as_str()).map(str::to_ascii_lowercase).collect();
+        let monitored = flag(body, "monitored")?.unwrap_or(true);
+        let asked = choice(options, "monitor", &MONITOR)?.unwrap_or(default);
+        let only = match &options["albumsToMonitor"] {
+            Value::Null => vec![],
+            v => serde_json::from_value(v.clone()).map_err(|_| Fail(bad("albumsToMonitor", "Must be a list of MusicBrainz release group IDs")))?,
+        };
         Ok(Self {
             mbid: body["foreignArtistId"].as_str().and_then(|m| m.parse().ok()).unwrap_or_default(),
-            option: if monitored && only.is_empty() { asked } else { "none".into() },
+            option: if monitored && only.is_empty() { asked.into() } else { "none".into() },
             monitor_new: monitored && new_items(body)?.unwrap_or(true),
             only: if monitored { only } else { vec![] },
-            search: options["searchForMissingAlbums"].as_bool().unwrap_or(false),
+            search: flag(options, "searchForMissingAlbums")?.unwrap_or(false),
         })
     }
 }
 
 /// `monitorNewItems` as Zuppa's switch; Lidarr's "new" and "all" are the same here.
 fn new_items(body: &Value) -> Result<Option<bool>, Fail> {
-    match body["monitorNewItems"].as_str() {
-        None => Ok(None),
-        Some("all" | "new") => Ok(Some(true)),
-        Some("none") => Ok(Some(false)),
-        Some(_) => Err(Fail(bad("monitorNewItems", "Must be all, new or none"))),
-    }
+    Ok(choice(body, "monitorNewItems", &["all", "none", "new"])?.map(|c| c != "none"))
 }
 
 /// The tag ids of a body, all existing; None without a list.
 async fn tag_ids(db: &PgPool, body: &Value) -> Result<Option<Vec<i64>>, Fail> {
-    let Some(list) = body["tags"].as_array() else { return Ok(None) };
-    let mut ids: Vec<i64> = list.iter().map(|t| t.as_i64().unwrap_or(-1)).collect();
+    if body["tags"].is_null() {
+        return Ok(None);
+    }
+    let mut ids = id_list(body, "tags")?;
     ids.sort_unstable();
     ids.dedup();
     let known: i64 = sqlx::query_scalar("SELECT count(*) FROM tags WHERE id = ANY($1)").bind(&ids).fetch_one(db).await?;
@@ -209,7 +209,7 @@ pub(super) async fn insert(db: &PgPool, fixed: &Fixed, body: &Value, default: &s
     let id = library::detached(async move {
         let (id, _) = library::add_official_artist(&pool, adding.mbid, &adding.option, adding.monitor_new, None).await?;
         if !adding.only.is_empty() {
-            sqlx::query("UPDATE release_groups SET monitored = true WHERE artist_id = $1 AND mbid::text = ANY($2)").bind(id).bind(&adding.only).execute(&pool).await?;
+            sqlx::query("UPDATE release_groups SET monitored = true WHERE artist_id = $1 AND mbid = ANY($2)").bind(id).bind(&adding.only).execute(&pool).await?;
         }
         sqlx::query("INSERT INTO artist_tags SELECT $1, unnest($2::bigint[]) ON CONFLICT DO NOTHING").bind(id).bind(&tags).execute(&pool).await?;
         if adding.search {
@@ -221,7 +221,7 @@ pub(super) async fn insert(db: &PgPool, fixed: &Fixed, body: &Value, default: &s
     Ok(id)
 }
 
-async fn add(State(s): State<AppState>, Json(body): Json<Value>) -> Answer {
+async fn add(State(s): State<AppState>, Body(body): Body) -> Answer {
     let fixed = Fixed::load(&s.db).await?;
     let id = insert(&s.db, &fixed, &body, "all").await?;
     let added = resources(&s.db, &fixed, Some(&[id])).await?;
@@ -240,9 +240,10 @@ struct Change {
 
 /// Zuppa monitors albums: an artist reads as monitored while new albums or any of its albums are.
 fn change(current: &Value, any_album: bool, body: &Value) -> Result<Change, Fail> {
-    let off = body["monitored"] == false;
+    let monitored = flag(body, "monitored")?;
+    let off = monitored == Some(false);
     let new = !off && new_items(body)?.unwrap_or(current["monitorNewItems"] == "all");
-    if body["monitored"] == true && !new && !any_album {
+    if monitored == Some(true) && !new && !any_album {
         return Err(Fail(bad("monitored", "Nothing of this artist would be monitored. Monitor an album or new items instead")));
     }
     Ok(Change { id: current["id"].as_i64().unwrap_or_default(), monitor_new: new, off })
@@ -275,7 +276,7 @@ async fn edit(db: &PgPool, fixed: &Fixed, ids: &[i64], body: &Value, apply: &str
     Ok(resources(db, fixed, Some(ids)).await?)
 }
 
-async fn update(State(s): State<AppState>, Path(id): Path<i64>, Json(body): Json<Value>) -> Answer {
+async fn update(State(s): State<AppState>, Path(id): Path<i64>, Body(body): Body) -> Answer {
     let fixed = Fixed::load(&s.db).await?;
     let Some(current) = resources(&s.db, &fixed, Some(&[id])).await?.into_iter().next() else { return Ok(missing()) };
     if body["path"].as_str().is_some_and(|p| !p.is_empty() && current["path"] != p.trim_end_matches('/')) {
@@ -285,14 +286,11 @@ async fn update(State(s): State<AppState>, Path(id): Path<i64>, Json(body): Json
     Ok((StatusCode::ACCEPTED, Json(saved.into_iter().next())).into_response())
 }
 
-async fn editor(State(s): State<AppState>, Json(body): Json<Value>) -> Answer {
-    let ids: Vec<i64> = body["artistIds"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
-    let apply = body["applyTags"].as_str().unwrap_or("add");
+async fn editor(State(s): State<AppState>, Body(body): Body) -> Answer {
+    let ids = id_list(&body, "artistIds")?;
+    let apply = choice(&body, "applyTags", &["add", "remove", "replace"])?.unwrap_or("add");
     if ids.is_empty() {
         return Ok(bad("artistIds", "artistIds is required"));
-    }
-    if !["add", "remove", "replace"].contains(&apply) {
-        return Ok(bad("applyTags", "Must be add, remove or replace"));
     }
     let saved = edit(&s.db, &Fixed::load(&s.db).await?, &ids, &body, apply).await?;
     Ok((StatusCode::ACCEPTED, Json(saved)).into_response())
@@ -451,6 +449,20 @@ mod tests {
         assert_eq!(of(json!({ "monitored": true, "monitorNewItems": "none", "addOptions": { "monitor": "latest" } })), Some(("latest".into(), false)));
         // An unmonitored artist downloads nothing in Lidarr, whatever the options say.
         assert_eq!(of(json!({ "monitored": false, "monitorNewItems": "all", "addOptions": { "monitor": "all" } })), Some(("none".into(), false)));
+    }
+
+    /// Lidarr also takes enums by number and names in any case; Ombi sends both.
+    #[test]
+    fn what_ombi_asks_for() {
+        let album = "6e335887-60ba-38f0-95af-fae7774336bf";
+        let body = Body::parse(format!(r#"{{"monitored": true, "addOptions": {{"monitor": 3, "monitored": true, "AlbumsToMonitor": ["{album}"]}}}}"#).as_bytes()).ok().unwrap();
+        let a = Adding::parse(&body, "all").ok().unwrap();
+        assert_eq!((a.option.as_str(), a.only), ("none", vec![album.parse().unwrap()]));
+        let of = |v: Value| Adding::parse(&v, "all").ok().map(|a| (a.option, a.monitor_new));
+        assert_eq!(of(json!({ "monitorNewItems": 1, "addOptions": { "monitor": 4 } })), Some(("latest".into(), false)));
+        for wrong in [json!({ "addOptions": { "monitor": 7 } }), json!({ "addOptions": { "monitor": true } }), json!({ "monitorNewItems": 9 }), json!({ "monitored": "no" }), json!({ "addOptions": { "albumsToMonitor": ["x"] } })] {
+            assert_eq!(of(wrong.clone()), None, "{wrong}");
+        }
     }
 
     #[test]

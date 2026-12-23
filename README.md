@@ -293,7 +293,7 @@ zuppa/
     upload.rs      # music uploaded from the browser
     wanted.rs calendar.rs logs.rs  # their pages
     mcp.rs rest.rs # MCP server; REST API running the same tools
-    api.rs         # Lidarr-like API for Prowlarr
+    api/           # Lidarr's API, for Prowlarr and other Lidarr programs
     jobs.rs watch.rs version.rs    # job queue, file watcher, update check
     sources/       # torznab, qbittorrent, slskd
     metadata/      # skyhook, musicbrainz, acoustid
