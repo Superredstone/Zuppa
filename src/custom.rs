@@ -201,11 +201,12 @@ async fn link(_: User, State(s): State<AppState>, Path(id): Path<i64>, Form(f): 
     answer(link_artist(&s.db, id, f.mbid).await.map(|id| format!("/artists/{id}")))
 }
 
+const NOT_CUSTOM: &str = "Only custom artists can be linked to an official one.";
+const UNAVAILABLE: &str = "Could not load the official artist. Try again later.";
+
 /// Merges a custom artist into the official one `mbid`, added first if needed; returns the official artist's id.
 /// An album listed under both with the same type, title and year becomes one; the others move over as custom albums.
 pub(crate) async fn link_artist(db: &PgPool, id: i64, mbid: Uuid) -> anyhow::Result<i64> {
-    const NOT_CUSTOM: &str = "Only custom artists can be linked to an official one.";
-    const UNAVAILABLE: &str = "Could not load the official artist. Try again later.";
     let custom: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM artists WHERE id = $1 AND custom)").bind(id).fetch_one(db).await?;
     if !custom {
         return refuse(NOT_CUSTOM);
@@ -218,6 +219,25 @@ pub(crate) async fn link_artist(db: &PgPool, id: i64, mbid: Uuid) -> anyhow::Res
             return Err(e.context(Refused(UNAVAILABLE)));
         }
     };
+    merge_artist(db, id, official, mbid, new).await
+}
+
+/// `link_artist` once the official artist is saved; `new` when it was just added.
+async fn merge_artist(db: &PgPool, id: i64, official: i64, mbid: Uuid, new: bool) -> anyhow::Result<i64> {
+    // A new one takes the custom artist's folder, profiles and tags, not those it was added with.
+    // Saved before anything else can fail: on a retry the official artist is no longer new.
+    if new {
+        sqlx::query(
+            "WITH taken AS (
+                 UPDATE artists o SET quality_profile_id = c.quality_profile_id, metadata_profile_id = c.metadata_profile_id, root_folder_id = c.root_folder_id
+                 FROM artists c WHERE o.id = $2 AND NOT o.custom AND c.id = $1 AND c.custom RETURNING o.id)
+             DELETE FROM artist_tags t USING taken WHERE t.artist_id = taken.id",
+        )
+        .bind(id)
+        .bind(official)
+        .execute(db)
+        .await?;
+    }
     // The year tells self-titled albums apart, and SkyHook leaves some out.
     let undated: Vec<(i64, Uuid)> = sqlx::query_as(
         "SELECT DISTINCT o.id, o.mbid FROM release_groups c
@@ -242,22 +262,14 @@ pub(crate) async fn link_artist(db: &PgPool, id: i64, mbid: Uuid) -> anyhow::Res
     let below = review_below(db).await?;
     let mut tx = db.begin().await?;
     let old: Option<Uuid> = sqlx::query_scalar(
-        "UPDATE artists o SET monitor_new = o.monitor_new OR c.monitor_new,
-                quality_profile_id = CASE WHEN $3 THEN c.quality_profile_id ELSE o.quality_profile_id END,
-                metadata_profile_id = CASE WHEN $3 THEN c.metadata_profile_id ELSE o.metadata_profile_id END,
-                root_folder_id = CASE WHEN $3 THEN c.root_folder_id ELSE o.root_folder_id END
+        "UPDATE artists o SET monitor_new = o.monitor_new OR c.monitor_new
          FROM artists c WHERE o.id = $2 AND NOT o.custom AND c.id = $1 AND c.custom RETURNING c.mbid",
     )
     .bind(id)
     .bind(official)
-    .bind(new)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(old) = old else { return refuse(NOT_CUSTOM) };
-    // A new one takes the custom artist's folder, profiles and tags, not those it was added with.
-    if new {
-        sqlx::query("DELETE FROM artist_tags WHERE artist_id = $1").bind(official).execute(&mut *tx).await?;
-    }
     move_image(&mut tx, "artist", old, mbid).await?;
     let albums: Vec<(i64, Uuid)> = sqlx::query_as("SELECT id, mbid FROM release_groups WHERE artist_id = $1 ORDER BY id").bind(id).fetch_all(&mut *tx).await?;
     // The official name may differ from the typed one.
@@ -613,6 +625,37 @@ mod tests {
         assert_eq!(link_artist(&db, ids[0], official).await.unwrap(), ids[1]);
         let tags: Vec<(i64, i64)> = sqlx::query_as("SELECT artist_id, tag_id FROM artist_tags ORDER BY tag_id").fetch_all(&db).await.unwrap();
         assert_eq!(tags, [(ids[1], 1), (ids[1], 2)]);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn linking_again_after_a_failure_keeps_the_settings(db: PgPool) {
+        let mbid = Uuid::new_v4();
+        for sql in [
+            "INSERT INTO root_folders (id, name, path) VALUES (50, 'Custom', '/custom')",
+            "INSERT INTO quality_profiles (id, name, format_ids) VALUES (50, 'Custom', '{}')",
+            "INSERT INTO metadata_profiles (id, name, types, exclude) VALUES (50, 'Custom', '{Album}', '{}')",
+            "INSERT INTO artists (id, mbid, name, sort_name, custom, root_folder_id, quality_profile_id, metadata_profile_id)
+             VALUES (50, gen_random_uuid(), 'A', 'A', true, 50, 50, 50)",
+            "INSERT INTO tags (id, label) VALUES (1, 'custom'), (2, 'automatic')",
+            // Fails the merge at its last step.
+            "CREATE FUNCTION fail() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''down''; END'",
+            "CREATE TRIGGER fail BEFORE DELETE ON artists EXECUTE FUNCTION fail()",
+        ] {
+            sqlx::query(sql).execute(&db).await.unwrap();
+        }
+        sqlx::query("INSERT INTO artists (id, mbid, name, sort_name) VALUES (51, $1, 'A', 'A')").bind(mbid).execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO artist_tags VALUES (50, 1), (51, 2)").execute(&db).await.unwrap();
+
+        assert!(merge_artist(&db, 50, 51, mbid, true).await.is_err());
+        sqlx::query("DROP TRIGGER fail ON artists").execute(&db).await.unwrap();
+        assert_eq!(link_artist(&db, 50, mbid).await.unwrap(), 51);
+        let kept: Vec<(i64, i64, i64, i64)> =
+            sqlx::query_as("SELECT root_folder_id, quality_profile_id, metadata_profile_id, t.tag_id FROM artists a JOIN artist_tags t ON t.artist_id = a.id")
+                .fetch_all(&db)
+                .await
+                .unwrap();
+        assert_eq!(kept, [(50, 50, 50, 1)]);
     }
 
     #[test]
