@@ -625,7 +625,7 @@ pub(crate) async fn covers_overview(db: &PgPool, id: i64) -> anyhow::Result<serd
 pub(crate) async fn pick_cover(db: &PgPool, id: i64, cover: Uuid) -> anyhow::Result<()> {
     let mbid = official_album(db, id).await?;
     let listed = mb::cover_releases(&mbid.to_string()).await?.iter().any(|c| c.id.parse() == Ok(cover));
-    anyhow::ensure!(listed, "This album has no cover with this cover_id; see list_covers");
+    anyhow::ensure!(listed, "This album has no cover with this cover_id; list its covers again");
     keep_image(db, format!("cover:{mbid}"), &release_cover(cover)).await
 }
 
@@ -639,7 +639,7 @@ pub(crate) async fn photos_overview(db: &PgPool, id: i64) -> anyhow::Result<serd
 pub(crate) async fn pick_photo(db: &PgPool, id: i64, url: &str) -> anyhow::Result<()> {
     let mbid = official_artist(db, id).await?;
     let listed = photo_candidates(&mbid).await.iter().any(|(_, u)| u == url);
-    anyhow::ensure!(listed, "This artist has no photo with this url; see list_photos");
+    anyhow::ensure!(listed, "This artist has no photo with this url; list its photos again");
     keep_image(db, format!("artist:{mbid}"), url).await
 }
 

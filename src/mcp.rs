@@ -212,11 +212,11 @@ fn allowed_tools(read_only: bool) -> Vec<Value> {
     all
 }
 
-fn allowed(read_only: bool, name: &str) -> bool {
+pub(crate) fn allowed(read_only: bool, name: &str) -> bool {
     !read_only || allowed_tools(true).iter().any(|t| t["name"] == name)
 }
 
-fn tools() -> Value {
+pub(crate) fn tools() -> Value {
     let none = json!({ "type": "object", "properties": {} });
     let id = |key: &str, what: &str| {
         json!({ "type": "object", "properties": { key: { "type": "integer", "description": what } }, "required": [key] })
@@ -336,6 +336,50 @@ fn tools() -> Value {
     ])
 }
 
+/// Why a tool failed, so that the REST API can pick a status.
+#[derive(Debug, PartialEq)]
+pub(crate) enum ToolError {
+    /// Wrong arguments, or something Zuppa won't do; the text says why.
+    Refused(String),
+    /// An indexer, download client or metadata source failed.
+    Upstream(String),
+    Internal(String),
+}
+
+impl std::fmt::Display for ToolError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Refused(m) | Self::Upstream(m) | Self::Internal(m)) = self;
+        f.write_str(m)
+    }
+}
+
+impl From<String> for ToolError {
+    fn from(m: String) -> Self {
+        Self::Refused(m)
+    }
+}
+
+impl From<&str> for ToolError {
+    fn from(m: &str) -> Self {
+        Self::Refused(m.into())
+    }
+}
+
+fn internal(e: impl std::fmt::Display) -> ToolError {
+    ToolError::Internal(e.to_string())
+}
+
+fn sort_error(e: anyhow::Error) -> ToolError {
+    let text = format!("{e:#}");
+    if e.chain().any(|c| c.is::<sqlx::Error>()) {
+        ToolError::Internal(text)
+    } else if e.chain().any(|c| c.is::<reqwest::Error>()) {
+        ToolError::Upstream(text)
+    } else {
+        ToolError::Refused(text)
+    }
+}
+
 /// A required id argument.
 fn id(args: &Value, key: &str) -> Result<i64, String> {
     match &args[key] {
@@ -367,7 +411,7 @@ fn flag(args: &Value, key: &str) -> Result<Option<bool>, String> {
 }
 
 fn mbid(args: &Value, key: &str) -> Result<uuid::Uuid, String> {
-    needed(text(args, key)?, key)?.parse().map_err(|_| format!("{key} must be an id from a find_official tool"))
+    needed(text(args, key)?, key)?.parse().map_err(|_| format!("{key} must be an id from the official artist or album search"))
 }
 
 /// The `monitor` argument; `set_monitoring` would silently ignore an unknown one.
@@ -440,10 +484,10 @@ fn choice(args: &Value, key: &str, options: &[&'static str]) -> Result<&'static 
 const LEVELS: [&str; 3] = ["info", "warn", "error"];
 
 /// Shows what the Wanted, Downloads, Calendar, Logs and album pages show.
-async fn read_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, String> {
+async fn read_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, ToolError> {
     let db = &s.db;
-    let e = |e: anyhow::Error| format!("{e:#}");
-    let sql = |e: sqlx::Error| e.to_string();
+    let e = sort_error;
+    let sql = internal;
     match name {
         "wanted" => wanted::overview(db, choice(args, "tab", &wanted::TABS)?).await.map_err(e),
         "downloads" => downloads::overview(db, &text(args, "filter")?.unwrap_or_default()).await.map_err(e),
@@ -480,9 +524,9 @@ async fn read_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, Stri
 }
 
 /// Scans the library, refreshes artists and settles the review queue.
-async fn upkeep_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, String> {
+async fn upkeep_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, ToolError> {
     let db = &s.db;
-    let sql = |e: sqlx::Error| e.to_string();
+    let sql = internal;
     match name {
         "scan_library" => {
             let last = library::setting(db, "library.last_scan").await.map_err(sql)?;
@@ -500,7 +544,7 @@ async fn upkeep_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, St
             if !exists {
                 return Err(NO_ARTIST.into());
             }
-            match library::refresh_one(db, artist).await.map_err(|e| format!("{e:#}"))? {
+            match library::refresh_one(db, artist).await.map_err(sort_error)? {
                 Some((added, removed)) => Ok(json!({ "albums_added": added, "albums_removed": removed })),
                 None => Err("This artist was added by hand, so there is no album list to fetch.".into()),
             }
@@ -517,7 +561,7 @@ async fn upkeep_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, St
             }
             // The user's own decisions and sure matches are not up for change here.
             if !library::in_review(db, file).await.map_err(sql)? {
-                return Err("This file isn't waiting for review; see list_review.".into());
+                return Err("This file isn't waiting for review.".into());
             }
             if library::record_review(db, file, album).await.map_err(sql)? { Ok(json!("Saved.")) } else { Err("The file or album is gone.".into()) }
         }
@@ -526,9 +570,9 @@ async fn upkeep_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, St
 }
 
 /// Previews and runs imports, and takes over torrents added outside Zuppa.
-async fn import_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, String> {
+async fn import_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, ToolError> {
     let db = &s.db;
-    let e = |e: anyhow::Error| format!("{e:#}");
+    let e = sort_error;
     match name {
         "preview_import" => downloads::preview_for_mcp(db, id(args, "download_id")?, &texts(args, "skip")?).await.map_err(e),
         "import_download" => {
@@ -536,8 +580,8 @@ async fn import_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, St
             // Spawned so that a client hanging up can't stop it halfway.
             let db = db.clone();
             let done = tokio::spawn(async move { downloads::import_previewed(&db, download, &skip, &plan).await }).await;
-            let (state, message) = done.map_err(|e| e.to_string())?.map_err(e)?;
-            if state == "failed" { Err(message) } else { Ok(json!({ "state": state, "message": message })) }
+            let (state, message) = done.map_err(internal)?.map_err(e)?;
+            if state == "failed" { Err(message.into()) } else { Ok(json!({ "state": state, "message": message })) }
         }
         "list_external" => external::overview(db, offset(args)?).await.map_err(e),
         "suggest_external" => external::suggestions(db, id(args, "client_id")?, &needed(text(args, "hash")?, "hash")?).await.map_err(e),
@@ -554,8 +598,8 @@ async fn import_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, St
                 }
                 anyhow::Ok((id, t.done()))
             });
-            let (id, finished) = done.await.map_err(|e| e.to_string())?.map_err(e)?;
-            let next = if finished { "Nothing is imported yet: call preview_import." } else { "Zuppa imports it when it finishes downloading." };
+            let (id, finished) = done.await.map_err(internal)?.map_err(e)?;
+            let next = if finished { "Nothing is imported yet: preview the import first." } else { "Zuppa imports it when it finishes downloading." };
             Ok(json!({ "download_id": id, "next": next }))
         }
         _ => official_tool(s, name, args).await,
@@ -580,17 +624,17 @@ struct FileRow {
 const NO_ARTIST: &str = "No artist has this artist_id";
 const NO_ALBUM: &str = "No album has this album_id";
 
-async fn album_exists(db: &sqlx::PgPool, id: i64) -> Result<(), String> {
+async fn album_exists(db: &sqlx::PgPool, id: i64) -> Result<(), ToolError> {
     let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM release_groups WHERE id = $1)").bind(id).fetch_one(db).await.map_err(|e| e.to_string())?;
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM release_groups WHERE id = $1)").bind(id).fetch_one(db).await.map_err(internal)?;
     if exists { Ok(()) } else { Err(NO_ALBUM.into()) }
 }
 
 /// Adds official items, sets monitoring, picks covers and photos, and picks and retries releases.
-async fn official_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, String> {
+async fn official_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, ToolError> {
     let db = &s.db;
-    let e = |e: anyhow::Error| format!("{e:#}");
-    let sql = |e: sqlx::Error| e.to_string();
+    let e = sort_error;
+    let sql = internal;
     let query = || match text(args, "query")? {
         Some(q) if !q.trim().is_empty() => Ok(q.trim().to_owned()),
         _ => Err("query is required".to_string()),
@@ -617,7 +661,7 @@ async fn official_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, 
             let (artist, album) = library::add_official_album(db, mbid(args, "artist_mbid")?, mbid(args, "album_mbid")?, false).await.map_err(e)?;
             match album {
                 Some(album) => Ok(json!({ "artist_id": artist, "album_id": album })),
-                None => Err(format!("The artist is in Zuppa (artist_id {artist}), but its album list doesn't have this album, so nothing was monitored.")),
+                None => Err(format!("The artist is in Zuppa (artist_id {artist}), but its album list doesn't have this album, so nothing was monitored.").into()),
             }
         }
         "monitor_album" => {
@@ -670,9 +714,9 @@ async fn official_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, 
                 .parse()
                 .ok()
                 .and_then(|r| listed(album, r))
-                .ok_or("Unknown release_id for this album; call list_releases again")?;
+                .ok_or("Unknown release_id for this album; list the releases again")?;
             library::send(db, album, &title, &link).await.map_err(e)?;
-            Ok(json!(format!("Sent “{title}”; call downloads to follow it.")))
+            Ok(json!(format!("Sent “{title}”; follow it in the downloads.")))
         }
         "retry_download" => {
             let download = id(args, "download_id")?;
@@ -681,7 +725,7 @@ async fn official_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, 
             let (state, message) = row.ok_or("No download has this download_id")?;
             // Retrying an ignored one would let other albums pick it again.
             if message == "Ignored" {
-                return Err("The user chose to ignore this release; use search_album instead.".into());
+                return Err("The user chose to ignore this release; search for the album instead.".into());
             }
             if !["downloading", "review", "failed"].contains(&state.as_str()) {
                 return Err("This download is already imported or waits for the user on the Downloads page.".into());
@@ -691,7 +735,7 @@ async fn official_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, 
         }
         "list_covers" => library::covers_overview(db, id(args, "album_id")?).await.map_err(e),
         "set_cover" => {
-            let cover = needed(text(args, "cover_id")?, "cover_id")?.parse().map_err(|_| "cover_id must be an id from list_covers")?;
+            let cover = needed(text(args, "cover_id")?, "cover_id")?.parse().map_err(|_| "cover_id must be the id of a listed cover")?;
             library::pick_cover(db, id(args, "album_id")?, cover).await.map(|()| json!("Saved.")).map_err(e)
         }
         "list_photos" => library::photos_overview(db, id(args, "artist_id")?).await.map_err(e),
@@ -704,9 +748,9 @@ async fn official_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, 
 }
 
 /// Lists songs, and adds, edits, links and removes custom items.
-async fn custom_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, String> {
+async fn custom_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, ToolError> {
     let db = &s.db;
-    let e = |e: anyhow::Error| format!("{e:#}");
+    let e = sort_error;
     match name {
         "list_songs" => {
             let album = id(args, "album_id")?;
@@ -729,7 +773,7 @@ async fn custom_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, St
             // Spawned so that a client hanging up can't stop it halfway.
             let db = db.clone();
             let done = tokio::spawn(async move { custom::link_artist(&db, artist, official).await }).await;
-            done.map_err(|e| e.to_string())?.map(|id| json!({ "artist_id": id })).map_err(e)
+            done.map_err(internal)?.map(|id| json!({ "artist_id": id })).map_err(e)
         }
         "add_custom_album" => {
             let artist = id(args, "artist_id")?;
@@ -765,7 +809,7 @@ async fn custom_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, St
             let album = id(args, "album_id")?;
             let at = (needed(number(args, "disc")?, "disc")?, needed(number(args, "number")?, "number")?);
             changes(args, &["title", "length", "new_disc", "new_number"])?;
-            let songs = custom::songs(db, album).await.map_err(|e| e.to_string())?;
+            let songs = custom::songs(db, album).await.map_err(internal)?;
             let now = songs.into_iter().find(|c| (c.disc, c.position) == at).ok_or(custom::NOT_CUSTOM_SONG)?;
             let f = SongForm {
                 disc: number(args, "new_disc")?.unwrap_or(now.disc),
@@ -780,16 +824,24 @@ async fn custom_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, St
         "remove_custom_song" => {
             let album = id(args, "album_id")?;
             let at = (needed(number(args, "disc")?, "disc")?, needed(number(args, "number")?, "number")?);
-            let removed = custom::delete_song(db, album, at).await.map_err(|e| e.to_string())?;
+            let removed = custom::delete_song(db, album, at).await.map_err(internal)?;
             if removed { Ok(json!("Removed.")) } else { Err(custom::NOT_CUSTOM_SONG.into()) }
         }
-        _ => Err(format!("Unknown tool: {name}")),
+        _ => Err(format!("Unknown tool: {name}").into()),
     }
 }
 
 /// Runs a tool; failures come back as `isError` results so the model sees them.
 async fn call(s: &AppState, name: &str, args: &Value) -> Value {
-    let out = match name {
+    match run(s, name, args).await {
+        Ok(v) => json!({ "content": [{ "type": "text", "text": v.to_string() }] }),
+        Err(e) => json!({ "content": [{ "type": "text", "text": e.to_string() }], "isError": true }),
+    }
+}
+
+/// Runs a tool, for MCP and the REST API. The caller checks that the key may use it.
+pub(crate) async fn run(s: &AppState, name: &str, args: &Value) -> Result<Value, ToolError> {
+    match name {
         "list_artists" => rows(s, "SELECT a.id, a.name, a.custom, count(r.id) AS albums, count(r.id) FILTER (WHERE r.monitored) AS monitored,
                    count(r.id) FILTER (WHERE r.monitored AND NOT EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id)) AS wanted
                  FROM artists a LEFT JOIN release_groups r ON r.artist_id = a.id GROUP BY a.id ORDER BY a.sort_name", None).await,
@@ -801,28 +853,24 @@ async fn call(s: &AppState, name: &str, args: &Value) -> Value {
         },
         "search_album" => match args["album_id"].as_i64() {
             Some(album) => match album_exists(&s.db, album).await {
-                Ok(()) => downloads::search_album_now(&s.db, album).await.map(|note| json!(note)).map_err(|e| format!("{e:#}")),
+                Ok(()) => downloads::search_album_now(&s.db, album).await.map(|note| json!(note)).map_err(sort_error),
                 Err(e) => Err(e),
             },
             None => Err("album_id is required".into()),
         },
         _ => read_tool(s, name, args).await,
-    };
-    match out {
-        Ok(v) => json!({ "content": [{ "type": "text", "text": v.to_string() }] }),
-        Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
     }
 }
 
 /// Runs a query (with an optional single bigint bind) and returns the rows as a JSON array.
-async fn rows(s: &AppState, sql: &str, arg: Option<i64>) -> Result<Value, String> {
+async fn rows(s: &AppState, sql: &str, arg: Option<i64>) -> Result<Value, ToolError> {
     let sql = format!("SELECT coalesce(json_agg(t), '[]'::json)::text FROM ({sql}) t");
     let mut q = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql));
     if let Some(a) = arg {
         q = q.bind(a);
     }
-    let text = q.fetch_one(&s.db).await.map_err(|e| e.to_string())?;
-    serde_json::from_str(&text).map_err(|e| e.to_string())
+    let text = q.fetch_one(&s.db).await.map_err(internal)?;
+    serde_json::from_str(&text).map_err(internal)
 }
 
 #[cfg(test)]
@@ -834,6 +882,15 @@ mod tests {
         assert!(new_token(&API).starts_with("zuppa_api_"));
         assert!(!new_token(&MCP).starts_with("zuppa_api_"));
         assert_ne!(new_token(&API), new_token(&API));
+    }
+
+    #[test]
+    fn tool_errors_are_sorted() {
+        assert!(matches!(sort_error(anyhow::anyhow!("No room")), ToolError::Refused(m) if m == "No room"));
+        let db = anyhow::Error::from(sqlx::Error::PoolClosed).context("loading");
+        assert!(matches!(sort_error(db), ToolError::Internal(_)));
+        let http = reqwest::Client::new().get("not a url").build().unwrap_err();
+        assert!(matches!(sort_error(http.into()), ToolError::Upstream(_)));
     }
 
     #[test]
