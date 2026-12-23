@@ -1,4 +1,4 @@
-{# Text, chip and type filter for the page's `.filter-item`s (data-text, data-cats, data-types; the last two "|"-separated). Needs `noun`, `chips`, `types`, `type_noun` ("types" or "tags"), `total` and a #no-match. #}
+{# Text, chip and type filter (several types at once: items with any of them) for the page's `.filter-item`s (data-text, data-cats, data-types; the last two "|"-separated). Needs `noun`, `chips`, `types`, `type_noun` ("types" or "tags"), `total` and a #no-match. #}
 <div class="is-flex is-flex-wrap-wrap is-align-items-center is-gap-2">
   <div class="control has-icons-left">
     <input class="input is-small" type="search" id="list-filter" placeholder="Filter {{ noun }}" aria-label="Filter {{ noun }}" autocomplete="off">
@@ -6,10 +6,12 @@
   </div>
   {# One type filters nothing out, but one tag does. #}
   {% if types.len() > 1 || (type_noun == "tags" && !types.is_empty()) %}
-  <div class="select is-small"><select id="list-type" aria-label="Filter by {{ type_noun }}">
-    <option value="">All {{ type_noun }}</option>
-    {% for t in types %}<option>{{ t }}</option>{% endfor %}
-  </select></div>
+  <div class="dropdown combo" id="list-types" data-all="All {{ type_noun }}">
+    <div class="dropdown-trigger"><button type="button" class="button is-small" aria-haspopup="true" aria-expanded="false" aria-controls="list-types-menu"><span></span><span class="icon is-small"><i class="fas fa-angle-down"></i></span></button></div>
+    <div class="dropdown-menu" id="list-types-menu" role="group" aria-label="Filter by {{ type_noun }}"><div class="dropdown-content">
+      {% for t in types %}<label class="dropdown-item checkbox"><input type="checkbox" value="{{ t }}"> {{ t }}</label>{% endfor %}
+    </div></div>
+  </div>
   {% endif %}
   <div class="buttons mb-0" role="group" aria-label="Show">
     <button type="button" class="button is-small is-rounded chip mb-0" data-cat="">All <span class="tag is-rounded ml-2">{{ total }}</span></button>
@@ -20,27 +22,29 @@
 </div>
 <script>
   document.addEventListener("DOMContentLoaded", () => {
-    const input = document.getElementById("list-filter"), type = document.getElementById("list-type");
+    const input = document.getElementById("list-filter"), picker = document.getElementById("list-types");
+    const boxes = picker ? [...picker.querySelectorAll("input")] : [], opener = picker?.querySelector("button");
     const chips = [...document.querySelectorAll(".chip")];
     // Kept per page, as the Monitor buttons reload it; the slug after the id comes and goes.
     const key = "filter:" + location.pathname.split("-")[0];
-    let f = { q: "", cat: "", type: "" };
+    let f = { q: "", cat: "", types: [] };
     try { f = { ...f, ...JSON.parse(sessionStorage.getItem(key)) }; } catch (e) {}
     // A saved chip or type may be gone, e.g. after the last missing album stopped being monitored.
     if (!chips.some(c => c.dataset.cat === f.cat)) f.cat = "";
-    if (!type || ![...type.options].some(o => o.value === f.type)) f.type = "";
+    f.types = f.types.filter(t => boxes.some(b => b.value === t));
     input.value = f.q;
-    if (type) type.value = f.type;
+    boxes.forEach(b => b.checked = f.types.includes(b.value));
     const apply = () => {
       const q = f.q.trim().toLowerCase();
       let any = false;
       document.querySelectorAll(".filter-item").forEach(i => {
         const ok = i.dataset.text.includes(q) && (!f.cat || i.dataset.cats.split("|").includes(f.cat))
-          && (!f.type || i.dataset.types.split("|").includes(f.type));
+          && (!f.types.length || i.dataset.types.split("|").some(t => f.types.includes(t)));
         i.classList.toggle("is-hidden", !ok);
         any ||= ok;
       });
       document.getElementById("no-match").classList.toggle("is-hidden", any);
+      if (picker) opener.firstElementChild.textContent = f.types.length > 2 ? f.types.length + " selected" : f.types.join(", ") || picker.dataset.all;
       chips.forEach(c => {
         const on = c.dataset.cat === f.cat;
         c.classList.toggle("is-selected", on);
@@ -50,7 +54,22 @@
       try { sessionStorage.setItem(key, JSON.stringify(f)); } catch (e) {}
     };
     input.addEventListener("input", () => { f.q = input.value; apply(); });
-    type?.addEventListener("change", () => { f.type = type.value; apply(); });
+    picker?.addEventListener("change", () => { f.types = boxes.filter(b => b.checked).map(b => b.value); apply(); });
+    const open = on => {
+      if (!picker) return;
+      picker.classList.remove("is-right");
+      picker.classList.toggle("is-active", on);
+      opener.setAttribute("aria-expanded", on);
+      // On a narrow screen the menu may not fit to the right.
+      if (on && picker.lastElementChild.getBoundingClientRect().right > document.documentElement.clientWidth) picker.classList.add("is-right");
+    };
+    opener?.addEventListener("click", () => open(!picker.classList.contains("is-active")));
+    document.addEventListener("click", e => { if (!picker?.contains(e.target)) open(false); });
+    document.addEventListener("keydown", e => {
+      if (e.key !== "Escape" || !picker?.classList.contains("is-active")) return;
+      open(false);
+      opener.focus();
+    });
     chips.forEach(c => c.addEventListener("click", () => { f.cat = c.dataset.cat; apply(); }));
     apply();
   });
