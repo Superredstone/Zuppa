@@ -1,7 +1,6 @@
-{% extends "base.html" %}
+{% extends "settings_base.html" %}
 {% block title %}Tags · Zuppa{% endblock %}
 {% block content %}
-{% let tab = "/settings/tags" %}{% include "settings_tabs.html" %}
 <h1 class="title">Tags</h1>
 <p class="subtitle is-6 has-text-grey">An indexer with tags is only searched for artists sharing one; an indexer without tags is searched for every artist. Add tags on an artist or an indexer.</p>
 {% if tags.is_empty() %}
