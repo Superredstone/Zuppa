@@ -209,7 +209,7 @@ pub(crate) async fn link_artist(db: &PgPool, id: i64, mbid: Uuid) -> anyhow::Res
         Ok((official, _)) => official,
         Err(e) => {
             tracing::warn!("linking to artist {mbid}: {e:#}");
-            return refuse(UNAVAILABLE);
+            return Err(e.context(Refused(UNAVAILABLE)));
         }
     };
     // The year tells self-titled albums apart, and SkyHook leaves some out.
@@ -227,7 +227,7 @@ pub(crate) async fn link_artist(db: &PgPool, id: i64, mbid: Uuid) -> anyhow::Res
             Ok(d) => d,
             Err(e) => {
                 tracing::warn!("release date of {gid}: {e:#}");
-                return refuse(UNAVAILABLE);
+                return Err(e.context(Refused(UNAVAILABLE)));
             }
         };
         sqlx::query("UPDATE release_groups SET first_release_date = $2 WHERE id = $1").bind(album).bind(date).execute(db).await?;
@@ -481,7 +481,7 @@ pub(crate) async fn load_tracklist(db: &PgPool, album: i64) -> anyhow::Result<()
     let Some(mbid) = mbid else { return refuse("There is no album with this id.") };
     if let Err(e) = cached_tracklist(db, album, &mbid).await {
         tracing::warn!("tracklist for {mbid}: {e:#}");
-        return refuse("Could not load the album's tracklist. Try again later.");
+        return Err(e.context(Refused("Could not load the album's tracklist. Try again later.")));
     }
     Ok(())
 }
@@ -561,6 +561,14 @@ pub(crate) async fn delete_song(db: &PgPool, album: i64, at: (i32, i32)) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The dialog shows the friendly text, while the cause still tells the REST API what failed.
+    #[test]
+    fn unavailable_keeps_its_cause() {
+        let e = anyhow::Error::from(sqlx::Error::PoolClosed).context(Refused("Try again later."));
+        assert!(e.chain().any(|c| c.is::<sqlx::Error>()));
+        assert!(answer(Err(e)).is_ok());
+    }
 
     #[test]
     fn required_trims_and_rejects_blank() {

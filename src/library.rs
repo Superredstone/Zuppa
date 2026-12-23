@@ -1783,7 +1783,7 @@ pub(crate) async fn send(db: &PgPool, album_id: i64, title: &str, link: &str) ->
     anyhow::ensure!(!clients.is_empty(), "No enabled download client takes this; check Download clients.");
     // Resolved once, as indexers can limit downloads; its hash is how the torrent is found again.
     let torrent = match clients[0].takes_torrents() {
-        true => Some(crate::sources::torrent_file::resolve(link).await?),
+        true => Some(crate::sources::torrent_file::resolve(link).await.map_err(crate::sources::Outside::from_error)?),
         false => None,
     };
     let mut errors = Vec::new();
@@ -1808,7 +1808,7 @@ pub(crate) async fn send(db: &PgPool, album_id: i64, title: &str, link: &str) ->
             }
         }
     }
-    anyhow::bail!("{}", errors.join("; "))
+    Err(crate::sources::Outside(errors.join("; ")).into())
 }
 
 /// Tracklist from `tracks`, fetched from MusicBrainz and stored on first use.

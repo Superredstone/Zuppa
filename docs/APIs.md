@@ -84,7 +84,7 @@ Failure has a `code` for programs and a `message` for people:
 | 404 | `not_found` | Unknown endpoint or version, or nothing has the artist, album, download or file id in the address |
 | 405 | `method_not_allowed` | The endpoint doesn't take this method |
 | 500 | `internal` | Something went wrong in Zuppa; its log has the details |
-| 502 | `upstream` | An indexer, download client or metadata source failed; Zuppa's log has the details |
+| 502 | `upstream` | An indexer, download client or metadata source can't be reached, or turned the request down; Zuppa's log has the details |
 
 201 means something was added, and 202 that work goes on in the background.
 
@@ -272,7 +272,7 @@ PUT /api/zuppa/v1/albums/15/monitoring
 GET /api/zuppa/v1/albums/15/files
 
 200
-{"data": [{"path": "Daft Punk/Discovery (2001)/01.flac", "size_mb": 38, "type": "flac", "bitrate_kbps": 1010, "bit_depth": 16, "quality": "FLAC", "disc": 1, "number": 1, "title": "One More Time", "match_percent": 100, "match_confirmed": true}]}
+{"data": [{"path": "/data/music/Daft Punk/Discovery (2001)/01.flac", "size_mb": 38, "type": "flac", "bitrate_kbps": 1010, "bit_depth": 16, "quality": "FLAC", "disc": 1, "number": 1, "title": "One More Time", "match_percent": 100, "match_confirmed": true}]}
 ```
 
 #### `GET /albums/{album_id}/covers`
@@ -634,7 +634,7 @@ GET /api/zuppa/v1/calendar
 GET /api/zuppa/v1/downloads?filter=status:active
 
 200
-{"data": {"found": 1, "downloads": [{"download_id": 5, "album_id": 15, "artist": "Daft Punk", "album": "Discovery", "title": "Daft Punk - Discovery [FLAC]", "state": "downloading", "message": "", "added_at": "2026-12-23T06:30:00+00:00", "client": {"name": "qBittorrent", "item": "Daft Punk - Discovery [FLAC]", "status": "Downloading", "progress_percent": 40, "size": "412 MB", "speed": "5 MB/s", "time_left": "1m"}}], "errors": []}}
+{"data": {"found": 1, "downloads": [{"download_id": 5, "album_id": 15, "artist": "Daft Punk", "album": "Discovery", "title": "Daft Punk - Discovery [FLAC]", "state": "downloading", "message": "", "added_at": "2026-12-23T06:30:00+00:00", "client": {"name": "qBittorrent", "item": "Daft Punk - Discovery [FLAC]", "status": "Downloading", "progress_percent": 40, "size": "412.0 MB", "speed": "5.0 MB/s", "time_left": "1m 00s"}}], "errors": []}}
 ```
 
 #### `POST /downloads/{download_id}/retry`
@@ -659,19 +659,19 @@ POST /api/zuppa/v1/downloads/5/retry
 | Argument | In | Type | Required | Meaning |
 |---|---|---|---|---|
 | `download_id` | path | integer | yes | Download id, in state `review` or `failed` |
-| `skip` | body | list of strings | no | Files to leave out, as the `from` paths of an earlier preview |
+| `skip` | body | list of strings | no | Files to leave out: their full `from` paths, exactly as an earlier preview shows them |
 
 ```
 POST /api/zuppa/v1/downloads/5/import-preview
 {"skip": []}
 
 200
-{"data": {"plan_id": "<plan_id>", "album": "Discovery", "upgrade": false, "files": [{"from": "01.flac", "to": "/data/music/Daft Punk/Discovery (2001)/01.flac", "tag_changes": [{"tag": "Album", "now": "", "new": "Discovery"}], "tagged_as_other_album": false, "renamed_because": null}]}}
+{"data": {"plan_id": "<plan_id>", "album": "Discovery", "upgrade": false, "files": [{"from": "/data/downloads/Daft Punk - Discovery [FLAC]/01.flac", "to": "/data/music/Daft Punk/Discovery (2001)/01.flac", "tag_changes": [{"tag": "Album", "now": "", "new": "Discovery"}], "tagged_as_other_album": false, "renamed_because": null}]}}
 ```
 
 #### `POST /downloads/{download_id}/import`
 
-Import a download exactly as previewed. Refused if anything changed since the preview. Never replaces files: if the album already has some, the state is `upgrade` until you choose Replace or Discard on the Downloads page.
+Import a download exactly as previewed. Refused if anything changed since the preview. Never replaces files: if the album already has some, the state is `upgrade` until you choose Replace or Discard on the Downloads page. An import that fails halfway is a 500; the download's `message` in `GET /downloads` says why.
 
 | Argument | In | Type | Required | Meaning |
 |---|---|---|---|---|
@@ -684,7 +684,7 @@ POST /api/zuppa/v1/downloads/5/import
 {"plan_id": "<plan_id>", "skip": []}
 
 200
-{"data": {"state": "imported", "message": ""}}
+{"data": {"state": "imported", "message": "14 files imported to /data/music/Daft Punk/Discovery (2001)"}}
 ```
 
 ### Torrents added outside Zuppa
@@ -701,7 +701,7 @@ POST /api/zuppa/v1/downloads/5/import
 GET /api/zuppa/v1/external-torrents?offset=50
 
 200
-{"data": {"found": 51, "torrents": [{"client_id": 1, "client": "qBittorrent", "hash": "<hash>", "name": "Daft Punk - Discovery", "size": "412 MB", "status": "Seeding", "progress_percent": 100}], "errors": []}}
+{"data": {"found": 51, "torrents": [{"client_id": 1, "client": "qBittorrent", "hash": "<hash>", "name": "Daft Punk - Discovery", "size": "412.0 MB", "status": "Seeding", "progress_percent": 100}], "errors": []}}
 ```
 
 #### `GET /external-torrents/{client_id}/{hash}/suggestions`
@@ -752,7 +752,7 @@ POST /api/zuppa/v1/external-torrents/1/<hash>/track
 GET /api/zuppa/v1/review?offset=0
 
 200
-{"data": {"found": 1, "files": [{"file_id": 31, "path": "unsorted/01.mp3", "tags": {"artist": "Daft Punk", "album": "Discovry", "title": "One More Time"}, "guess": {"album_id": 15, "title": "Discovery", "match_percent": 71}, "artists": [{"artist_id": 2, "name": "Daft Punk"}]}]}}
+{"data": {"found": 1, "files": [{"file_id": 31, "path": "/data/music/unsorted/01.mp3", "tags": {"artist": "Daft Punk", "album": "Discovry", "title": "One More Time"}, "guess": {"album_id": 15, "title": "Discovery", "match_percent": 71}, "artists": [{"artist_id": 2, "name": "Daft Punk"}]}]}}
 ```
 
 #### `POST /review/{file_id}`
@@ -785,7 +785,7 @@ POST /api/zuppa/v1/review/31
 GET /api/zuppa/v1/rename-preview?offset=0
 
 200
-{"data": {"template": "{artist}/{album} ({year})/{track} - {title}", "matched_files": 1, "found": 1, "files": [{"from": "unsorted/01.mp3", "to": "Daft Punk/Discovery (2001)/01 - One More Time.mp3", "tag_changes": []}]}}
+{"data": {"template": "{artist}/{album} ({year})/{track} - {title}", "matched_files": 1, "found": 1, "files": [{"from": "/data/music/unsorted/01.mp3", "to": "/data/music/Daft Punk/Discovery (2001)/01 - One More Time.mp3", "tag_changes": []}]}}
 ```
 
 #### `POST /library/scan`

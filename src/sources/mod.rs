@@ -22,6 +22,34 @@ pub struct ClientRow {
     pub enabled: bool,
 }
 
+/// A failure of a download client or indexer rather than of the request, for errors that carry no `reqwest::Error`.
+#[derive(Debug)]
+pub struct Outside(pub String);
+
+impl Outside {
+    pub fn from_error(e: anyhow::Error) -> Self {
+        Self(format!("{e:#}"))
+    }
+}
+
+impl std::fmt::Display for Outside {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Outside {}
+
+/// A service's address for messages, without the login or API key a user may have put in it.
+pub fn shown(url: &str) -> String {
+    let Ok(mut u) = reqwest::Url::parse(url) else { return "its address".into() };
+    let _ = u.set_username("");
+    let _ = u.set_password(None);
+    u.set_query(None);
+    u.set_fragment(None);
+    u.into()
+}
+
 /// (kind, label) for the settings form.
 pub const KINDS: &[(&str, &str)] = &[("qbittorrent", "qBittorrent"), ("slskd", "slskd (Soulseek)")];
 
@@ -42,8 +70,8 @@ impl ClientRow {
 
     pub async fn connect(&self) -> anyhow::Result<Client> {
         match self.kind.as_str() {
-            "qbittorrent" => Ok(Client::Qbit(Qbit::login(&self.url, &self.username, &self.password).await?)),
-            "slskd" => Ok(Client::Slskd(Slskd::login(self.id, &self.url, &self.username, &self.password).await?)),
+            "qbittorrent" => Ok(Client::Qbit(Qbit::login(&self.url, &self.username, &self.password).await.map_err(Outside::from_error)?)),
+            "slskd" => Ok(Client::Slskd(Slskd::login(self.id, &self.url, &self.username, &self.password).await.map_err(Outside::from_error)?)),
             k => bail!("unknown download client kind {k}"),
         }
     }
@@ -147,4 +175,14 @@ async fn torrent_rows(db: &PgPool, client_id: i64) -> sqlx::Result<Vec<(i64, Str
         .bind(client_id)
         .fetch_all(db)
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn shown_addresses_hold_no_secrets() {
+        assert_eq!(super::shown("http://user:pass@host:9/api?apikey=k#x"), "http://host:9/api");
+        assert_eq!(super::shown("http://host:8090"), "http://host:8090/");
+        assert_eq!(super::shown("http://user:pass@"), "its address");
+    }
 }
