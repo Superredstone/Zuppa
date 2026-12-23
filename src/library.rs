@@ -1421,6 +1421,8 @@ struct ArtistPage {
     source: &'static str,
     /// (id, label, on this artist)
     tags: Vec<(i64, String, bool)>,
+    /// Whether similar artists can be looked up.
+    suggestions: bool,
 }
 
 impl ArtistPage {
@@ -1567,6 +1569,7 @@ async fn artist(user: User, State(s): State<AppState>, Path(id): Path<String>, Q
         has_files,
         source: metadata::source_name(&s.db).await?,
         tags: crate::tags::choices(&s.db, &own_tags).await?,
+        suggestions: crate::suggestions::enabled(&s.db).await?,
     })
 }
 

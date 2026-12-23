@@ -205,8 +205,17 @@ pub async fn artists_by_link(links: &[String]) -> anyhow::Result<HashMap<String,
     if links.len() == 1 {
         query.push(("resource", "https://musicbrainz.org/"));
     }
+    // MusicBrainz is often too busy for this one, and answers a moment later.
+    let mut found = get::<Links>("url", &query).await;
+    for _ in 0..2 {
+        if found.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        found = get("url", &query).await;
+    }
     // Without the address: with every link in it, it would fill the log.
-    let found = get::<Links>("url", &query).await.map_err(|e| e.downcast::<reqwest::Error>().map_or_else(|e| e, |e| e.without_url().into()));
+    let found = found.map_err(|e| e.downcast::<reqwest::Error>().map_or_else(|e| e, |e| e.without_url().into()));
     Ok(found.context("Looking up links on MusicBrainz")?.artists())
 }
 

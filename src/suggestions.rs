@@ -4,7 +4,8 @@ use askama::Template;
 use axum::{
     Form, Router,
     extract::{Path, State},
-    response::Response,
+    http::StatusCode,
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use serde::Deserialize;
@@ -15,14 +16,14 @@ use uuid::Uuid;
 use crate::{
     AppError, AppState,
     auth::User,
-    library::setting,
+    library::{detached, setting},
     profiles::Choices,
     render,
     similar::{self, SOURCES, Similar},
 };
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/suggestions", get(page)).route("/suggestions/{mbid}", post(hide))
+    Router::new().route("/suggestions", get(page)).route("/suggestions/{mbid}", post(hide)).route("/artists/{id}/similar", get(similar_to))
 }
 
 /// SQL: whether artist `a` counts for suggestions. Custom ones have an ID no source knows.
@@ -213,6 +214,62 @@ async fn hide(_: User, State(s): State<AppState>, Path(mbid): Path<Uuid>, Form(f
     render(SuggestionsList { list: list(&s.db).await? })
 }
 
+#[derive(sqlx::FromRow)]
+struct SimilarRow {
+    mbid: String,
+    name: String,
+    /// Its id, if it is in the library.
+    added: Option<i64>,
+}
+
+#[derive(Template)]
+#[template(path = "artist_similar.html")]
+struct SimilarList {
+    id: i64,
+    artists: Vec<SimilarRow>,
+    failed: bool,
+}
+
+/// Artists similar to one artist, monitored or not; sources without a recent answer are asked now.
+async fn similar_to(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+    let mbid: Option<Uuid> = sqlx::query_scalar("SELECT mbid FROM artists WHERE id = $1 AND NOT custom").bind(id).fetch_optional(&s.db).await?;
+    let (Some(mbid), true) = (mbid, enabled(&s.db).await?) else {
+        return Ok((StatusCode::NOT_FOUND, "Suggestions are off, or this artist has none.").into_response());
+    };
+    let db = s.db.clone();
+    let failed = detached(async move { ask_now(&db, id, &mbid).await }).await?;
+    let artists: Vec<SimilarRow> = sqlx::query_as(
+        "SELECT s.mbid::text AS mbid, min(s.name) AS name, min(a.id) AS added
+         FROM similar_artists s LEFT JOIN artists a ON a.mbid = s.mbid
+         WHERE s.artist_id = $1 AND NOT EXISTS (SELECT 1 FROM hidden_suggestions h WHERE h.mbid = s.mbid)
+         GROUP BY s.mbid ORDER BY min(s.position), min(s.name)",
+    )
+    .bind(id)
+    .fetch_all(&s.db)
+    .await?;
+    // An older answer, or another source's, is better than an error.
+    render(SimilarList { id, failed: failed && artists.is_empty(), artists })
+}
+
+/// Asks the sources that have not answered for this artist in the last 7 days; true if one failed.
+async fn ask_now(db: &PgPool, artist: i64, mbid: &Uuid) -> anyhow::Result<bool> {
+    let recent: Vec<String> = sqlx::query_scalar("SELECT source FROM similar_fetches WHERE artist_id = $1 AND fetched_at >= now() - interval '7 days'")
+        .bind(artist)
+        .fetch_all(db)
+        .await?;
+    let mut failed = false;
+    for (source, label) in SOURCES.iter().filter(|s| !recent.iter().any(|r| r == s.0)) {
+        match similar::fetch(source, db, mbid).await {
+            Ok(found) => store(db, artist, source, &found).await?,
+            Err(e) => {
+                tracing::warn!("Similar artists from {label}: {e:#}");
+                failed = true;
+            }
+        }
+    }
+    Ok(failed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,6 +309,24 @@ mod tests {
         store(&db, a, "one", &[]).await.unwrap();
         assert_eq!(names(&db, false).await, ["Far", "Both"]);
         assert_eq!(names(&db, true).await, ["Close"]);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn lists_artists_similar_to_one(db: PgPool) {
+        let (a, _) = artist(&db, "A", false, false).await;
+        let (b, b_mbid) = artist(&db, "B", false, false).await;
+        // Every source has answered, so none is asked.
+        for (source, _) in SOURCES {
+            store(&db, a, source, &[similar("New", 1), Similar { mbid: b_mbid, name: "B".into() }, similar("Unwanted", 2)]).await.unwrap();
+        }
+        sqlx::query("INSERT INTO hidden_suggestions VALUES ($1)").bind(Uuid::from_u128(2)).execute(&db).await.unwrap();
+        let open = async || similar_to(User { username: "u".into() }, State(AppState { db: db.clone() }), Path(a)).await.ok().unwrap();
+        assert_eq!(open().await.status(), StatusCode::NOT_FOUND);
+        crate::library::set_setting(&db, ENABLED, "on").await.unwrap();
+        let page = String::from_utf8(axum::body::to_bytes(open().await.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
+        assert!(page.contains(r#"aria-label="Add New""#) && page.contains(&format!(r#"href="/artists/{b}""#)), "{page}");
+        assert!(!page.contains(r#"aria-label="Add B""#) && !page.contains("Unwanted"), "{page}");
     }
 
     #[sqlx::test]
