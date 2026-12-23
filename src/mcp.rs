@@ -458,11 +458,11 @@ fn changes(args: &Value, keys: &[&str]) -> Result<(), String> {
 
 /// A release `list_releases` showed. Links stay here: they can carry the indexer's API key, and
 /// `grab_release` must only send what a search found.
-struct Listed {
-    id: uuid::Uuid,
-    album: i64,
-    title: String,
-    link: String,
+pub(crate) struct Listed {
+    pub(crate) id: uuid::Uuid,
+    pub(crate) album: i64,
+    pub(crate) title: String,
+    pub(crate) link: String,
 }
 
 /// shortcut: in memory, so a restart or 500 newer results mean listing again; move to a table if that gets in the way.
@@ -471,12 +471,17 @@ const MAX_LISTED: usize = 500;
 /// Results per `list_releases` answer, to keep it short.
 const MAX_RELEASES: usize = 30;
 
-fn remember(r: Listed) {
+pub(crate) fn remember(r: Listed) {
     let mut listed = LISTED.lock().unwrap();
     if listed.len() == MAX_LISTED {
         listed.pop_front();
     }
     listed.push_back(r);
+}
+
+/// Album, title and link of a listed release, for Lidarr's API, which names only the release.
+pub(crate) fn listed_any(id: uuid::Uuid) -> Option<(i64, String, String)> {
+    LISTED.lock().unwrap().iter().find(|r| r.id == id).map(|r| (r.album, r.title.clone(), r.link.clone()))
 }
 
 /// Title and link of a release listed for this album.
