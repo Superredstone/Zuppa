@@ -11,6 +11,7 @@
     {% for s in songs %}
     <tr>
       <td class="has-text-grey">{{ loop.index }}</td>
+      <td style="width: 64px"><figure class="image is-48x48">{% if let Some(m) = s.album_mbid %}<img data-src="/covers/{{ m }}" alt="">{% endif %}</figure></td>
       <td>
         <p class="has-text-weight-semibold">{{ s.title }}</p>
         <p class="is-size-7 has-text-grey">{% if let Some(a) = s.album_id %}<a href="/albums/{{ a }}">{{ s.album }}</a>{% if !s.about.is_empty() %} · {{ s.about }}{% endif %}{% else %}{{ s.album }} · not in this artist's albums{% endif %}</p>
