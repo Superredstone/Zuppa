@@ -34,12 +34,12 @@
         <td>{% if let Some(c) = r.match_confidence %}<span class="tag is-warning">{{ "{:.0}"|format(c * 100.0) }}%</span>{% else %}<span class="tag is-danger">None</span>{% endif %}</td>
         <td>
           <form method="post" action="/library/review/{{ r.id }}" hx-post="/library/review/{{ r.id }}" hx-target="closest tr" hx-swap="outerHTML">
-            <div class="field has-addons">
-              {% if !r.artist_ids.is_empty() %}
+            <div class="field has-addons is-flex-wrap-wrap">
               <div class="control is-expanded has-icons-left dropdown combo">
                 <input type="hidden" name="album" value="{% if let Some(rg) = r.release_group_id %}{{ rg }}{% endif %}">
-                <input class="input is-small" type="text" autocomplete="off" placeholder="Search albums" role="combobox" aria-expanded="false" aria-label="Album for {{ r.path }}"
-                  value="{% for (artist_id, id, name) in albums %}{% if r.release_group_id.unwrap_or(0) == *id && r.artist_ids.contains(artist_id) %}{{ name }}{% endif %}{% endfor %}">
+                <input class="input is-small" type="text" name="q" autocomplete="off" placeholder="Search your albums by artist or title" role="combobox" aria-expanded="false" aria-label="Album for {{ r.path }}"
+                  value="{% for (artist_id, id, name) in albums %}{% if r.release_group_id.unwrap_or(0) == *id && r.artist_ids.contains(artist_id) %}{{ name }}{% endif %}{% endfor %}"
+                  hx-get="/library/review/albums" hx-vals='{"not": "{% for id in r.artist_ids %}{% if !loop.first %},{% endif %}{{ id }}{% endfor %}"}' hx-trigger="input changed delay:300ms" hx-target="next .combo-more" hx-swap="innerHTML" hx-sync="this:replace">
                 <span class="icon is-small is-left"><i class="fas fa-magnifying-glass"></i></span>
                 <div class="dropdown-menu combo-menu" role="listbox"><div class="dropdown-content">
                   {% for (aid, artist) in artists %}{% if r.artist_ids.contains(aid) %}
@@ -50,15 +50,15 @@
                     {% endif %}{% endfor %}
                   </div>
                   {% endif %}{% endfor %}
+                  <div class="combo-more" aria-live="polite"></div>
+                  <p class="dropdown-item has-text-grey combo-hint is-hidden">Type an artist or album.</p>
                   <p class="dropdown-item has-text-grey combo-empty is-hidden">No album matches.</p>
                 </div></div>
               </div>
               <div class="control"><button class="button is-small is-primary" name="action" value="accept"><span class="icon"><i class="fas fa-check"></i></span><span>Confirm</span></button></div>
-              {% else %}
-              <div class="control is-expanded"><p class="is-size-7 has-text-grey pt-1 pr-2">None of this file's credited artists is added. <a href="/artists">Add the artist</a> to pick an album.</p></div>
-              {% endif %}
               <div class="control"><button class="button is-small" name="action" value="skip" formnovalidate><span class="icon"><i class="fas fa-ban"></i></span><span>Skip</span></button></div>
             </div>
+            {% if r.artist_ids.is_empty() %}<p class="help">Artist not in Zuppa yet? <a href="/artists{% if let Some(v) = r.file_artist %}?q={{ v|urlencode }}{% endif %}">Add the artist</a> first, then come back.</p>{% endif %}
           </form>
         </td>
       </tr>
@@ -68,26 +68,31 @@
 </div>
 {% endif %}
 <script>
-// Searchable album picker: the text box filters the list, picking an item fills the hidden album field.
+// Searchable album picker: the text box filters the file's own artists and htmx adds the other artists' albums below;
+// picking an item fills the hidden album field.
 for (const combo of document.querySelectorAll('.combo')) {
   const [hidden, input] = combo.querySelectorAll('input');
-  const items = [...combo.querySelectorAll('[data-id]')];
+  const more = combo.querySelector('.combo-more'), empty = combo.querySelector('.combo-empty'), hint = combo.querySelector('.combo-hint');
+  const own = [...combo.querySelectorAll('[data-id]')];
+  const items = () => [...combo.querySelectorAll('[data-id]')];
   const valid = () => input.setCustomValidity(hidden.value ? '' : 'Pick an album from the list.');
   const open = on => { combo.classList.toggle('is-active', on); input.setAttribute('aria-expanded', on); };
-  const shown = () => items.filter(a => !a.classList.contains('is-hidden'));
-  const mark = a => { items.forEach(i => i.classList.toggle('is-active', i === a)); a?.scrollIntoView({ block: 'nearest' }); };
+  const shown = () => items().filter(a => !a.classList.contains('is-hidden'));
+  const mark = a => { items().forEach(i => i.classList.toggle('is-active', i === a)); a?.scrollIntoView({ block: 'nearest' }); };
   const pick = a => { hidden.value = a.dataset.id; input.value = a.textContent; valid(); open(false); };
   const filter = q => {
-    for (const a of items) a.classList.toggle('is-hidden', !a.textContent.toLowerCase().includes(q));
+    more.replaceChildren();
+    for (const a of own) a.classList.toggle('is-hidden', !a.textContent.toLowerCase().includes(q));
     for (const g of combo.querySelectorAll('.combo-group')) g.classList.toggle('is-hidden', !g.querySelector('[data-id]:not(.is-hidden)'));
-    combo.querySelector('.combo-empty').classList.toggle('is-hidden', shown().length > 0);
+    hint.classList.toggle('is-hidden', q !== '' || own.length > 0);
+    empty.classList.add('is-hidden'); // only known once the other artists are searched
     mark(shown()[0]);
   };
   valid();
-  const show = () => { filter(''); mark(items.find(a => a.dataset.id === hidden.value)); open(true); };
+  const show = () => { filter(''); mark(own.find(a => a.dataset.id === hidden.value)); open(true); };
   input.addEventListener('focus', () => { input.select(); show(); });
   input.addEventListener('click', () => combo.classList.contains('is-active') || show());
-  input.addEventListener('input', () => { hidden.value = ''; valid(); filter(input.value.toLowerCase()); open(true); });
+  input.addEventListener('input', () => { hidden.value = ''; valid(); filter(input.value.trim().toLowerCase()); open(true); });
   input.addEventListener('keydown', e => {
     const list = shown(), i = list.findIndex(a => a.classList.contains('is-active'));
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); open(true); mark(list[Math.max(0, Math.min(list.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))]); }
@@ -95,7 +100,11 @@ for (const combo of document.querySelectorAll('.combo')) {
     else if (e.key === 'Escape') open(false);
   });
   input.addEventListener('blur', () => setTimeout(() => open(false), 150));
-  for (const a of items) a.addEventListener('mousedown', e => { e.preventDefault(); pick(a); });
+  more.addEventListener('htmx:afterSwap', () => {
+    empty.classList.toggle('is-hidden', !input.value.trim() || shown().length > 0);
+    if (!shown().some(a => a.classList.contains('is-active'))) mark(shown()[0]);
+  });
+  combo.addEventListener('mousedown', e => { const a = e.target.closest('[data-id]'); if (a) { e.preventDefault(); pick(a); } });
 }
 </script>
 {% endblock %}

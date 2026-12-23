@@ -1,0 +1,4 @@
+{% if others && !albums.is_empty() %}<p class="dropdown-item heading has-text-grey mb-0">Other artists</p>{% endif %}
+{% for a in albums %}
+<a class="dropdown-item" role="option" data-id="{{ a.id }}">{{ a.title }}{% if !a.year.is_empty() %} ({{ a.year }}){% endif %} · {{ a.artist }}</a>
+{% endfor %}
