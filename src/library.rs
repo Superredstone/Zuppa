@@ -2904,39 +2904,42 @@ async fn decide(_: User, headers: axum::http::HeaderMap, State(s): State<AppStat
     Ok(Redirect::to("/library/review").into_response())
 }
 
+async fn apply(_: User, State(s): State<AppState>, Query(only): Query<Scope>) -> Result<Response, AppError> {
+    let db = s.db.clone();
+    // Spawned so that leaving the page can't stop it between the files and the database.
+    tokio::spawn(async move { apply_all(&db, only).await }).await??;
+    let query = scope_view(&s.db, only).await?.map(|v| v.query).unwrap_or_default();
+    Ok(Redirect::to(&format!("/library/preview{query}")).into_response())
+}
+
 /// Applies the preview the user just saw, recomputed server-side: writes tags, then moves the file
 /// within the library. Never overwrites an existing file; failures are reported and skipped.
-async fn apply(_: User, State(s): State<AppState>, Query(only): Query<Scope>) -> Result<Response, AppError> {
-    let (_, _, rows) = plan(&s.db, only).await?;
-    let results = tokio::task::spawn_blocking(move || {
-        let mut taken = std::collections::HashSet::new();
-        rows.into_iter()
-            .map(|r| {
-                let res = match &r.to {
-                    Some(to) if !taken.insert(to.clone()) => Err(anyhow::anyhow!("another file already goes to {to}")),
-                    _ => apply_one(&r),
-                };
-                (r, res)
-            })
-            .collect::<Vec<_>>()
-    })
-    .await?;
+async fn apply_all(db: &PgPool, only: Scope) -> anyhow::Result<()> {
+    let (_, _, rows) = plan(db, only).await?;
+    let mut taken = std::collections::HashSet::new();
     let (mut ok, mut failed) = (0, Vec::new());
-    for (r, res) in results {
-        match res {
-            Ok(()) => {
-                ok += 1;
-                let tag = |k: &str| r.tags.iter().find(|t| t.0 == k).map(|t| t.2.clone());
-                sqlx::query(
-                    "UPDATE files SET path = $2, album_artist = coalesce($3, album_artist), album = coalesce($4, album) WHERE path = $1",
-                )
-                .bind(&r.from)
-                .bind(r.to.as_ref().unwrap_or(&r.from))
-                .bind(tag("Album artist"))
-                .bind(tag("Album"))
-                .execute(&s.db)
-                .await?;
+    for r in rows {
+        let duplicate = r.to.as_ref().filter(|to| !taken.insert(to.to_string()));
+        let (r, res) = match duplicate {
+            Some(to) => {
+                let e = anyhow::anyhow!("another file already goes to {to}");
+                (r, Err(e))
             }
+            None => {
+                tokio::task::spawn_blocking(move || {
+                    let res = apply_one(&r);
+                    (r, res)
+                })
+                .await?
+            }
+        };
+        // Saved file by file, so a stop halfway loses at most one.
+        let res = match res {
+            Ok(()) => save_applied(db, &r).await.context("the file was changed, but saving that failed"),
+            e => e,
+        };
+        match res {
+            Ok(()) => ok += 1,
             Err(e) => {
                 tracing::warn!("applying {}: {e:#}", r.from);
                 failed.push(format!("{}: {e:#}", r.from));
@@ -2947,12 +2950,26 @@ async fn apply(_: User, State(s): State<AppState>, Query(only): Query<Scope>) ->
     if !failed.is_empty() {
         msg += &format!(" {} failed: {}", failed.len(), failed.join("; "));
     }
-    set_setting(&s.db, "library.last_apply", &msg).await?;
+    set_setting(db, "library.last_apply", &msg).await?;
     if ok > 0 {
-        crate::notify::library_changed(&s.db);
+        crate::notify::library_changed(db);
     }
-    let query = scope_view(&s.db, only).await?.map(|v| v.query).unwrap_or_default();
-    Ok(Redirect::to(&format!("/library/preview{query}")).into_response())
+    Ok(())
+}
+
+/// Records what `apply_one` did to a file. Marks it as seen, so a scan that started before the move keeps the row.
+async fn save_applied(db: &PgPool, r: &PreviewRow) -> Result<(), sqlx::Error> {
+    let tag = |k: &str| r.tags.iter().find(|t| t.0 == k).map(|t| t.2.clone());
+    sqlx::query(
+        "UPDATE files SET path = $2, album_artist = coalesce($3, album_artist), album = coalesce($4, album), seen_at = now() WHERE path = $1",
+    )
+    .bind(&r.from)
+    .bind(r.to.as_ref().unwrap_or(&r.from))
+    .bind(tag("Album artist"))
+    .bind(tag("Album"))
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 pub(crate) fn apply_one(r: &PreviewRow) -> anyhow::Result<()> {
@@ -3811,6 +3828,46 @@ mod slug_tests {
         if !is_root {
             assert_eq!(paths(&db).await, [p("A/locked/kept.mp3"), p("seen.mp3")]);
         }
+    }
+
+    /// Closing the page during a rename must not leave rows behind with the old paths, as the next scan would forget their matches.
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn rename_finishes_when_the_page_is_closed(db: PgPool) {
+        const FILES: i32 = 50;
+        let root = std::env::temp_dir().join(format!("zuppa-rename-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        set_setting(&db, "library.path", root.to_str().unwrap()).await.unwrap();
+        let (_, album) = add_album(&db, true, false, true).await;
+        let old = |i: i32| root.join(format!("{i}.mp3"));
+        for i in 1..=FILES {
+            std::fs::write(old(i), b"x").unwrap();
+            sqlx::query(
+                "INSERT INTO files (path, size, format, album_artist, album, title, track, release_group_id, manual_release_group_id, match_confidence)
+                 VALUES ($1, 1, 'mp3', 'A', 'B', 'T', $2, $3, $3, 1.0)",
+            )
+            .bind(old(i).to_str().unwrap()).bind(i).bind(album).execute(&db).await.unwrap();
+        }
+        let user = User { username: "u".into() };
+        let request = apply(user, State(AppState { db: db.clone() }), Query(Scope::default()));
+        // Drops the request once the first file has moved, as a closed page does.
+        tokio::select! {
+            biased;
+            _ = async { while old(1).exists() { tokio::time::sleep(std::time::Duration::from_millis(1)).await } } => {}
+            _ = request => {}
+        }
+        let mut saved = 0i64;
+        for _ in 0..100 {
+            saved = sqlx::query_scalar("SELECT count(*) FROM files WHERE starts_with(path, $1) AND manual_release_group_id = $2")
+                .bind(root.join("A").to_str().unwrap()).bind(album).fetch_one(&db).await.unwrap();
+            if saved == i64::from(FILES) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let moved = (1..=FILES).filter(|i| !old(*i).exists()).count();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!((moved, saved), (FILES as usize, i64::from(FILES)));
     }
 
     async fn add_file(db: &PgPool, album: i64) {
