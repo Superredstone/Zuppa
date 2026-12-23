@@ -81,6 +81,13 @@ struct Page {
     error: Option<&'static str>,
 }
 
+impl Page {
+    /// What the page calls its keys.
+    fn key(&self) -> &'static str {
+        if self.api { "key" } else { "token" }
+    }
+}
+
 async fn show(keys: &Keys, user: User, s: &AppState, headers: &HeaderMap, created: Option<String>, error: Option<&'static str>) -> Result<Response, AppError> {
     type Row = (i64, String, chrono::DateTime<chrono::Utc>, Option<chrono::DateTime<chrono::Utc>>, Option<chrono::DateTime<chrono::Utc>>, bool);
     let rows: Vec<Row> = sqlx::query_as("SELECT id, name, created_at, expires_at, last_used_at, read_only FROM mcp_tokens WHERE kind = $1 ORDER BY id")
