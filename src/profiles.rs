@@ -90,6 +90,8 @@ struct Profile {
     is_default: bool,
     /// Artists using it.
     artists: i64,
+    /// Root folders giving it to new artists.
+    root_folders: i64,
 }
 
 /// Checkboxes of one list: its label, the action that switches them, and (name, checked).
@@ -119,7 +121,8 @@ struct List {
 async fn profiles(db: &PgPool) -> sqlx::Result<Vec<Profile>> {
     sqlx::query_as(
         "SELECT id, name, types, exclude, id = default_metadata_profile() AS is_default,
-                (SELECT count(*) FROM artists WHERE metadata_profile_id = p.id) AS artists
+                (SELECT count(*) FROM artists WHERE metadata_profile_id = p.id) AS artists,
+                (SELECT count(*) FROM root_folders WHERE metadata_profile_id = p.id) AS root_folders
          FROM metadata_profiles p ORDER BY id",
     )
     .fetch_all(db)
@@ -164,7 +167,8 @@ async fn edit(_: User, State(s): State<AppState>, Path((id, action)): Path<(i64,
         // One in use or for new artists stays; `$2` only keeps the parameters alike.
         "delete" => {
             "DELETE FROM metadata_profiles p WHERE id = $1 AND $2::text IS NOT NULL AND id <> default_metadata_profile()
-               AND NOT EXISTS (SELECT 1 FROM artists WHERE metadata_profile_id = p.id)"
+               AND NOT EXISTS (SELECT 1 FROM artists WHERE metadata_profile_id = p.id)
+               AND NOT EXISTS (SELECT 1 FROM root_folders WHERE metadata_profile_id = p.id)"
         }
         _ => "",
     };
@@ -241,5 +245,25 @@ mod tests {
         send(all[2].id, "delete", "").await;
         let left: Vec<_> = profiles(&db).await.unwrap().iter().map(|p| (p.id, p.artists, p.is_default)).collect();
         assert_eq!(left, [(first, 0, true), (second, 1, false)]);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn a_metadata_profile_of_a_root_folder_stays(db: PgPool) {
+        let state = || State(AppState { db: db.clone() });
+        let user = || User { username: "u".into() };
+        assert!(new(user(), state()).await.is_ok());
+        let id = profiles(&db).await.unwrap()[1].id;
+        let delete = async || {
+            assert!(edit(user(), state(), Path((id, "delete".into())), Form(EditForm { name: String::new() })).await.is_ok());
+            List { profiles: profiles(&db).await.unwrap() }
+        };
+        sqlx::query("INSERT INTO root_folders (name, path, metadata_profile_id) VALUES ('Two', '/two', $1)").bind(id).execute(&db).await.unwrap();
+        let list = delete().await;
+        assert_eq!(list.profiles.iter().find(|p| p.id == id).map(|p| p.root_folders), Some(1));
+        let html = list.render().unwrap();
+        assert!(html.contains("and 1 root folder.") && !html.contains(&format!("/{id}/delete")));
+        sqlx::query("UPDATE root_folders SET metadata_profile_id = NULL").execute(&db).await.unwrap();
+        assert!(delete().await.profiles.iter().all(|p| p.id != id));
     }
 }

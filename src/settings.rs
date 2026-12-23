@@ -192,6 +192,8 @@ struct ProfileView {
     is_default: bool,
     /// Artists using it.
     artists: i64,
+    /// Root folders giving it to new artists.
+    root_folders: i64,
     /// (format id, name, allowed): allowed ones in profile order, then the rest greyed out.
     rows: Vec<(i64, String, bool)>,
     allowed: usize,
@@ -214,23 +216,24 @@ struct QualityList {
 
 async fn profiles(db: &sqlx::PgPool) -> Result<Vec<ProfileView>, sqlx::Error> {
     let formats = all_formats(db).await?;
-    // `Profile`, then whether it is the default, and how many artists use it.
-    type Row = (i64, String, Vec<i64>, Option<i64>, bool, i64);
+    // `Profile`, then whether it is the default, and how many artists and root folders use it.
+    type Row = (i64, String, Vec<i64>, Option<i64>, bool, i64, i64);
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT id, name, format_ids, upgrade_until, id = default_quality_profile(), (SELECT count(*) FROM artists WHERE quality_profile_id = p.id)
+        "SELECT id, name, format_ids, upgrade_until, id = default_quality_profile(), (SELECT count(*) FROM artists WHERE quality_profile_id = p.id),
+                (SELECT count(*) FROM root_folders WHERE quality_profile_id = p.id)
          FROM quality_profiles p ORDER BY id",
     )
     .fetch_all(db)
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, name, ids, upgrade_until, is_default, artists)| {
+        .map(|(id, name, ids, upgrade_until, is_default, artists, root_folders)| {
             let mut rows: Vec<_> = ids.iter().filter_map(|i| formats.iter().find(|f| f.id == *i)).map(|f| (f.id, f.name.clone(), true)).collect();
             let allowed = rows.len();
             rows.extend(formats.iter().filter(|f| !ids.contains(&f.id)).map(|f| (f.id, f.name.clone(), false)));
             // An upgrade target the profile no longer allows means nothing; show it as off.
             let upgrade_until = upgrade_until.filter(|u| ids.contains(u));
-            ProfileView { id, name, is_default, artists, rows, allowed, upgrade_until }
+            ProfileView { id, name, is_default, artists, root_folders, rows, allowed, upgrade_until }
         })
         .collect())
 }
@@ -288,7 +291,8 @@ async fn quality_edit(_: User, State(s): State<AppState>, Path((id, action)): Pa
         ("delete", _) => {
             sqlx::query(
                 "DELETE FROM quality_profiles p WHERE id = $1 AND id <> default_quality_profile()
-                   AND NOT EXISTS (SELECT 1 FROM artists WHERE quality_profile_id = p.id)",
+                   AND NOT EXISTS (SELECT 1 FROM artists WHERE quality_profile_id = p.id)
+                   AND NOT EXISTS (SELECT 1 FROM root_folders WHERE quality_profile_id = p.id)",
             )
             .bind(id)
             .execute(&s.db)
@@ -488,6 +492,32 @@ async fn lidarr_page(user: User, State(s): State<AppState>, headers: HeaderMap) 
 async fn lidarr_key_new(_: User, State(s): State<AppState>) -> Result<Response, AppError> {
     crate::api::regenerate(&s.db).await?;
     Ok(Redirect::to("/settings/lidarr").into_response())
+}
+
+#[cfg(test)]
+mod quality_tests {
+    use super::*;
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn a_quality_profile_of_a_root_folder_stays(db: sqlx::PgPool) {
+        let state = || State(AppState { db: db.clone() });
+        let user = || User { username: "u".into() };
+        assert!(quality_new(user(), state()).await.is_ok());
+        let id = profiles(&db).await.unwrap().last().unwrap().id;
+        let delete = async || {
+            let form = Form(EditForm { format: 0, name: String::new(), until: String::new() });
+            assert!(quality_edit(user(), state(), Path((id, "delete".into())), form).await.is_ok());
+            QualityList { profiles: profiles(&db).await.unwrap() }
+        };
+        sqlx::query("INSERT INTO root_folders (name, path, quality_profile_id) VALUES ('Two', '/two', $1)").bind(id).execute(&db).await.unwrap();
+        let list = delete().await;
+        assert_eq!(list.profiles.iter().find(|p| p.id == id).map(|p| p.root_folders), Some(1));
+        let html = list.render().unwrap();
+        assert!(html.contains("and 1 root folder.") && !html.contains(&format!("/{id}/delete")));
+        sqlx::query("UPDATE root_folders SET quality_profile_id = NULL").execute(&db).await.unwrap();
+        assert!(delete().await.profiles.iter().all(|p| p.id != id));
+    }
 }
 
 #[cfg(test)]

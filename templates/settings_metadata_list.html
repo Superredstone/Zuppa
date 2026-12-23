@@ -23,8 +23,8 @@
         {% endfor %}
       </div>
       {% endfor %}
-      <p class="is-size-7 has-text-grey">Used by {{ p.artists }} artist{% if p.artists != 1 %}s{% endif %}.{% if p.artists > 0 && !p.is_default %} Give them another profile to delete this one.{% endif %}</p>
-      {% if !p.is_default && p.artists == 0 %}
+      <p class="is-size-7 has-text-grey">Used by {{ p.artists }} artist{% if p.artists != 1 %}s{% endif %}{% if p.root_folders > 0 %} and {{ p.root_folders }} root folder{% if p.root_folders != 1 %}s{% endif %}{% endif %}.{% if p.artists + p.root_folders > 0 && !p.is_default %} Give them another profile to delete this one.{% endif %}</p>
+      {% if !p.is_default && p.artists + p.root_folders == 0 %}
       <div class="buttons is-right mt-4">
         <button class="button is-small is-danger is-light" hx-post="/settings/metadata/{{ p.id }}/delete" hx-target="#profiles"
                 hx-confirm="Delete {{ p.name }}?"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete</span></button>
