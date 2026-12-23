@@ -28,6 +28,11 @@ pub async fn album(db: &sqlx::PgPool, mbid: &uuid::Uuid) -> anyhow::Result<Optio
     if use_skyhook(db).await? { Ok(Some(skyhook::album(mbid).await?)) } else { musicbrainz::album(mbid).await }
 }
 
+/// Web links of an artist (streaming services, home page...) from the selected source.
+pub async fn artist_links(db: &sqlx::PgPool, mbid: &uuid::Uuid) -> anyhow::Result<Vec<String>> {
+    if use_skyhook(db).await? { skyhook::artist_links(mbid).await } else { musicbrainz::artist_links(mbid).await }
+}
+
 /// First release date of a release group from the selected source.
 pub async fn release_group_date(db: &sqlx::PgPool, mbid: &uuid::Uuid) -> anyhow::Result<String> {
     if use_skyhook(db).await? { skyhook::release_group_date(mbid).await } else { musicbrainz::release_group_date(mbid).await }

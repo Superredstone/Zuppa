@@ -1,7 +1,7 @@
 //! MusicBrainz web service v2: artist search/lookup and release-group browse.
 use anyhow::Context;
 use serde::{Deserialize, de::DeserializeOwned};
-use std::{sync::LazyLock, time::Duration};
+use std::{collections::HashMap, sync::LazyLock, time::Duration};
 use tokio::{
     sync::Mutex,
     time::{Instant, sleep_until},
@@ -150,6 +150,64 @@ pub async fn release_group_date(mbid: &uuid::Uuid) -> anyhow::Result<String> {
 
 pub async fn artist(mbid: &uuid::Uuid) -> anyhow::Result<Artist> {
     get(&format!("artist/{mbid}"), &[("inc", "aliases")]).await
+}
+
+pub async fn artist_links(mbid: &uuid::Uuid) -> anyhow::Result<Vec<String>> {
+    #[derive(Deserialize)]
+    struct Res {
+        relations: Vec<Relation>,
+    }
+    #[derive(Deserialize)]
+    struct Relation {
+        url: Link,
+    }
+    let res: Res = get(&format!("artist/{mbid}"), &[("inc", "url-rels")]).await?;
+    Ok(res.relations.into_iter().map(|r| r.url.resource).collect())
+}
+
+#[derive(Deserialize)]
+struct Links {
+    urls: Vec<Link>,
+}
+
+#[derive(Deserialize)]
+struct Link {
+    resource: String,
+    #[serde(default)]
+    relations: Vec<LinkRelation>,
+}
+
+#[derive(Deserialize)]
+struct LinkRelation {
+    artist: Option<LinkedArtist>,
+}
+
+#[derive(Deserialize)]
+struct LinkedArtist {
+    id: uuid::Uuid,
+    name: String,
+}
+
+impl Links {
+    fn artists(self) -> HashMap<String, (uuid::Uuid, String)> {
+        self.urls.into_iter().filter_map(|l| Some((l.resource, l.relations.into_iter().find_map(|r| r.artist).map(|a| (a.id, a.name))?))).collect()
+    }
+}
+
+/// The artist each of these web links (at most 100) belongs to; links MusicBrainz doesn't have are left out.
+pub async fn artists_by_link(links: &[String]) -> anyhow::Result<HashMap<String, (uuid::Uuid, String)>> {
+    if links.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut query = vec![("inc", "artist-rels")];
+    query.extend(links.iter().map(|l| ("resource", l.as_str())));
+    // One link alone gets another form of answer, and a 404 when unknown.
+    if links.len() == 1 {
+        query.push(("resource", "https://musicbrainz.org/"));
+    }
+    // Without the address: with every link in it, it would fill the log.
+    let found = get::<Links>("url", &query).await.map_err(|e| e.downcast::<reqwest::Error>().map_or_else(|e| e, |e| e.without_url().into()));
+    Ok(found.context("Looking up links on MusicBrainz")?.artists())
 }
 
 /// Official albums, EPs and singles of an artist (no bootleg-only groups), all pages.
@@ -317,6 +375,16 @@ pub async fn download(url: &str) -> anyhow::Result<Option<(Vec<u8>, String)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_artists_of_links() {
+        let json = r#"{"urls":[
+            {"resource":"https://www.deezer.com/artist/415","relations":[{"type":"free streaming","artist":{"id":"5b11f4ce-a62d-471e-81fc-a69a8278c7da","name":"Nirvana"}}]},
+            {"resource":"https://www.deezer.com/artist/1","relations":[]}],"url-offset":0,"url-count":2}"#;
+        let found = serde_json::from_str::<Links>(json).unwrap().artists();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found["https://www.deezer.com/artist/415"].1, "Nirvana");
+    }
 
     #[test]
     fn reads_alias_names() {
