@@ -1253,7 +1253,9 @@ async fn add_confident_artists(db: &PgPool) -> anyhow::Result<usize> {
         let Ok(id) = Uuid::parse_str(&a.id) else { continue };
         // One failing artist must not stop the rest.
         match insert_artist(db, id).await {
-            Ok((id, _)) => added.push(id),
+            Ok((id, true)) => added.push(id),
+            // Already there, maybe added by hand meanwhile: keep its folder and profiles.
+            Ok(_) => {}
             Err(e) => tracing::warn!("auto-adding {name}: {e:#}"),
         }
     }
@@ -2141,7 +2143,9 @@ async fn add_tagged_artists(db: &PgPool) -> anyhow::Result<usize> {
     for id in ids {
         // One unknown or failing ID must not stop the rest.
         match insert_artist(db, id).await {
-            Ok((id, _)) => added.push(id),
+            Ok((id, true)) => added.push(id),
+            // Already there, maybe added by hand meanwhile: keep its folder and profiles.
+            Ok(_) => {}
             Err(e) => tracing::warn!("adding tagged artist {id}: {e:#}"),
         }
     }
@@ -4390,6 +4394,25 @@ mod slug_tests {
         assert_eq!(state().await, [(2, true, true, false), (2, true, true, false), (1, false, false, false)]);
         settle_roots(&db, &[without], Some(2)).await.unwrap();
         assert_eq!(state().await[2], (2, true, true, false));
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn scan_keeps_the_root_folder_of_artists_already_there(db: PgPool) {
+        sqlx::query("INSERT INTO root_folders (id, name, path) VALUES (2, 'Two', '/two')").execute(&db).await.unwrap();
+        let mbid = Uuid::new_v4();
+        sqlx::query("INSERT INTO artists (mbid, name, sort_name) VALUES ($1, 'Old name', 'Old name')").bind(mbid).execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO files (path, size, format, artist, mb_artist_id) VALUES ('/two/x.mp3', 1, 'mp3', 'Scan keeps folder', $1)")
+            .bind(mbid)
+            .execute(&db)
+            .await
+            .unwrap();
+        // Cached, so nothing is looked up online: the tag name leads to the artist that is already there.
+        let found = serde_json::from_value(serde_json::json!({"id": mbid, "name": "Scan keeps folder", "sort-name": "Scan keeps folder"})).unwrap();
+        SEARCH_CACHE.lock().unwrap().insert("Scan keeps folder".into(), vec![found]);
+        assert_eq!(add_confident_artists(&db).await.unwrap(), 0);
+        let root: i64 = sqlx::query_scalar("SELECT root_folder_id FROM artists").fetch_one(&db).await.unwrap();
+        assert_eq!(root, 1);
     }
 
     #[sqlx::test]
