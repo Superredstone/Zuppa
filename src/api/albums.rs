@@ -181,8 +181,15 @@ fn found(a: &AlbumHit, artist: Option<&Value>, fixed: &Fixed) -> Value {
     v["remoteCover"] = json!(cover);
     v["artistId"] = artist.map_or(json!(0), |a| a["id"].clone());
     v["artist"] = artist.cloned().unwrap_or_else(|| {
-        let a =
-            Artist { id: a.artist_id.clone(), name: a.artist.clone(), sort_name: a.artist.clone(), disambiguation: String::new(), country: None, image: None };
+        let a = Artist {
+            id: a.artist_id.clone(),
+            name: a.artist.clone(),
+            sort_name: a.artist.clone(),
+            disambiguation: String::new(),
+            country: None,
+            aliases: Vec::new(),
+            image: None,
+        };
         super::artists::found(&a, fixed)
     });
     v

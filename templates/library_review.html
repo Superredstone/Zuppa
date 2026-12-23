@@ -59,7 +59,7 @@
               {% if r.group().is_some() %}<div class="control is-hidden"><button type="button" class="button is-small confirm-all" title="Confirm every file here with the same folder and album tag" disabled hx-post="/library/review/{{ r.id }}{% if let Some(s) = scope %}{{ s.query }}{% endif %}" hx-vals='{"action": "accept_all"}' hx-confirm="Confirm all?" hx-disabled-elt="this"><span class="icon"><i class="fas fa-check-double"></i></span><span></span></button></div>{% endif %}
               <div class="control"><button class="button is-small" name="action" value="skip" formnovalidate><span class="icon"><i class="fas fa-ban"></i></span><span>Skip</span></button></div>
             </div>
-            {% if r.artist_ids.is_empty() %}<p class="help">Artist not in Zuppa yet? <a href="/artists{% if let Some(v) = r.file_artist %}?q={{ v|urlencode }}{% endif %}" data-tag="{% if let Some(v) = r.file_artist %}{{ v }}{% endif %}" onclick="return findArtist(this)">Add the artist</a> first.</p>{% endif %}
+            {% if r.release_group_id.is_none() %}<p class="help">Artist not in Zuppa yet? <a href="/artists{% if let Some(v) = r.file_artist %}?q={{ v|urlencode }}{% endif %}" data-tag="{% if let Some(v) = r.file_artist %}{{ v }}{% endif %}" onclick="return findArtist(this)">Add the artist</a> first.</p>{% endif %}
           </form>
         </td>
       </tr>
