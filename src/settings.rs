@@ -4,7 +4,7 @@ use axum::{
     Form, Router,
     extract::Path,
     extract::State,
-    http::{HeaderMap, header},
+    http::HeaderMap,
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
@@ -14,7 +14,7 @@ use crate::sources::torznab::{Format, Quality, Release};
 
 use crate::{
     AppError, AppState,
-    auth::User,
+    auth::{User, base_url},
     downloads::{CHECK_SECS, SEARCH_HOURS},
     library::{OVERRIDE_IMAGES, REVIEW_BELOW, library_path, review_below, set_setting, setting, setting_num},
     metadata::SOURCE_KEY,
@@ -464,8 +464,7 @@ struct LidarrPage {
 }
 
 async fn lidarr_page(user: User, State(s): State<AppState>, headers: HeaderMap) -> Result<Response, AppError> {
-    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("localhost:8080");
-    render(LidarrPage { user: Some(user), url: format!("http://{host}"), api_key: crate::api::key(&s.db).await? })
+    render(LidarrPage { user: Some(user), url: base_url(&headers), api_key: crate::api::key(&s.db).await? })
 }
 
 async fn lidarr_key_new(_: User, State(s): State<AppState>) -> Result<Response, AppError> {

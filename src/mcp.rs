@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::{
     AppError, AppState,
-    auth::User,
+    auth::{User, base_url},
     calendar,
     custom::{self, AlbumForm, ArtistForm, SongForm},
     downloads, external, library, logs, metadata, render, wanted,
@@ -108,9 +108,8 @@ async fn show(keys: &Keys, user: User, s: &AppState, headers: &HeaderMap, create
             last_used: used.map(|u| u.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_else(|| "Never".into()),
         })
         .collect();
-    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("localhost:8080");
     let api = keys.kind == API.kind;
-    let url = format!("http://{host}{}", if api { "/api/zuppa/v1" } else { "/mcp" });
+    let url = format!("{}{}", base_url(headers), if api { "/api/zuppa/v1" } else { "/mcp" });
     render(Page { user: Some(user), api, path: keys.path, url, today: day(now), tokens, created, error })
 }
 

@@ -80,7 +80,7 @@ Torrents go to the first enabled qBittorrent that accepts them, Soulseek results
 
 Torrents you added to qBittorrent yourself can be imported too: **Downloads → Import from qBittorrent**, pick the torrent, then the album (its artist must already be in Zuppa).
 
-Music on your own device goes in through **Upload**: drop songs or whole album folders, check the album suggested for each group, and add them. If the album already has files, you choose between adding to them and replacing them, which waits for your confirmation on the Downloads page. Behind a reverse proxy, raise its upload limit (nginx: `client_max_body_size`), as it applies to each song.
+Music on your own device goes in through **Upload**: drop songs or whole album folders, check the album suggested for each group, and add them. If the album already has files, you choose between adding to them and replacing them, which waits for your confirmation on the Downloads page. Behind a reverse proxy, raise its upload limit (nginx: `client_max_body_size`), as it applies to each song, and set `TRUST_PROXY=true` in Zuppa's environment so the addresses it shows start with `https://` (the proxy must send `X-Forwarded-Proto` and pass on the `Host` header).
 
 ## 🛠️ Development
 

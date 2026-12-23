@@ -14,7 +14,7 @@ use sqlx::PgPool;
 
 use crate::{
     AppError, AppState,
-    auth::User,
+    auth::{User, base_url},
     library::{set_setting, setting},
     render,
 };
@@ -121,8 +121,7 @@ async fn page(user: User, State(s): State<AppState>, headers: HeaderMap) -> Resu
             }
         }
     }
-    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("localhost:8080");
-    let feed = format!("http://{host}/calendar.ics?token={}", token(&s.db).await?);
+    let feed = format!("{}/calendar.ics?token={}", base_url(&headers), token(&s.db).await?);
     render(CalendarPage { user: Some(user), months, undated, feed })
 }
 

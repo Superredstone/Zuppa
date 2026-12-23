@@ -113,7 +113,7 @@ const LOCKOUT: Duration = Duration::from_secs(60);
 const ACCOUNT_MAX: u32 = 100;
 const ACCOUNT_WINDOW: Duration = Duration::from_secs(15 * 60);
 
-/// `TRUST_PROXY=true`: take the client IP from the reverse proxy's `X-Forwarded-For`.
+/// `TRUST_PROXY=true`: take the client IP and scheme from the reverse proxy's `X-Forwarded-For` and `X-Forwarded-Proto`.
 static TRUST_PROXY: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("TRUST_PROXY").is_ok_and(|v| v == "true" || v == "1"));
 
 /// After MAX_FAILS wrong passwords from one IP, refuse that IP for LOCKOUT after each further failure;
@@ -138,6 +138,25 @@ fn client_ip(peer: IpAddr, headers: &axum::http::HeaderMap, trust_proxy: bool) -
         .and_then(|v| v.rsplit(',').next())
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(peer)
+}
+
+/// The address this request reached us at, without a trailing slash, for links the user copies.
+pub fn base_url(headers: &axum::http::HeaderMap) -> String {
+    origin(headers, *TRUST_PROXY)
+}
+
+/// `https` only when, with `trust_proxy`, the last `X-Forwarded-Proto` entry (our proxy's) says so.
+fn origin(headers: &axum::http::HeaderMap, trust_proxy: bool) -> String {
+    let https = trust_proxy
+        && headers
+            .get_all("x-forwarded-proto")
+            .iter()
+            .next_back()
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.rsplit(',').next())
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("https"));
+    let host = headers.get(axum::http::header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("localhost:8080");
+    format!("{}://{host}", if https { "https" } else { "http" })
 }
 
 /// Creates a session for `user_id`, sets the cookie and redirects to `to`.
@@ -235,5 +254,17 @@ mod tests {
         assert_eq!(super::client_ip(peer, &h, false), peer);
         assert_eq!(super::client_ip(peer, &h, true), "1.2.3.4".parse::<std::net::IpAddr>().unwrap());
         assert_eq!(super::client_ip(peer, &axum::http::HeaderMap::new(), true), peer);
+    }
+
+    #[test]
+    fn origin_uses_the_proxys_scheme() {
+        let mut h = axum::http::HeaderMap::new();
+        h.insert("host", "music.example.com".parse().unwrap());
+        assert_eq!(super::origin(&h, true), "http://music.example.com");
+        h.insert("x-forwarded-proto", "http, https".parse().unwrap());
+        assert_eq!(super::origin(&h, true), "https://music.example.com");
+        assert_eq!(super::origin(&h, false), "http://music.example.com");
+        h.insert("x-forwarded-proto", "javascript".parse().unwrap());
+        assert_eq!(super::origin(&h, true), "http://music.example.com");
     }
 }
