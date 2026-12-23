@@ -1,7 +1,6 @@
-{% extends "base.html" %}
+{% extends "settings_base.html" %}
 {% block title %}{% if api %}API keys{% else %}MCP access{% endif %} · Zuppa{% endblock %}
 {% block content %}
-{% let tab = *path %}{% include "settings_tabs.html" %}
 <h1 class="title">{% if api %}API keys{% else %}MCP access{% endif %}</h1>
 {% let key = self.key() %}
 <p class="subtitle is-6 has-text-grey">{% if api %}Let scripts and other programs use Zuppa through its REST API{% else %}Let AI assistants use Zuppa through the MCP server{% endif %} at <code>{{ url }}</code>. Send a {{ key }} as <code>Authorization: Bearer &lt;{{ key }}&gt;</code>. A read-only {{ key }} can only look things up. Any other {{ key }} can add artists and albums, choose what is monitored, search for, download and import music, settle the review queue, change covers and photos, and add, edit and remove custom artists, albums and songs; none can delete files. Removing a {{ key }} cuts off access at once. {% if api %}MCP access and Prowlarr use their own keys.{% else %}The REST API uses its own keys.{% endif %}</p>

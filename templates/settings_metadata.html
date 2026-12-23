@@ -1,7 +1,6 @@
-{% extends "base.html" %}
+{% extends "settings_base.html" %}
 {% block title %}Metadata profiles · Zuppa{% endblock %}
 {% block content %}
-{% let tab = "/settings/metadata" %}{% include "settings_tabs.html" %}
 <h1 class="title">Metadata profiles</h1>
 <p class="subtitle is-6 has-text-grey">Each artist's profile decides which releases can be monitored. Changes save as you click; they count for albums found later and the next time you apply an artist's Monitor dialog.</p>
 <div id="profiles">{% include "settings_metadata_list.html" %}</div>

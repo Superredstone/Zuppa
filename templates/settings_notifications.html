@@ -1,7 +1,6 @@
-{% extends "base.html" %}
+{% extends "settings_base.html" %}
 {% block title %}{{ heading() }} · Zuppa{% endblock %}
 {% block content %}
-{% let tab = base() %}{% include "settings_tabs.html" %}
 <h1 class="title">{{ heading() }}</h1>
 <p class="subtitle is-6 has-text-grey">{{ intro() }}</p>
 {% if !targets.is_empty() %}

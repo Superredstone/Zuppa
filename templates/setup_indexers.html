@@ -1,7 +1,6 @@
-{% extends "base.html" %}
+{% extends "settings_base.html" %}
 {% block title %}Indexers · Zuppa{% endblock %}
 {% block content %}
-{% let tab = "/setup/indexers" %}{% include "settings_tabs.html" %}
 <h1 class="title">Indexers</h1>
 <p class="subtitle is-6 has-text-grey">Album searches query every enabled indexer that fits the artist's <a href="/settings/tags">tags</a> and merge the results. Add a Prowlarr feed once and tick the Prowlarr indexers to search through it; Jackett's "all" feed or any other Torznab feed works too.</p>
 {% if !indexers.is_empty() %}

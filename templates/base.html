@@ -45,6 +45,7 @@
     .modal-card.is-wide { width: 90vw; max-width: 1200px; }
     .app-sidebar { min-height: calc(100vh - 3.5rem); border-right: 1px solid var(--bulma-border-weak); }
     .app-sidebar .menu { width: 13rem; }
+    details > * { box-sizing: border-box; } /* the browser's own box in between breaks Bulma's inherited sizing */
     .wanted-info { flex: 1 1 14rem; } /* text keeps a readable width; buttons wrap below it on phones */
     .toasts { position: fixed; right: 1rem; top: 4.25rem; z-index: 50; width: min(24rem, calc(100vw - 2rem)); }
     .save-bar { position: sticky; bottom: 0; z-index: 5; background-color: var(--bulma-scheme-main); border-top: 1px solid var(--bulma-border-weak); } /* Save stays in view on long forms */
@@ -96,6 +97,7 @@
   <div class="columns is-gapless mb-0">
     <aside class="column is-narrow is-hidden-mobile app-sidebar">
       <div class="menu p-4">
+        {% block sidebar %}
         <p class="menu-label">Music</p>
         <ul class="menu-list">
           <li><a href="/"><span class="icon"><i class="fas fa-house"></i></span> Home</a></li>
@@ -117,6 +119,7 @@
           <li><a href="/logs"><span class="icon"><i class="fas fa-file-lines"></i></span> Logs</a></li>
           <li><a href="/settings"><span class="icon"><i class="fas fa-gear"></i></span> Settings</a></li>
         </ul>
+        {% endblock %}
       </div>
     </aside>
     <main class="column"><div class="section">
@@ -130,6 +133,7 @@
     </div>
     <div class="hero-body"><div class="container">
   {% endif %}
+  {% block subnav %}{% endblock %}
   {% block content %}{% endblock %}
   {% if user.is_some() %}</div></main></div>{% else %}</div></div></section>{% endif %}
   <div class="toasts" id="toasts" aria-live="polite"></div>
@@ -157,7 +161,10 @@
       b.setAttribute("aria-expanded", open);
     }));
     document.querySelectorAll(".menu-list a").forEach(a => {
-      if (a.pathname === location.pathname || (a.pathname === "/settings" && document.getElementById("settings-tabs"))) { a.classList.add("is-active"); a.setAttribute("aria-current", "page"); }
+      if (a.pathname !== location.pathname) return;
+      a.classList.add("is-active");
+      a.setAttribute("aria-current", "page");
+      if (a.closest("#settings-nav")) document.getElementById("settings-current").innerHTML = a.innerHTML;
     });
     document.querySelectorAll("[data-modal]").forEach(b => b.addEventListener("click", () => document.getElementById(b.dataset.modal).classList.add("is-active")));
     // A modal the server opened from the URL (?edit=3) drops that query when closed, so a reload doesn't reopen it (like its Cancel link).

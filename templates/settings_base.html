@@ -1,0 +1,12 @@
+{# Layout of the settings pages: their menu takes the place of the main one, and on phones folds away above the page. #}
+{% extends "base.html" %}
+{% block sidebar %}
+<ul class="menu-list mb-4"><li><a href="/"><span class="icon"><i class="fas fa-arrow-left"></i></span> Back</a></li></ul>
+{% include "settings_menu.html" %}
+{% endblock %}
+{% block subnav %}
+<details class="box p-0 is-hidden-tablet" id="settings-nav">
+  <summary class="is-flex is-align-items-center is-justify-content-space-between p-4 is-clickable"><span class="has-text-weight-semibold" id="settings-current">Settings menu</span><span class="icon"><i class="fas fa-chevron-down"></i></span></summary>
+  <nav class="menu px-4 pb-4" aria-label="Settings">{% include "settings_menu.html" %}</nav>
+</details>
+{% endblock %}
