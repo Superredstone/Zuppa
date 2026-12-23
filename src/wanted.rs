@@ -176,21 +176,29 @@ fn ago(now: DateTime<Utc>, at: DateTime<Utc>) -> String {
     }
 }
 
-/// Albums with files below the active profile's "upgrade until" format: id → description.
+/// Albums with files below the "upgrade until" format of their artist's profile: id → description.
 async fn below_target(db: &PgPool, ids: &[i64]) -> anyhow::Result<HashMap<i64, String>> {
-    let q = crate::settings::active_quality(db).await?;
-    let Some(target) = q.upgrade_until.and_then(|u| q.formats.iter().find(|f| f.id == u)) else { return Ok(HashMap::new()) };
-    let cutoff = q.rank(target);
-    let files: Vec<(i64, String, Option<i32>, Option<i32>)> =
-        sqlx::query_as("SELECT release_group_id, format, bitrate, bit_depth FROM files WHERE release_group_id = ANY($1)").bind(ids).fetch_all(db).await?;
-    let mut by_album: HashMap<i64, Vec<Option<&crate::sources::torznab::Format>>> = HashMap::new();
-    for (id, ext, br, bd) in &files {
-        by_album.entry(*id).or_default().push(q.file_format(ext, *br, *bd));
+    let profiles = crate::settings::qualities(db).await?;
+    // (album, profile, extension, bitrate, bit depth)
+    type FileRow = (i64, i64, String, Option<i32>, Option<i32>);
+    let files: Vec<FileRow> = sqlx::query_as(
+        "SELECT r.id, a.quality_profile_id, f.format, f.bitrate, f.bit_depth FROM files f JOIN release_groups r ON r.id = f.release_group_id
+         JOIN artists a ON a.id = r.artist_id WHERE r.id = ANY($1) AND a.quality_profile_id IS NOT NULL",
+    )
+    .bind(ids)
+    .fetch_all(db)
+    .await?;
+    let mut by_album: HashMap<(i64, i64), Vec<_>> = HashMap::new();
+    for (id, profile, ext, br, bd) in files {
+        by_album.entry((id, profile)).or_default().push((ext, br, bd));
     }
     let mut out = HashMap::new();
-    for (id, formats) in by_album {
+    for ((id, profile), files) in by_album {
+        let Some(q) = profiles.get(&profile) else { continue };
+        let Some(target) = q.formats.iter().find(|f| Some(f.id) == q.upgrade_until) else { continue };
+        let cutoff = q.rank(target);
         // A file not rescanned since bitrates were added has no format yet: skip, as search_wanted does.
-        let Some(formats) = formats.into_iter().collect::<Option<Vec<_>>>() else { continue };
+        let Some(formats) = files.iter().map(|(ext, br, bd)| q.file_format(ext, *br, *bd)).collect::<Option<Vec<_>>>() else { continue };
         let Some(worst) = formats.iter().max_by_key(|f| q.rank(f)) else { continue };
         if q.rank(worst) > cutoff {
             let below = formats.iter().filter(|f| q.rank(f) > cutoff).count();
@@ -388,7 +396,10 @@ async fn page(user: User, State(s): State<AppState>, Query(t): Query<Tab>) -> Re
             _ => groups.push(Group { artist_id: i.artist_id, artist: i.artist.clone(), mbid: i.artist_mbid.clone(), items: vec![i] }),
         }
     }
-    let q = crate::settings::active_quality(&s.db).await?;
+    let has_target =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM artists a JOIN quality_profiles p ON p.id = a.quality_profile_id WHERE p.upgrade_until IS NOT NULL)")
+            .fetch_one(&s.db)
+            .await?;
     let unchecked = if tab == "incomplete" {
         crate::library::unchecked_albums(&s.db).await?.into_iter().filter(|a| a.2 == crate::library::TagCheck::Unknown).count()
     } else {
@@ -403,7 +414,7 @@ async fn page(user: User, State(s): State<AppState>, Query(t): Query<Tab>) -> Re
         chips,
         total,
         auto: setting(&s.db, AUTO_SEARCH).await?.as_deref() == Some("on"),
-        has_target: q.upgrade_until.is_some(),
+        has_target,
     })
 }
 
@@ -616,5 +627,34 @@ mod tests {
         let now = Utc::now();
         assert_eq!(ago(now, now), "just now");
         assert_eq!(ago(now, now - chrono::Duration::days(3)), "3 days ago");
+    }
+
+    /// The same file is good enough for one artist's profile and below the target of another's.
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn upgrades_follow_the_artists_profile(db: PgPool) {
+        sqlx::raw_sql(
+            "INSERT INTO quality_profiles (id, name, format_ids, upgrade_until)
+                 SELECT p, p::text, ARRAY(SELECT id FROM formats WHERE name = 'FLAC' OR p = 91 ORDER BY name = 'FLAC' DESC, id),
+                        CASE WHEN p <> 92 THEN (SELECT id FROM formats WHERE name = CASE WHEN p = 90 THEN 'FLAC' ELSE 'MP3 320' END) END
+                 FROM unnest(ARRAY[90, 91, 92]) p;
+             INSERT INTO artists (id, mbid, name, sort_name, quality_profile_id) SELECT p, gen_random_uuid(), 'A', 'A', p FROM unnest(ARRAY[90, 91, 92]) p;
+             INSERT INTO release_groups (id, mbid, artist_id, title) SELECT id, gen_random_uuid(), id, 'B' FROM artists;
+             INSERT INTO files (path, size, format, bitrate, release_group_id) SELECT id::text, 1, 'mp3', 320, id FROM artists;",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let below = below_target(&db, &[90, 91, 92]).await.unwrap();
+        assert_eq!(below.keys().copied().collect::<Vec<_>>(), [90]);
+        let cutoffs: Vec<_> = {
+            let mut all = Vec::new();
+            for album in [90, 92] {
+                let q = crate::settings::album_quality(&db, album).await.unwrap();
+                all.push((q.allowed.len(), q.cutoff()));
+            }
+            all
+        };
+        assert_eq!(cutoffs, [(1, Some(0)), (1, None)]);
     }
 }

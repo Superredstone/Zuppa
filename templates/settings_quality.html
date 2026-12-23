@@ -3,6 +3,6 @@
 {% block content %}
 {% let tab = "/settings/quality" %}{% include "settings_tabs.html" %}
 <h1 class="title">Quality profiles</h1>
-<p class="subtitle is-6 has-text-grey">Searches use the active profile: they pick the highest allowed format, and seeders break ties. Changes save as you click. Add formats or change how they are recognized and their size limits under <a href="/settings/formats">Formats</a>.</p>
+<p class="subtitle is-6 has-text-grey">Searches use the profile of the artist, set in its Monitor dialog: they pick the highest allowed format, and seeders break ties. Changes save as you click. Add formats or change how they are recognized and their size limits under <a href="/settings/formats">Formats</a>.</p>
 <div id="profiles">{% include "settings_quality_list.html" %}</div>
 {% endblock %}

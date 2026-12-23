@@ -45,7 +45,7 @@ async fn list(State(s): State<AppState>, q: Q) -> Answer {
     if found.is_empty() && errors.iter().any(|e| e != library::NO_FIT) {
         return Err(Outside(errors.join("; ")).into());
     }
-    let quality = crate::settings::active_quality(&s.db).await?;
+    let quality = crate::settings::album_quality(&s.db, album).await?;
     let releases: Vec<Value> = found
         .into_iter()
         .take(MAX)

@@ -1,8 +1,8 @@
 {# Shared "how to monitor" dialog. Buttons open it with data-action, data-name, data-title, data-mbid,
-   data-artist (album add), data-album-only (hides the option select and type filter), data-monitor-new ("true" ticks it),
+   data-artist (album add), data-album-only (hides the option select and profiles), data-monitor-new ("true" ticks it),
    data-monitor (the option to open on, "" = keep; absent = "all", without the keep option),
-   data-types and data-exclude (the artist's own filter, comma-joined; absent = follows the default). #}
-<div class="modal" id="monitor-modal" data-default-types="{{ default_types }}" data-default-exclude="{{ default_exclude }}">
+   data-quality and data-metadata (the artist's profile ids; absent = the defaults). Needs `profiles`. #}
+<div class="modal" id="monitor-modal" data-default-quality="{{ profiles.default_quality }}" data-default-metadata="{{ profiles.default_metadata }}">
   <div class="modal-background"></div>
   <form class="modal-card" method="post" id="monitor-form">
     <header class="modal-card-head"><p class="modal-card-title" id="monitor-title"></p><button type="button" class="delete" aria-label="Close"></button></header>
@@ -16,16 +16,10 @@
           <option value="" id="monitor-keep">Keep current selection</option>
           {% include "monitor_options.html" %}
         </select></div></div>
-        <p class="help">Applies to the albums the artist has now; albums not picked stop being monitored.<span id="monitor-keep-help"> “Keep current selection” leaves them as they are, even if you change the release types below.</span></p>
+        <p class="help">Applies to the albums the artist has now; albums not picked stop being monitored.<span id="monitor-keep-help"> “Keep current selection” leaves them as they are, even if you change the metadata profile below.</span></p>
       </div>
-      <div class="field" id="monitor-filter">
-        <input type="hidden" name="filter" id="monitor-filter-mode">
-        <label class="checkbox"><input type="checkbox" id="monitor-use-default"> Use the default release types</label>
-        <p class="help">Set on the <a href="/settings">settings page</a>. Untick to give this artist its own.</p>
-        <div class="mt-3" id="monitor-own">
-          {% include "type_filter.html" %}
-        </div>
-        <p class="help">The options above and later refreshes never pick albums of other types or with a skipped label.</p>
+      <div class="mb-3" id="monitor-profiles">
+        {% let prefix = "monitor" %}{% let keep = false %}{% include "profile_fields.html" %}
       </div>
       <div class="field">
         <label class="checkbox"><input type="checkbox" name="monitor_new" value="true" id="monitor-new"> Monitor new albums</label>
@@ -54,20 +48,13 @@ function askMonitor(b) {
   keep.hidden = keep.disabled = adding;
   document.getElementById("monitor-keep-help").classList.toggle("is-hidden", adding);
   document.getElementById("monitor-select").value = adding ? "all" : d.monitor;
-  document.getElementById("monitor-filter").classList.toggle("is-hidden", albumOnly);
-  // Album-only adds leave the artist's filter alone: a disabled field is not sent.
-  document.getElementById("monitor-filter-mode").disabled = albumOnly;
-  const m = document.getElementById("monitor-modal").dataset, own = d.types !== undefined;
-  document.getElementById("monitor-use-default").checked = !own;
-  document.getElementById("monitor-own").classList.toggle("is-hidden", !own);
-  setTypeFilter(f, own ? d.types : m.defaultTypes, own ? d.exclude : m.defaultExclude);
+  document.getElementById("monitor-profiles").classList.toggle("is-hidden", albumOnly);
+  const m = document.getElementById("monitor-modal").dataset;
+  f.elements.quality_profile.value = d.quality || m.defaultQuality;
+  f.elements.metadata_profile.value = d.metadata || m.defaultMetadata;
+  // Album-only adds leave the artist's profiles alone: a disabled field is not sent.
+  f.elements.quality_profile.disabled = f.elements.metadata_profile.disabled = albumOnly;
   document.getElementById("monitor-new").checked = d.monitorNew === "true";
   document.getElementById("monitor-modal").classList.add("is-active");
 }
-document.getElementById("monitor-use-default").addEventListener("change", e => {
-  document.getElementById("monitor-own").classList.toggle("is-hidden", e.target.checked);
-});
-document.getElementById("monitor-form").addEventListener("submit", () => {
-  document.getElementById("monitor-filter-mode").value = document.getElementById("monitor-use-default").checked ? "default" : "own";
-});
 </script>

@@ -84,10 +84,10 @@ async fn root_folder(State(s): State<AppState>, Path(id): Path<i64>) -> Answer {
     Ok(if id == ONLY { Json(root(&s.db).await?).into_response() } else { missing() })
 }
 
-/// The active profile; None on an install without any.
+/// The default profile; None on an install without any.
 async fn quality(db: &PgPool) -> Result<Option<Value>, Fail> {
-    let Some((id, name, allowed, until)) = crate::settings::active_profile(db).await? else { return Ok(None) };
-    let formats = crate::settings::active_quality(db).await?.formats;
+    let Some((id, name, allowed, until)) = crate::settings::default_profile(db).await? else { return Ok(None) };
+    let formats = crate::settings::default_quality(db).await?.formats;
     // Lidarr lists the best quality last.
     let mut items: Vec<_> = formats.iter().map(|f| (allowed.iter().position(|a| *a == f.id), f)).collect();
     items.sort_by_key(|(rank, _)| std::cmp::Reverse(rank.unwrap_or(usize::MAX)));
@@ -109,8 +109,9 @@ async fn quality_profile(State(s): State<AppState>, Path(id): Path<i64>) -> Answ
 
 /// The album types monitored by default, as Lidarr's one metadata profile.
 async fn metadata(db: &PgPool) -> Result<Value, Fail> {
-    let (types, exclude) = library::default_filter(db).await?;
-    let has = |list: &str, t: &str| list.split(',').any(|x| x == t);
+    let (types, exclude): (Vec<String>, Vec<String>) =
+        sqlx::query_as("SELECT types, exclude FROM metadata_profiles WHERE id = default_metadata_profile()").fetch_one(db).await?;
+    let has = |list: &[String], t: &str| list.iter().any(|x| x == t);
     let item = |i: usize, name: &str, allowed: bool| json!({ "id": i, "albumType": { "id": i, "name": name }, "allowed": allowed });
     let primary: Vec<_> = library::TYPES.iter().enumerate().map(|(i, t)| item(i, t, has(&types, t))).collect();
     let secondary: Vec<_> =

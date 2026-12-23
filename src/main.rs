@@ -10,6 +10,7 @@ mod logs;
 mod mcp;
 mod metadata;
 mod notify;
+mod profiles;
 mod rest;
 mod retag;
 mod settings;
@@ -99,6 +100,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(auth::routes())
         .merge(setup::routes())
         .merge(settings::routes())
+        .merge(profiles::routes())
         .merge(library::routes())
         .merge(retag::routes())
         .merge(tags::routes())

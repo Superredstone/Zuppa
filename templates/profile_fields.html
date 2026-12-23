@@ -1,0 +1,19 @@
+{# Quality and metadata profile selects of a dialog. Needs `profiles` (`profiles::Choices`); `keep` adds "Keep current", `prefix` starts the ids. #}
+<div class="field">
+  <label class="label" for="{{ prefix }}-quality">Quality profile</label>
+  <div class="control"><div class="select is-fullwidth"><select name="quality_profile" id="{{ prefix }}-quality">
+    {% if keep %}<option value="">Keep current</option>{% endif %}
+    {% for (id, name) in &profiles.quality %}<option value="{{ id }}">{{ name }}</option>
+    {% endfor %}
+  </select></div></div>
+  <p class="help">Which formats searches pick, and until when they look for better ones.</p>
+</div>
+<div class="field">
+  <label class="label" for="{{ prefix }}-metadata">Metadata profile</label>
+  <div class="control"><div class="select is-fullwidth"><select name="metadata_profile" id="{{ prefix }}-metadata">
+    {% if keep %}<option value="">Keep current</option>{% endif %}
+    {% for (id, name) in &profiles.metadata %}<option value="{{ id }}">{{ name }}</option>
+    {% endfor %}
+  </select></div></div>
+  <p class="help">Which releases the options above and later refreshes can monitor. Edit them in <a href="/settings/metadata">Settings</a>.</p>
+</div>

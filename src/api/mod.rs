@@ -298,13 +298,13 @@ impl Paging {
 /// What Lidarr sets per artist and Zuppa has one of.
 struct Fixed {
     root: String,
-    /// The active quality profile.
+    /// The default quality profile.
     quality: i64,
 }
 
 impl Fixed {
     async fn load(db: &PgPool) -> sqlx::Result<Self> {
-        Ok(Self { root: library_path(db).await?, quality: crate::settings::active_profile(db).await?.map_or(0, |p| p.0) })
+        Ok(Self { root: library_path(db).await?, quality: crate::settings::default_profile(db).await?.map_or(0, |p| p.0) })
     }
 
     /// Refuses a body that asks for another folder or profile; left out, null, empty and 0 mean Zuppa's own.

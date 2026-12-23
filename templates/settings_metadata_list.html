@@ -1,0 +1,41 @@
+<div class="columns is-multiline">
+  {% for p in profiles %}
+  <div class="column is-half-desktop is-one-third-widescreen">
+    <div class="box">
+      <div class="field">
+        <div class="control">
+          <input class="input has-text-weight-semibold" name="name" value="{{ p.name }}" aria-label="Profile name" required
+                 hx-post="/settings/metadata/{{ p.id }}/rename" hx-trigger="change" hx-target="#profiles">
+        </div>
+      </div>
+      <div class="mb-4">
+        {% if p.is_default %}
+        <span class="tag is-primary is-medium"><span class="icon"><i class="fas fa-star"></i></span><span>Default for new artists</span></span>
+        {% else %}
+        <button class="button is-small is-primary is-outlined" hx-post="/settings/metadata/{{ p.id }}/use" hx-target="#profiles"><span class="icon"><i class="fas fa-check"></i></span><span>Make default</span></button>
+        {% endif %}
+      </div>
+      {% for (label, action, boxes) in p.boxes() %}
+      <p class="heading mb-2">{{ label }}</p>
+      <div class="checkboxes mb-4">
+        {% for (name, on) in boxes %}<label class="checkbox"><input type="checkbox" {% if on %}checked{% endif %}
+          hx-post="/settings/metadata/{{ p.id }}/{{ action }}" hx-vals='{"name": "{{ name }}"}' hx-target="#profiles"> {{ name }}</label>
+        {% endfor %}
+      </div>
+      {% endfor %}
+      <p class="is-size-7 has-text-grey">Used by {{ p.artists }} artist{% if p.artists != 1 %}s{% endif %}.{% if p.artists > 0 && !p.is_default %} Give them another profile to delete this one.{% endif %}</p>
+      {% if !p.is_default && p.artists == 0 %}
+      <div class="buttons is-right mt-4">
+        <button class="button is-small is-danger is-light" hx-post="/settings/metadata/{{ p.id }}/delete" hx-target="#profiles"
+                hx-confirm="Delete {{ p.name }}?"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete</span></button>
+      </div>
+      {% endif %}
+    </div>
+  </div>
+  {% endfor %}
+  <div class="column is-half-desktop is-one-third-widescreen">
+    <button class="button is-fullwidth is-medium is-primary is-outlined" hx-post="/settings/metadata/new" hx-target="#profiles">
+      <span class="icon"><i class="fas fa-plus"></i></span><span>New profile</span>
+    </button>
+  </div>
+</div>

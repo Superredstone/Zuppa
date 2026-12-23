@@ -685,7 +685,7 @@ pub(crate) const CHECK_SECS: &str = "downloads.check_secs";
 
 /// Monitored, released albums with no matched files and no download that's running, imported or waiting
 /// for review (failed ones are retried): sends each one's best-scored result to a download client.
-/// With "Upgrade until" set on the active profile, also albums whose worst file is below it: only a
+/// With "Upgrade until" set on the artist's quality profile, also albums whose worst file is below it: only a
 /// result in a strictly better format is sent, and its import waits for the user to confirm.
 /// `manual` skips the `search.auto` check; `artist`/`album` narrow the search (an album is searched even if unmonitored).
 pub(crate) async fn search_wanted(db: &PgPool, manual: bool, artist: Option<i64>, album: Option<i64>) -> anyhow::Result<()> {
@@ -698,8 +698,8 @@ pub(crate) async fn search_wanted(db: &PgPool, manual: bool, artist: Option<i64>
     // Shows "searching" on the Wanted page while the album list is still being worked out.
     *PROGRESS.lock().unwrap() = Some((0, 0));
     let _clear = ClearProgress;
-    let wanted: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT r.id, r.title FROM release_groups r
+    let wanted: Vec<(i64, String, Option<i64>)> = sqlx::query_as(
+        "SELECT r.id, r.title, a.quality_profile_id FROM release_groups r JOIN artists a ON a.id = r.artist_id
          WHERE (r.monitored OR $2::bigint IS NOT NULL) AND ($1::bigint IS NULL OR r.artist_id = $1) AND ($2::bigint IS NULL OR r.id = $2)
            AND r.first_release_date <> '' AND r.first_release_date <= to_char(now(), 'YYYY-MM-DD')
            AND NOT EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id)
@@ -710,32 +710,36 @@ pub(crate) async fn search_wanted(db: &PgPool, manual: bool, artist: Option<i64>
     .bind(album)
     .fetch_all(db)
     .await?;
-    let quality = crate::settings::active_quality(db).await?;
-    // (album, title, rank of its worst file; None = not an upgrade)
-    let mut todo: Vec<(i64, String, Option<usize>)> = wanted.into_iter().map(|(id, t)| (id, t, None)).collect();
-    if let Some(cutoff) = quality.upgrade_until.and_then(|u| quality.formats.iter().find(|f| f.id == u)).map(|f| quality.rank(f)) {
-        let have: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT r.id, r.title FROM release_groups r
-             WHERE (r.monitored OR $2::bigint IS NOT NULL) AND ($1::bigint IS NULL OR r.artist_id = $1) AND ($2::bigint IS NULL OR r.id = $2)
-               AND EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id)
-               AND NOT EXISTS (SELECT 1 FROM downloads d WHERE d.release_group_id = r.id AND d.state IN ('downloading', 'review', 'upgrade'))
-             ORDER BY r.id",
-        )
-        .bind(artist)
-        .bind(album)
-        .fetch_all(db)
-        .await?;
-        for (id, title) in have {
-            match album_rank(db, &quality, id).await? {
-                Some(worst) if worst > cutoff => todo.push((id, title, Some(worst))),
-                _ => {}
-            }
+    let have: Vec<(i64, String, Option<i64>)> = sqlx::query_as(
+        "SELECT r.id, r.title, a.quality_profile_id FROM release_groups r JOIN artists a ON a.id = r.artist_id
+         JOIN quality_profiles p ON p.id = a.quality_profile_id AND p.upgrade_until IS NOT NULL
+         WHERE (r.monitored OR $2::bigint IS NOT NULL) AND ($1::bigint IS NULL OR r.artist_id = $1) AND ($2::bigint IS NULL OR r.id = $2)
+           AND EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id)
+           AND NOT EXISTS (SELECT 1 FROM downloads d WHERE d.release_group_id = r.id AND d.state IN ('downloading', 'review', 'upgrade'))
+         ORDER BY r.id",
+    )
+    .bind(artist)
+    .bind(album)
+    .fetch_all(db)
+    .await?;
+    let profiles = crate::settings::qualities(db).await?;
+    // Only an install without any profile has artists without one.
+    let none = crate::settings::default_quality(db).await?;
+    let quality = |profile: Option<i64>| profile.and_then(|p| profiles.get(&p)).unwrap_or(&none);
+    // (album, title, profile, rank of its worst file; None = not an upgrade)
+    let mut todo: Vec<_> = wanted.into_iter().map(|(id, t, p)| (id, t, quality(p), None)).collect();
+    for (id, title, profile) in have {
+        let q = quality(profile);
+        if let (Some(cutoff), Some(worst)) = (q.cutoff(), album_rank(db, q, id).await?)
+            && worst > cutoff
+        {
+            todo.push((id, title, q, Some(worst)));
         }
     }
     let total = todo.len();
     *PROGRESS.lock().unwrap() = Some((0, total));
-    for (i, (id, title, worst)) in todo.into_iter().enumerate() {
-        let note = search_one(db, &quality, id, worst).await?;
+    for (i, (id, title, quality, worst)) in todo.into_iter().enumerate() {
+        let note = search_one(db, quality, id, worst).await?;
         tracing::info!("auto search: {title}: {note}");
         *PROGRESS.lock().unwrap() = Some((i + 1, total));
         // Be gentle with indexers.
@@ -766,11 +770,10 @@ pub(crate) async fn search_album_now(db: &PgPool, id: i64) -> anyhow::Result<Str
         return Ok("Already downloading or waiting for you on the Downloads page".into());
     }
     let files: i64 = sqlx::query_scalar("SELECT count(*) FROM files WHERE release_group_id = $1").bind(id).fetch_one(db).await?;
-    let quality = crate::settings::active_quality(db).await?;
+    let quality = crate::settings::album_quality(db, id).await?;
     let mut worst = None;
     if files > 0 {
-        let cutoff = quality.upgrade_until.and_then(|u| quality.formats.iter().find(|f| f.id == u)).map(|f| quality.rank(f));
-        match (cutoff, album_rank(db, &quality, id).await?) {
+        match (quality.cutoff(), album_rank(db, &quality, id).await?) {
             (Some(c), Some(w)) if w > c => worst = Some(w),
             _ => return Ok("Its files already meet your quality profile".into()),
         }
@@ -787,7 +790,7 @@ async fn search_one(db: &PgPool, quality: &crate::sources::torznab::Quality, id:
         .await?;
     let total = results.len();
     let rejected = results.iter().find_map(|(s, r)| s.as_ref().err().map(|why| (r.title.clone(), why.clone())));
-    // Scored means allowed by the active quality profile (see torznab::score); skip releases
+    // Scored means allowed by the artist's quality profile (see torznab::score); skip releases
     // that already failed for this album, and torrents ignored for any album.
     let best = results
         .into_iter()

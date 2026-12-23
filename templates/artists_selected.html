@@ -55,16 +55,7 @@
         </select></div></div>
         <p class="help">Whether albums a refresh finds later come in monitored.</p>
       </div>
-      <div class="field">
-        <label class="label" for="selected-filter">Release types</label>
-        <div class="control"><div class="select is-fullwidth"><select name="filter" id="selected-filter">
-          <option value="">Keep current</option>
-          <option value="default">Use the default from the settings page</option>
-          <option value="own">Choose for these artists</option>
-        </select></div></div>
-        <p class="help">Albums of other types or with a skipped label are never picked.</p>
-        <div class="mt-3 is-hidden" id="selected-types">{% include "type_filter.html" %}</div>
-      </div>
+      {% let prefix = "selected" %}{% let keep = true %}{% include "profile_fields.html" %}
     </section>
     <footer class="modal-card-foot buttons is-justify-content-flex-end">
       <button type="button" class="button" data-close>Cancel</button>
@@ -109,9 +100,6 @@
     }));
     document.querySelectorAll("#selected-tags [name=action]").forEach(r => r.addEventListener("change", () =>
       document.getElementById("new-tags").closest(".field").classList.toggle("is-hidden", r.value === "remove")));
-    const types = document.getElementById("selected-types"), defaults = document.getElementById("monitor-modal").dataset;
-    setTypeFilter(types, defaults.defaultTypes, defaults.defaultExclude);
-    document.getElementById("selected-filter").addEventListener("change", e => types.classList.toggle("is-hidden", e.target.value !== "own"));
     show();
   });
 </script>

@@ -196,7 +196,7 @@ pub(super) async fn insert(db: &PgPool, fixed: &Fixed, body: &Value, default: &s
     let pool = db.clone();
     // Detached, so that a program hanging up can't stop it halfway.
     let id = library::detached(async move {
-        let (id, _) = library::add_official_artist(&pool, adding.mbid, &adding.option, adding.monitor_new, None).await?;
+        let (id, _) = library::add_official_artist(&pool, adding.mbid, &adding.option, adding.monitor_new, &Default::default()).await?;
         if !adding.only.is_empty() {
             sqlx::query("UPDATE release_groups SET monitored = true WHERE artist_id = $1 AND mbid = ANY($2)")
                 .bind(id)

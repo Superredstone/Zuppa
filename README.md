@@ -133,7 +133,7 @@ One binary and one container, plus Postgres. Workers run as tokio tasks; no micr
 - `root_folders`: the music folders; each artist's new files go to its own
 - `files`: path, format, bitrate, tags, fingerprint, matched `release_group_id` and `match_confidence`
 - `downloads`: what was sent to which client for which album, and its state
-- `download_clients`, `indexers`, `formats`, `quality_profiles`, `notifications`, `mcp_tokens`: what you set up in the UI
+- `download_clients`, `indexers`, `formats`, `quality_profiles`, `metadata_profiles`, `notifications`, `mcp_tokens`: what you set up in the UI
 - `images`: cached and uploaded covers and artist photos
 - `jobs`: background work such as library scans
 - `logs`, `settings`, `users`, `sessions`
@@ -273,7 +273,7 @@ Treat a token like a password, and use HTTPS (e.g. a reverse proxy) outside your
 - **Hardlinks instead of moves** by default so torrents keep seeding. Needs downloads and library on the same filesystem: document a single `/data` mount.
 - **Dry-run/preview for every rename or tag write.**
 - **Rename template language**, e.g. `{artist}/{album} ({year})/{medium}/{artist} - {album} - {track} - {title}`, with live preview on the Rename page.
-- **Quality profiles**: editable formats (title keywords, MB-per-file size limits) ranked per profile; the active profile drives every search. Upgrades search again until an album reaches the profile's target format; each one waits for confirmation.
+- **Quality profiles**: editable formats (title keywords, MB-per-file size limits) ranked per profile; each artist has one, which drives its searches. Metadata profiles say which release types it can monitor. Upgrades search again until an album reaches the profile's target format; each one waits for confirmation.
 - **Download clients** are rows in `download_clients` (kind, URL, credentials) behind a `Client` enum in `src/sources/mod.rs`; a new kind adds a variant.
 - **Respect MusicBrainz rate limits** (1 req/s, proper User-Agent). Cache responses in Postgres; optional self-hosted MB mirror later.
 - **Healthcheck endpoint** + docker compose healthchecks.

@@ -241,8 +241,9 @@ pub(crate) async fn link_artist(db: &PgPool, id: i64, mbid: Uuid) -> anyhow::Res
     let below = review_below(db).await?;
     let mut tx = db.begin().await?;
     let old: Option<Uuid> = sqlx::query_scalar(
-        "UPDATE artists o SET monitor_new = o.monitor_new OR c.monitor_new, monitor_types = coalesce(o.monitor_types, c.monitor_types),
-                exclude_secondary = coalesce(o.exclude_secondary, c.exclude_secondary),
+        "UPDATE artists o SET monitor_new = o.monitor_new OR c.monitor_new,
+                quality_profile_id = CASE WHEN $3 THEN c.quality_profile_id ELSE o.quality_profile_id END,
+                metadata_profile_id = CASE WHEN $3 THEN c.metadata_profile_id ELSE o.metadata_profile_id END,
                 root_folder_id = CASE WHEN $3 THEN c.root_folder_id ELSE o.root_folder_id END
          FROM artists c WHERE o.id = $2 AND NOT o.custom AND c.id = $1 AND c.custom RETURNING c.mbid",
     )
