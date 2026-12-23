@@ -25,6 +25,15 @@
     .one-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .combo .dropdown-menu { width: 100%; } .combo .dropdown-content { max-height: 18rem; overflow: hidden auto; } .combo .dropdown-item { white-space: normal; } .combo .dropdown-item[data-id] { cursor: pointer; } /* review album picker */
     .dropzone { border: 2px dashed var(--bulma-border); border-radius: var(--bulma-radius-large); } .dropzone.is-over { border-color: var(--bulma-primary); background-color: var(--bulma-scheme-main-bis); } /* upload page */
+    /* selecting artists: round check badges, over the photo on cards; the selected ones stand out */
+    .pick input { appearance: none; display: grid; place-content: center; width: 1.75rem; height: 1.75rem; margin: 0; border: 2px solid var(--bulma-border); border-radius: 50%; background-color: var(--bulma-scheme-main); cursor: pointer; }
+    .pick input:hover { border-color: var(--bulma-link); }
+    .pick input:focus-visible { outline: 2px solid var(--bulma-link); outline-offset: 2px; }
+    .pick input:checked { border-color: var(--bulma-link); background-color: var(--bulma-link); }
+    .pick input:checked::before { content: "\f00c"; font: 900 0.875rem/1 "Font Awesome 7 Free"; color: var(--bulma-link-invert); }
+    .card .pick { position: absolute; top: 0.5rem; right: 0.5rem; }
+    .card:has(.pick input:checked) { outline: 3px solid var(--bulma-link); }
+    tr:has(.pick input:checked) { background-color: hsla(var(--bulma-link-h), var(--bulma-link-s), var(--bulma-link-l), 0.15); }
     .table-fixed { table-layout: fixed; }
     /* flat modals: one surface, thin border, no shadow, soft blurred backdrop */
     .modal-background { background-color: hsla(var(--bulma-scheme-h), var(--bulma-scheme-s), 10%, 0.5); backdrop-filter: blur(3px); }
