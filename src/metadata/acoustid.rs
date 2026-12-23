@@ -40,6 +40,7 @@ struct Response {
 }
 #[derive(Deserialize)]
 struct ApiError {
+    code: i32,
     message: String,
 }
 #[derive(Deserialize)]
@@ -69,7 +70,18 @@ fn best(r: Response) -> (f32, Vec<String>) {
     (top.score, ids)
 }
 
-pub async fn lookup(key: &str, duration: i32, fingerprint: &str) -> anyhow::Result<(f32, Vec<String>)> {
+/// `Ok(Err(reason))` when AcoustID rejected this file's data; any other error would hit every file.
+fn outcome(r: Response) -> anyhow::Result<Result<(f32, Vec<String>), String>> {
+    match r.error {
+        // Missing parameter (a duration of 0 counts as one), invalid fingerprint, invalid duration, request too large.
+        Some(e) if matches!(e.code, 2 | 3 | 8 | 19) => Ok(Err(e.message)),
+        Some(e) => anyhow::bail!("AcoustID: {}", e.message),
+        None => Ok(Ok(best(r))),
+    }
+}
+
+/// The best match, or `Ok(Err(reason))` when AcoustID rejects this file's fingerprint or duration.
+pub async fn lookup(key: &str, duration: i32, fingerprint: &str) -> anyhow::Result<Result<(f32, Vec<String>), String>> {
     {
         let mut last = LAST.lock().await;
         if let Some(t) = *last {
@@ -93,10 +105,7 @@ pub async fn lookup(key: &str, duration: i32, fingerprint: &str) -> anyhow::Resu
         .context("Could not reach AcoustID")?
         .json()
         .await?;
-    if let Some(e) = &r.error {
-        anyhow::bail!("AcoustID: {}", e.message);
-    }
-    Ok(best(r))
+    outcome(r)
 }
 
 #[cfg(test)]
@@ -117,5 +126,19 @@ mod tests {
         assert_eq!(best(r), (0.95, vec!["aaa".into(), "bbb".into()]));
         let empty: Response = serde_json::from_str(r#"{"status":"ok","results":[]}"#).unwrap();
         assert_eq!(best(empty), (0.0, vec![]));
+    }
+
+    #[test]
+    fn only_errors_about_the_file_are_rejections() {
+        let answer = |code: i32| {
+            let json = format!(r#"{{"status":"error","error":{{"code":{code},"message":"nope"}}}}"#);
+            outcome(serde_json::from_str(&json).unwrap())
+        };
+        for code in [2, 3, 8, 19] {
+            assert_eq!(answer(code).unwrap(), Err("nope".into()), "code {code}");
+        }
+        for code in [4, 5, 13, 14] {
+            assert!(answer(code).is_err(), "code {code}");
+        }
     }
 }
