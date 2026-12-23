@@ -10,7 +10,9 @@
       </div>
       <div class="field">
         <label class="label" for="root-path">Path</label>
-        <div class="control has-icons-left"><input class="input" id="root-path" name="path" value="{{ path }}" required autocomplete="off"{% if !fixed.is_empty() %} disabled{% endif %}><span class="icon is-left"><i class="fas fa-folder"></i></span></div>
+        <div class="control has-icons-left dropdown combo is-block" id="root-path-combo"><input class="input" id="root-path" name="path" value="{{ path }}" required autocomplete="off"{% if !fixed.is_empty() %} disabled{% endif %}
+          hx-get="/settings/root-folders/suggest" hx-trigger="input changed delay:250ms, focus" hx-target="#root-path-folders" hx-sync="this:replace" hx-disabled-elt="unset" aria-controls="root-path-folders"><span class="icon is-left"><i class="fas fa-folder"></i></span>
+          <div class="dropdown-menu" id="root-path-folders" role="group" aria-label="Folders"></div></div>
         <p class="help">{% if !fixed.is_empty() %}{{ fixed }}{% else %}As Zuppa sees it. It must exist, and can't be inside another root folder or your downloads folder. Saving a new path scans it: artists named in the files' tags are added, and nothing is moved.{% endif %}</p>
       </div>
       <p class="heading mb-3 mt-5">Artists added here start with</p>
@@ -46,5 +48,24 @@
       <button class="button is-primary">{% if id == 0 %}Add{% else %}Save{% endif %}</button>
     </footer>
   </form>
-  <script>document.getElementById("root-monitor").value = "{{ monitor }}";</script>
+  <script>
+    document.getElementById("root-monitor").value = "{{ monitor }}";
+    // The folder list is open while the path or the list has the focus; Escape closes it before the dialog.
+    (combo => {
+      for (const on of ["focusin", "input"]) combo.addEventListener(on, () => combo.classList.add("is-active"));
+      combo.addEventListener("focusout", e => { if (!combo.contains(e.relatedTarget)) combo.classList.remove("is-active"); });
+      combo.addEventListener("keydown", e => {
+        if (e.key !== "Escape" || !combo.matches(".is-active:has(.dropdown-item)")) return;
+        e.stopPropagation();
+        document.getElementById("root-path").focus();
+        combo.classList.remove("is-active");
+      });
+    })(document.getElementById("root-path-combo"));
+    function pickFolder(path) {
+      const input = document.getElementById("root-path");
+      input.value = path + "/";
+      input.focus();
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  </script>
 </div>

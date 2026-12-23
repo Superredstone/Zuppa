@@ -1,0 +1,8 @@
+{# Folders that complete the typed path; picking one lists what is inside it. mousedown must not take the focus, or the list closes before the click. #}
+{% if !folders.is_empty() %}
+<div class="dropdown-content">
+  {% for f in folders %}
+  <button type="button" class="dropdown-item text-break" onmousedown="event.preventDefault()" onclick="pickFolder(this.textContent)">{{ f }}</button>
+  {% endfor %}
+</div>
+{% endif %}
