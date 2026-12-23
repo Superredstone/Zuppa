@@ -79,40 +79,52 @@ pub async fn search_artists(q: &str) -> anyhow::Result<Vec<Artist>> {
     Ok(r.into_iter().map(Artist::from).collect())
 }
 
-/// Official albums and EPs whose title matches.
-pub async fn search_albums(q: &str) -> anyhow::Result<Vec<AlbumHit>> {
-    #[derive(Deserialize)]
-    struct Hit {
-        id: String,
-        title: String,
-        #[serde(rename = "type")]
-        kind: String,
-        #[serde(default)]
-        releasedate: Option<String>,
-        #[serde(default)]
-        releasestatuses: Vec<String>,
-        artistid: String,
-        #[serde(default)]
-        artists: Vec<Named>,
-    }
-    #[derive(Deserialize)]
-    struct Named {
-        id: String,
-        artistname: String,
-    }
-    let hits: Vec<Hit> = get("search", &[("type", "album"), ("query", q)]).await?;
-    Ok(hits
-        .into_iter()
-        .filter(|h| matches!(h.kind.as_str(), "Album" | "EP" | "Single") && h.releasestatuses.iter().any(|s| s == "Official"))
-        .map(|h| AlbumHit {
+#[derive(Deserialize)]
+struct Hit {
+    id: String,
+    title: String,
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    releasedate: Option<String>,
+    #[serde(default)]
+    releasestatuses: Vec<String>,
+    artistid: String,
+    #[serde(default)]
+    artists: Vec<Named>,
+}
+
+#[derive(Deserialize)]
+struct Named {
+    id: String,
+    artistname: String,
+}
+
+impl From<Hit> for AlbumHit {
+    fn from(h: Hit) -> Self {
+        AlbumHit {
             artist: h.artists.iter().find(|a| a.id == h.artistid).map(|a| a.artistname.clone()).unwrap_or_default(),
             id: h.id,
             title: h.title,
             primary_type: h.kind,
             date: h.releasedate.unwrap_or_default(),
             artist_id: h.artistid,
-        })
+        }
+    }
+}
+
+/// Official albums and EPs whose title matches.
+pub async fn search_albums(q: &str) -> anyhow::Result<Vec<AlbumHit>> {
+    let hits: Vec<Hit> = get("search", &[("type", "album"), ("query", q)]).await?;
+    Ok(hits
+        .into_iter()
+        .filter(|h| matches!(h.kind.as_str(), "Album" | "EP" | "Single") && h.releasestatuses.iter().any(|s| s == "Official"))
+        .map(AlbumHit::from)
         .collect())
+}
+
+pub async fn album(mbid: &uuid::Uuid) -> anyhow::Result<AlbumHit> {
+    Ok(get::<Hit>(&format!("album/{mbid}"), &[]).await?.into())
 }
 
 /// The artist and its official albums, EPs and singles.

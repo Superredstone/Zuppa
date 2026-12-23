@@ -4,14 +4,16 @@ use std::collections::HashMap;
 use super::*;
 use crate::{
     library::{self, TrackFile},
-    metadata::musicbrainz::Track,
+    metadata::{self, musicbrainz::{AlbumHit, Artist, Track}},
     sources::torznab::Quality,
 };
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/album", get(list))
-        .route("/album/{id}", get(one))
+        .route("/album", get(list).post(add))
+        .route("/album/{id}", get(one).put(update).delete(remove))
+        .route("/album/lookup", get(lookup))
+        .route("/album/monitor", axum::routing::put(monitor))
         .route("/track", get(tracks))
         .route("/track/{id}", get(track))
         .route("/trackfile", get(files))
@@ -39,7 +41,7 @@ pub(super) enum Which<'a> {
     Mbid(uuid::Uuid),
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(sqlx::FromRow, Default)]
 struct Row {
     id: i64,
     mbid: String,
@@ -165,6 +167,111 @@ async fn list(State(s): State<AppState>, q: Q) -> Answer {
 async fn one(State(s): State<AppState>, Path(id): Path<i64>) -> Answer {
     let found = resources(&s.db, &Fixed::load(&s.db).await?, Which::Ids(&[id])).await?;
     Ok(found.into_iter().next().map_or_else(missing, |a| Json(a).into_response()))
+}
+
+/// An album of the metadata source that isn't in Zuppa; `artist` is its artist if that one is.
+fn found(a: &AlbumHit, artist: Option<&Value>, fixed: &Fixed) -> Value {
+    let row = Row { mbid: a.id.clone(), title: a.title.clone(), primary_type: a.primary_type.clone(), first_release_date: a.date.clone(), ..Default::default() };
+    let mut v = resource(row, fixed, &HashMap::new());
+    let cover = cover_url(&a.id);
+    v["images"] = json!([{ "url": cover, "remoteUrl": cover, "coverType": "cover", "extension": ".jpg" }]);
+    v["remoteCover"] = json!(cover);
+    v["artistId"] = artist.map_or(json!(0), |a| a["id"].clone());
+    v["artist"] = artist.cloned().unwrap_or_else(|| {
+        let a = Artist { id: a.artist_id.clone(), name: a.artist.clone(), sort_name: a.artist.clone(), disambiguation: String::new(), country: None, image: None };
+        super::artists::found(&a, fixed)
+    });
+    v
+}
+
+async fn lookup(State(s): State<AppState>, q: Q) -> Answer {
+    let term = super::artists::term(&q)?;
+    let hits = match super::artists::mbid_term(term) {
+        Some(id) => match metadata::album(&s.db, &id).await {
+            Ok(a) => a.into_iter().collect(),
+            Err(e) if super::artists::not_found(&e) => vec![],
+            Err(e) => return Err(e.into()),
+        },
+        None => metadata::search_albums(&s.db, term).await?,
+    };
+    let fixed = Fixed::load(&s.db).await?;
+    let mbids: Vec<&str> = hits.iter().map(|a| a.id.as_str()).collect();
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM release_groups WHERE mbid::text = ANY($1)").bind(mbids).fetch_all(&s.db).await?;
+    let known = resources(&s.db, &fixed, Which::Ids(&ids)).await?;
+    let artists = super::artists::known(&s.db, &fixed, &hits.iter().map(|a| a.artist_id.as_str()).collect::<Vec<_>>()).await?;
+    let shown = |a: &AlbumHit| known.iter().find(|k| k["foreignAlbumId"] == a.id.as_str()).cloned().unwrap_or_else(|| found(a, artists.get(&a.artist_id), &fixed));
+    Ok(Json(hits.iter().map(shown).collect::<Vec<_>>()).into_response())
+}
+
+/// Monitors an album, adding its artist first if needed. An artist brings all its albums, so most are listed already.
+async fn add(State(s): State<AppState>, Json(body): Json<Value>) -> Answer {
+    let id = |v: &Value| v.as_str().and_then(|m| m.parse::<uuid::Uuid>().ok());
+    let Some(mbid) = id(&body["foreignAlbumId"]) else { return Ok(bad("ForeignAlbumId", "foreignAlbumId must be a MusicBrainz release group ID")) };
+    let fixed = Fixed::load(&s.db).await?;
+    check(&fixed, &body)?;
+    let monitored = body["monitored"].as_bool().unwrap_or(true);
+    let listed: Option<(i64, bool)> = sqlx::query_as("SELECT id, monitored FROM release_groups WHERE mbid = $1").bind(mbid).fetch_optional(&s.db).await?;
+    let album = match listed {
+        Some((_, true)) => return Ok(bad("ForeignAlbumId", "This album has already been added.")),
+        Some((id, false)) => id,
+        None => {
+            let Some(artist) = id(&body["artist"]["foreignArtistId"]) else { return Ok(bad("Artist", "artist.foreignArtistId must be a MusicBrainz artist ID")) };
+            let there: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM artists WHERE mbid = $1)").bind(artist).fetch_one(&s.db).await?;
+            if !there {
+                super::artists::insert(&s.db, &fixed, &body["artist"], "none").await?;
+            }
+            let db = s.db.clone();
+            match library::detached(async move { library::add_official_album(&db, artist, mbid, false).await }).await? {
+                (_, Some(id)) => id,
+                _ => return Ok(bad("ForeignAlbumId", "The artist is in Zuppa, but its album list doesn't have this album")),
+            }
+        }
+    };
+    sqlx::query("UPDATE release_groups SET monitored = $2 WHERE id = $1").bind(album).bind(monitored).execute(&s.db).await?;
+    if body["addOptions"]["searchForNewAlbum"] == true {
+        super::commands::search(s.db.clone(), vec![album]);
+    }
+    let added = resources(&s.db, &fixed, Which::Ids(&[album])).await?;
+    Ok((StatusCode::CREATED, Json(added.into_iter().next())).into_response())
+}
+
+/// Refuses what Zuppa can't do for an album.
+fn check(fixed: &Fixed, body: &Value) -> Result<(), Fail> {
+    if body["anyReleaseOk"] == false {
+        return Err(Fail(bad("anyReleaseOk", "Zuppa doesn't pick one edition of an album")));
+    }
+    fixed.check(&json!({ "qualityProfileId": body["profileId"] }))
+}
+
+/// Only `monitored` can be changed; Lidarr ignores the metadata fields too.
+async fn update(State(s): State<AppState>, Path(id): Path<i64>, Json(body): Json<Value>) -> Answer {
+    let fixed = Fixed::load(&s.db).await?;
+    check(&fixed, &body)?;
+    sqlx::query("UPDATE release_groups SET monitored = coalesce($2, monitored) WHERE id = $1").bind(id).bind(body["monitored"].as_bool()).execute(&s.db).await?;
+    let saved = resources(&s.db, &fixed, Which::Ids(&[id])).await?;
+    Ok(saved.into_iter().next().map_or_else(missing, |a| (StatusCode::ACCEPTED, Json(a)).into_response()))
+}
+
+async fn monitor(State(s): State<AppState>, Json(body): Json<Value>) -> Answer {
+    let ids: Vec<i64> = body["albumIds"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
+    let Some(on) = body["monitored"].as_bool() else { return Ok(bad("monitored", "monitored is required")) };
+    sqlx::query("UPDATE release_groups SET monitored = $2 WHERE id = ANY($1)").bind(&ids).bind(on).execute(&s.db).await?;
+    let saved = resources(&s.db, &Fixed::load(&s.db).await?, Which::Ids(&ids)).await?;
+    Ok((StatusCode::ACCEPTED, Json(saved)).into_response())
+}
+
+/// Deletes a custom album; an official one is only unmonitored, as the next refresh would bring it back.
+async fn remove(State(s): State<AppState>, Path(id): Path<i64>, q: Q) -> Answer {
+    super::artists::keep_files(&q)?;
+    let custom: Option<bool> = sqlx::query_scalar("SELECT custom FROM release_groups WHERE id = $1").bind(id).fetch_optional(&s.db).await?;
+    match custom {
+        None => return Ok(missing()),
+        Some(true) => crate::custom::delete_idle_album(&s.db, id).await?,
+        Some(false) => {
+            sqlx::query("UPDATE release_groups SET monitored = false WHERE id = $1").bind(id).execute(&s.db).await?;
+        }
+    }
+    Ok(Json(json!({})).into_response())
 }
 
 // ---- Tracks ----
@@ -399,5 +506,66 @@ mod tests {
         assert_eq!(api.call("GET", &url, Value::Null).await.0, 200);
         assert_eq!(api.call("GET", &format!("MediaCover/artist/{artist}/poster.jpg"), Value::Null).await.0, 404);
         assert_eq!(api.call("GET", "mediacover/album/999/cover.jpg", Value::Null).await.0, 404);
+    }
+
+    async fn monitored(db: &PgPool, id: i64) -> Option<bool> {
+        sqlx::query_scalar("SELECT monitored FROM release_groups WHERE id = $1").bind(id).fetch_optional(db).await.unwrap()
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn monitoring_albums(db: PgPool) {
+        let api = Api::new(&db).await;
+        let (_, id) = album(&db, "A", "2019").await;
+        let path = format!("album/{id}");
+        let shown = api.get(&path).await;
+        assert_eq!(api.call("PUT", &path, shown.clone()).await, (202, shown.clone()));
+        assert_eq!(api.call("PUT", "album/monitor", json!({ "albumIds": [id], "monitored": false })).await.0, 202);
+        assert_eq!(monitored(&db, id).await, Some(false));
+        assert_eq!(api.call("PUT", "album/monitor", json!({ "albumIds": [id] })).await.0, 400);
+        assert_eq!(api.call("PUT", &path, json!({ "monitored": true, "anyReleaseOk": false })).await.0, 400);
+        assert_eq!(api.call("PUT", &path, json!({ "monitored": true })).await.0, 202);
+        assert_eq!(monitored(&db, id).await, Some(true));
+        assert_eq!(api.call("PUT", "album/999", json!({})).await.0, 404);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn adding_a_listed_album_monitors_it(db: PgPool) {
+        let api = Api::new(&db).await;
+        let (_, id) = album(&db, "A", "2019").await;
+        let v = api.get(&format!("album/{id}")).await;
+        let body = json!({ "foreignAlbumId": v["foreignAlbumId"], "artist": { "foreignArtistId": v["artist"]["foreignArtistId"] }, "monitored": true });
+        assert_eq!(api.call("POST", "album", body.clone()).await.0, 400);
+        sqlx::query("UPDATE release_groups SET monitored = false").execute(&db).await.unwrap();
+        assert_eq!(api.call("POST", "album", body).await, (201, v));
+        for wrong in [json!({}), json!({ "foreignAlbumId": uuid::Uuid::new_v4() }), json!({ "foreignAlbumId": uuid::Uuid::new_v4(), "artist": { "foreignArtistId": "x" } })] {
+            assert_eq!(api.call("POST", "album", wrong.clone()).await.0, 400, "{wrong}");
+        }
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn removing_albums(db: PgPool) {
+        let api = Api::new(&db).await;
+        let (artist, official) = album(&db, "A", "2019").await;
+        let custom = album_of(&db, artist, "Mine", "").await;
+        sqlx::query("UPDATE release_groups SET custom = true WHERE id = $1").bind(custom).execute(&db).await.unwrap();
+        assert_eq!(api.call("DELETE", &format!("album/{official}?deleteFiles=true"), Value::Null).await.0, 400);
+        assert_eq!(monitored(&db, official).await, Some(true));
+        assert_eq!(api.call("DELETE", &format!("album/{official}"), Value::Null).await.0, 200);
+        assert_eq!(api.call("DELETE", &format!("album/{custom}"), Value::Null).await.0, 200);
+        // The next refresh would bring the official one back, so it stays, unmonitored.
+        assert_eq!((monitored(&db, official).await, monitored(&db, custom).await), (Some(false), None));
+        assert_eq!(api.call("DELETE", "album/999", Value::Null).await.0, 404);
+    }
+
+    #[test]
+    fn found_album_is_valid() {
+        let id = || uuid::Uuid::new_v4().to_string();
+        let hit = AlbumHit { id: id(), title: "B".into(), primary_type: "Album".into(), date: "2019-05".into(), artist_id: id(), artist: "A".into() };
+        let v = found(&hit, None, &Fixed { root: "/music".into(), quality: 1 });
+        assert_matches("AlbumResource", &v);
+        assert_eq!((&v["id"], &v["artist"]["artistName"], &v["releaseDate"]), (&json!(0), &json!("A"), &json!("2019-05-01T00:00:00Z")));
     }
 }
