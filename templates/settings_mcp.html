@@ -2,13 +2,9 @@
 {% block title %}{% if api %}API keys{% else %}MCP access{% endif %} · Zuppa{% endblock %}
 {% block content %}
 {% let tab = *path %}{% include "settings_tabs.html" %}
-{% if api %}
-<h1 class="title">API keys</h1>
-<p class="subtitle is-6 has-text-grey">Let scripts and other programs use Zuppa through its REST API at <code>{{ url }}</code>. Send a key as <code>Authorization: Bearer &lt;key&gt;</code>. A read-only key can only look things up. Any other key can add artists and albums, choose what is monitored, search for, download and import music, and add, edit and remove custom artists, albums and songs; none can delete files. Removing a key cuts off access at once. MCP access and Prowlarr use their own keys.</p>
-{% else %}
-<h1 class="title">MCP access</h1>
-<p class="subtitle is-6 has-text-grey">Let AI assistants use Zuppa through the MCP server at <code>{{ url }}</code>. Send a token as <code>Authorization: Bearer &lt;token&gt;</code>. A read-only token can only look things up. Any other token can add artists and albums, choose what is monitored, search for, download and retry albums, and add, edit and remove custom artists, albums and songs; none can delete files. Removing a token cuts off access at once.</p>
-{% endif %}
+<h1 class="title">{% if api %}API keys{% else %}MCP access{% endif %}</h1>
+{% let key = self.key() %}
+<p class="subtitle is-6 has-text-grey">{% if api %}Let scripts and other programs use Zuppa through its REST API{% else %}Let AI assistants use Zuppa through the MCP server{% endif %} at <code>{{ url }}</code>. Send a {{ key }} as <code>Authorization: Bearer &lt;{{ key }}&gt;</code>. A read-only {{ key }} can only look things up. Any other {{ key }} can add artists and albums, choose what is monitored, search for, download and import music, settle the review queue, change covers and photos, and add, edit and remove custom artists, albums and songs; none can delete files. Removing a {{ key }} cuts off access at once. {% if api %}MCP access and Prowlarr use their own keys.{% else %}The REST API uses its own keys.{% endif %}</p>
 {% if let Some(t) = created %}
 <div class="notification is-success" role="status">{% if api %}Key{% else %}Token{% endif %} created. Copy it now, it is not shown again:<br><code class="text-break">{{ t }}</code></div>
 {% endif %}
@@ -33,7 +29,7 @@
 {% endif %}
 <div class="columns"><div class="column is-two-thirds-tablet is-half-desktop">
 <form method="post" action="{{ path }}" class="box">
-  <p class="heading mb-3">New {% if api %}key{% else %}token{% endif %}</p>
+  <p class="heading mb-3">New {{ key }}</p>
   <div class="field">
     <label class="label" for="name">Name</label>
     <div class="control"><input class="input" id="name" name="name" placeholder="e.g. {% if api %}Dashboard{% else %}Claude Desktop{% endif %}" required></div>
@@ -47,7 +43,7 @@
     <div class="control"><label class="checkbox"><input type="checkbox" name="read_only" value="true"> Read-only</label></div>
     <p class="help">It can browse and search, but not add, change or download anything.</p>
   </div>
-  <div class="buttons is-right"><button class="button is-primary"><span class="icon"><i class="fas fa-plus"></i></span><span>Create {% if api %}key{% else %}token{% endif %}</span></button></div>
+  <div class="buttons is-right"><button class="button is-primary"><span class="icon"><i class="fas fa-plus"></i></span><span>Create {{ key }}</span></button></div>
 </form>
 </div></div>
 {% endblock %}
