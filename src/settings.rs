@@ -140,7 +140,7 @@ async fn refetch_progress(_: User) -> Result<Response, AppError> {
 
 const PROFILE: &str = "search.profile";
 
-async fn all_formats(db: &sqlx::PgPool) -> Result<Vec<Format>, sqlx::Error> {
+pub(crate) async fn all_formats(db: &sqlx::PgPool) -> Result<Vec<Format>, sqlx::Error> {
     sqlx::query_as("SELECT id, name, keywords, min_mb, max_mb, fallback FROM formats ORDER BY position, id").fetch_all(db).await
 }
 
@@ -171,11 +171,18 @@ pub(crate) async fn album_quality(db: &sqlx::PgPool, album: i64) -> Result<Quali
     Ok(Quality { formats: all_formats(db).await?, allowed, upgrade_until })
 }
 
+pub(crate) async fn quality_profiles(db: &sqlx::PgPool) -> Result<Vec<Profile>, sqlx::Error> {
+    sqlx::query_as("SELECT id, name, format_ids, upgrade_until FROM quality_profiles ORDER BY id").fetch_all(db).await
+}
+
 /// Every profile by id, for work on many albums.
 pub(crate) async fn qualities(db: &sqlx::PgPool) -> Result<std::collections::HashMap<i64, Quality>, sqlx::Error> {
     let formats = all_formats(db).await?;
-    let rows: Vec<Profile> = sqlx::query_as("SELECT id, name, format_ids, upgrade_until FROM quality_profiles").fetch_all(db).await?;
-    Ok(rows.into_iter().map(|(id, _, allowed, upgrade_until)| (id, Quality { formats: formats.clone(), allowed, upgrade_until })).collect())
+    Ok(quality_profiles(db)
+        .await?
+        .into_iter()
+        .map(|(id, _, allowed, upgrade_until)| (id, Quality { formats: formats.clone(), allowed, upgrade_until }))
+        .collect())
 }
 
 struct ProfileView {

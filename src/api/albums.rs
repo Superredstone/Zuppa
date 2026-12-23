@@ -59,13 +59,15 @@ struct Row {
     tracks: i64,
     all_tracks: i64,
     duration: i64,
+    /// Its artist's quality profile.
+    quality: i64,
     /// Disc numbers and their formats.
     discs: Vec<i32>,
     formats: Vec<String>,
 }
 
 /// Albums as Lidarr shows them, each with its artist, oldest first.
-pub(super) async fn resources(db: &PgPool, fixed: &Fixed, which: Which<'_>) -> sqlx::Result<Vec<Value>> {
+pub(super) async fn resources(db: &PgPool, which: Which<'_>) -> sqlx::Result<Vec<Value>> {
     let (artist, ids, mbid) = match which {
         Which::All => (None, None, None),
         Which::Artist(a) => (Some(a), None, None),
@@ -76,6 +78,7 @@ pub(super) async fn resources(db: &PgPool, fixed: &Fixed, which: Which<'_>) -> s
         "SELECT r.id, r.mbid::text AS mbid, r.artist_id, r.title, r.primary_type, r.secondary_types, r.first_release_date, r.monitored, r.last_search_at,
                 c.files, c.size, c.tracks, c.all_tracks,
                 (SELECT coalesce(sum(length_ms), 0)::bigint FROM tracks t WHERE t.release_group_id = r.id) AS duration,
+                coalesce((SELECT quality_profile_id FROM artists a WHERE a.id = r.artist_id), 0) AS quality,
                 ARRAY(SELECT disc FROM tracks t WHERE t.release_group_id = r.id GROUP BY disc ORDER BY disc) AS discs,
                 ARRAY(SELECT coalesce(max(format), '') FROM tracks t WHERE t.release_group_id = r.id GROUP BY disc ORDER BY disc) AS formats
          FROM release_groups r JOIN (",
@@ -92,16 +95,15 @@ pub(super) async fn resources(db: &PgPool, fixed: &Fixed, which: Which<'_>) -> s
     let mut owners: Vec<i64> = rows.iter().map(|r| r.artist_id).collect();
     owners.sort_unstable();
     owners.dedup();
-    let artists: HashMap<i64, Value> =
-        super::artists::resources(db, fixed, Some(&owners)).await?.into_iter().filter_map(|a| Some((a["id"].as_i64()?, a))).collect();
-    Ok(rows.into_iter().map(|r| resource(r, fixed, &artists)).collect())
+    let artists: HashMap<i64, Value> = super::artists::resources(db, Some(&owners)).await?.into_iter().filter_map(|a| Some((a["id"].as_i64()?, a))).collect();
+    Ok(rows.into_iter().map(|r| resource(r, &artists)).collect())
 }
 
-fn resource(r: Row, fixed: &Fixed, artists: &HashMap<i64, Value>) -> Value {
+fn resource(r: Row, artists: &HashMap<i64, Value>) -> Value {
     let media: Vec<Value> = r.discs.iter().zip(&r.formats).map(|(n, f)| json!({ "mediumNumber": n, "mediumName": "", "mediumFormat": f })).collect();
     let mut v = json!({
         "id": r.id, "title": r.title, "disambiguation": "", "overview": "", "artistId": r.artist_id, "foreignAlbumId": r.mbid,
-        "monitored": r.monitored, "anyReleaseOk": true, "profileId": fixed.quality, "duration": r.duration, "albumType": r.primary_type,
+        "monitored": r.monitored, "anyReleaseOk": true, "profileId": r.quality, "duration": r.duration, "albumType": r.primary_type,
         "secondaryTypes": r.secondary_types, "mediumCount": media.len(), "media": media, "ratings": { "votes": 0, "value": 0 },
         "genres": [], "links": [],
         "images": [cover_image(r.id, &r.mbid)],
@@ -162,19 +164,19 @@ async fn list(State(s): State<AppState>, q: Q) -> Answer {
     } else {
         Which::All
     };
-    Ok(Json(resources(&s.db, &Fixed::load(&s.db).await?, which).await?).into_response())
+    Ok(Json(resources(&s.db, which).await?).into_response())
 }
 
 async fn one(State(s): State<AppState>, Path(id): Path<i64>) -> Answer {
-    let found = resources(&s.db, &Fixed::load(&s.db).await?, Which::Ids(&[id])).await?;
+    let found = resources(&s.db, Which::Ids(&[id])).await?;
     Ok(found.into_iter().next().map_or_else(missing, |a| Json(a).into_response()))
 }
 
 /// An album of the metadata source that isn't in Zuppa; `artist` is its artist if that one is.
-fn found(a: &AlbumHit, artist: Option<&Value>, fixed: &Fixed) -> Value {
+fn found(a: &AlbumHit, artist: Option<&Value>, root: &Root) -> Value {
     let row =
         Row { mbid: a.id.clone(), title: a.title.clone(), primary_type: a.primary_type.clone(), first_release_date: a.date.clone(), ..Default::default() };
-    let mut v = resource(row, fixed, &HashMap::new());
+    let mut v = resource(row, &HashMap::new());
     let cover = cover_url(&a.id);
     v["images"] = json!([{ "url": cover, "remoteUrl": cover, "coverType": "cover", "extension": ".jpg" }]);
     v["remoteCover"] = json!(cover);
@@ -189,8 +191,9 @@ fn found(a: &AlbumHit, artist: Option<&Value>, fixed: &Fixed) -> Value {
             aliases: Vec::new(),
             image: None,
         };
-        super::artists::found(&a, fixed)
+        super::artists::found(&a, root)
     });
+    v["profileId"] = v["artist"]["qualityProfileId"].clone();
     v
 }
 
@@ -204,13 +207,13 @@ async fn lookup(State(s): State<AppState>, q: Q) -> Answer {
         },
         None => metadata::search_albums(&s.db, term).await?,
     };
-    let fixed = Fixed::load(&s.db).await?;
+    let root = root_folders::first(&s.db).await?;
     let mbids: Vec<&str> = hits.iter().map(|a| a.id.as_str()).collect();
     let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM release_groups WHERE mbid::text = ANY($1)").bind(mbids).fetch_all(&s.db).await?;
-    let known = resources(&s.db, &fixed, Which::Ids(&ids)).await?;
-    let artists = super::artists::known(&s.db, &fixed, &hits.iter().map(|a| a.artist_id.as_str()).collect::<Vec<_>>()).await?;
+    let known = resources(&s.db, Which::Ids(&ids)).await?;
+    let artists = super::artists::known(&s.db, &hits.iter().map(|a| a.artist_id.as_str()).collect::<Vec<_>>()).await?;
     let shown =
-        |a: &AlbumHit| known.iter().find(|k| k["foreignAlbumId"] == a.id.as_str()).cloned().unwrap_or_else(|| found(a, artists.get(&a.artist_id), &fixed));
+        |a: &AlbumHit| known.iter().find(|k| k["foreignAlbumId"] == a.id.as_str()).cloned().unwrap_or_else(|| found(a, artists.get(&a.artist_id), &root));
     Ok(Json(hits.iter().map(shown).collect::<Vec<_>>()).into_response())
 }
 
@@ -218,8 +221,7 @@ async fn lookup(State(s): State<AppState>, q: Q) -> Answer {
 async fn add(State(s): State<AppState>, Body(body): Body) -> Answer {
     let id = |v: &Value| v.as_str().and_then(|m| m.parse::<uuid::Uuid>().ok());
     let Some(mbid) = id(&body["foreignAlbumId"]) else { return Ok(bad("ForeignAlbumId", "foreignAlbumId must be a MusicBrainz release group ID")) };
-    let fixed = Fixed::load(&s.db).await?;
-    check(&fixed, &body)?;
+    check(&s.db, &body).await?;
     let monitored = flag(&body, "monitored")?.unwrap_or(true);
     let search = flag(&body["addOptions"], "searchForNewAlbum")?.unwrap_or(false);
     let listed: Option<(i64, bool)> = sqlx::query_as("SELECT id, monitored FROM release_groups WHERE mbid = $1").bind(mbid).fetch_optional(&s.db).await?;
@@ -232,7 +234,7 @@ async fn add(State(s): State<AppState>, Body(body): Body) -> Answer {
             };
             let there: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM artists WHERE mbid = $1)").bind(artist).fetch_one(&s.db).await?;
             if !there {
-                super::artists::insert(&s.db, &fixed, &body["artist"], "none").await?;
+                super::artists::insert(&s.db, &body["artist"], "none").await?;
             }
             let db = s.db.clone();
             match library::detached(async move { library::add_official_album(&db, artist, mbid, false).await }).await? {
@@ -245,24 +247,23 @@ async fn add(State(s): State<AppState>, Body(body): Body) -> Answer {
     if search {
         super::commands::search(s.db.clone(), vec![album]);
     }
-    let added = resources(&s.db, &fixed, Which::Ids(&[album])).await?;
+    let added = resources(&s.db, Which::Ids(&[album])).await?;
     Ok((StatusCode::CREATED, Json(added.into_iter().next())).into_response())
 }
 
-/// Refuses what Zuppa can't do for an album.
-fn check(fixed: &Fixed, body: &Value) -> Result<(), Fail> {
+/// Refuses what Zuppa can't do for an album. Its profile is its artist's, as in Lidarr: another existing one is ignored.
+async fn check(db: &PgPool, body: &Value) -> Result<(), Fail> {
     if body["anyReleaseOk"] == false {
         return Err(Fail(bad("anyReleaseOk", "Zuppa doesn't pick one edition of an album")));
     }
-    fixed.check(&json!({ "qualityProfileId": body["profileId"] }))
+    picked(db, &json!({ "qualityProfileId": body["profileId"] })).await.map(drop)
 }
 
 /// Only `monitored` can be changed; Lidarr ignores the metadata fields too.
 async fn update(State(s): State<AppState>, Path(id): Path<i64>, Body(body): Body) -> Answer {
-    let fixed = Fixed::load(&s.db).await?;
-    check(&fixed, &body)?;
+    check(&s.db, &body).await?;
     sqlx::query("UPDATE release_groups SET monitored = coalesce($2, monitored) WHERE id = $1").bind(id).bind(flag(&body, "monitored")?).execute(&s.db).await?;
-    let saved = resources(&s.db, &fixed, Which::Ids(&[id])).await?;
+    let saved = resources(&s.db, Which::Ids(&[id])).await?;
     Ok(saved.into_iter().next().map_or_else(missing, |a| (StatusCode::ACCEPTED, Json(a)).into_response()))
 }
 
@@ -270,7 +271,7 @@ async fn monitor(State(s): State<AppState>, Body(body): Body) -> Answer {
     let ids = id_list(&body, "albumIds")?;
     let Some(on) = flag(&body, "monitored")? else { return Ok(bad("monitored", "monitored is required")) };
     sqlx::query("UPDATE release_groups SET monitored = $2 WHERE id = ANY($1)").bind(&ids).bind(on).execute(&s.db).await?;
-    let saved = resources(&s.db, &Fixed::load(&s.db).await?, Which::Ids(&ids)).await?;
+    let saved = resources(&s.db, Which::Ids(&ids)).await?;
     Ok((StatusCode::ACCEPTED, Json(saved)).into_response())
 }
 
@@ -610,7 +611,7 @@ mod tests {
     fn found_album_is_valid() {
         let id = || uuid::Uuid::new_v4().to_string();
         let hit = AlbumHit { id: id(), title: "B".into(), primary_type: "Album".into(), date: "2019-05".into(), artist_id: id(), artist: "A".into() };
-        let v = found(&hit, None, &Fixed { root: "/music".into(), quality: 1 });
+        let v = found(&hit, None, &a_root());
         assert_matches("AlbumResource", &v);
         assert_eq!((&v["id"], &v["artist"]["artistName"], &v["releaseDate"]), (&json!(0), &json!("A"), &json!("2019-05-01T00:00:00Z")));
     }

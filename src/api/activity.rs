@@ -34,13 +34,12 @@ fn ids(records: &[Value], key: &str) -> Vec<i64> {
 
 /// Adds the artist and album of each record when the request asks for them.
 async fn include(db: &PgPool, q: &Q, records: &mut [Value]) -> Result<(), Fail> {
-    let fixed = Fixed::load(db).await?;
     if q.flag("includeArtist", false)? {
-        let artists = index(super::artists::resources(db, &fixed, Some(&ids(records, "artistId"))).await?);
+        let artists = index(super::artists::resources(db, Some(&ids(records, "artistId"))).await?);
         records.iter_mut().for_each(|r| r["artist"] = json!(r["artistId"].as_i64().and_then(|id| artists.get(&id))));
     }
     if q.flag("includeAlbum", false)? {
-        let albums = index(super::albums::resources(db, &fixed, Which::Ids(&ids(records, "albumId"))).await?);
+        let albums = index(super::albums::resources(db, Which::Ids(&ids(records, "albumId"))).await?);
         records.iter_mut().for_each(|r| r["album"] = json!(r["albumId"].as_i64().and_then(|id| albums.get(&id))));
     }
     Ok(())
@@ -277,7 +276,7 @@ async fn album_page(db: &PgPool, p: &Paging, ids: &[i64]) -> Answer {
     .bind(p.offset())
     .fetch_all(db)
     .await?;
-    let mut albums = index(super::albums::resources(db, &Fixed::load(db).await?, Which::Ids(&page)).await?);
+    let mut albums = index(super::albums::resources(db, Which::Ids(&page)).await?);
     Ok(p.answer(ids.len() as i64, page.iter().filter_map(|id| albums.remove(id)).collect()))
 }
 
@@ -310,7 +309,7 @@ async fn calendar(State(s): State<AppState>, q: Q) -> Answer {
     .bind(q.flag("unmonitored", false)?)
     .fetch_all(&s.db)
     .await?;
-    Ok(Json(super::albums::resources(&s.db, &Fixed::load(&s.db).await?, Which::Ids(&ids)).await?).into_response())
+    Ok(Json(super::albums::resources(&s.db, Which::Ids(&ids)).await?).into_response())
 }
 
 #[cfg(test)]

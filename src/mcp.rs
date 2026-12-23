@@ -17,7 +17,9 @@ use crate::{
     auth::{User, base_url},
     calendar,
     custom::{self, AlbumForm, ArtistForm, SongForm},
-    downloads, external, library, logs, metadata, render, wanted,
+    downloads, external, library, logs, metadata,
+    profiles::Picked,
+    render, wanted,
 };
 
 const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -238,12 +240,19 @@ pub(crate) fn tools() -> Value {
         schema
     };
     const EXTERNAL: &[(&str, &str, &str)] = &[("client_id", "integer", "From list_external"), ("hash", "string", "From list_external")];
-    // `args` plus the two monitoring arguments.
-    let monitoring = |props: &[(&str, &str, &str)], required: &[&str], new: &str| {
+    // `args` plus the monitoring arguments, the root folder and the profiles; `picks` says what leaving one of these out does.
+    let monitoring = |props: &[(&str, &str, &str)], required: &[&str], new: &str, picks: &str| {
         let mut schema = args(props, required);
         schema["properties"]["monitor"] = json!({ "type": "string", "enum": library::MONITOR_OPTIONS,
             "description": "Which albums to monitor: all, future (not released yet), missing (no files yet), existing (with files), first, latest or none" });
         schema["properties"]["monitor_new"] = json!({ "type": "boolean", "description": new });
+        for (key, what) in [
+            ("root_folder_id", "Where its new downloads go, from list_root_folders. Files already there stay; only the user can move them, in Zuppa"),
+            ("quality_profile_id", "From list_quality_profiles"),
+            ("metadata_profile_id", "Which release types can be monitored, from list_metadata_profiles"),
+        ] {
+            schema["properties"][key] = json!({ "type": "integer", "description": format!("{what}. {picks}") });
+        }
         schema
     };
     const ARTIST: (&str, &str, &str) = ("artist_id", "integer", "Artist id from list_artists");
@@ -252,9 +261,12 @@ pub(crate) fn tools() -> Value {
     const DATE: (&str, &str, &str) = ("release_date", "string", "YYYY-MM-DD");
     const LENGTH: (&str, &str, &str) = ("length", "string", "minutes:seconds, like 3:05; empty for unknown");
     json!([
-        { "name": "list_artists", "description": "Artists in Zuppa with album, monitored and wanted counts. `custom` ones were added by hand.", "inputSchema": none, "annotations": { "readOnlyHint": true } },
+        { "name": "list_artists", "description": "Artists in Zuppa with album, monitored and wanted counts, root folder and profiles. `custom` ones were added by hand.", "inputSchema": none, "annotations": { "readOnlyHint": true } },
         { "name": "list_albums", "description": "An artist's albums: id, title, type, release date, monitored, file count. `custom` ones were added by hand.", "inputSchema": id("artist_id", "Artist id from list_artists"), "annotations": { "readOnlyHint": true } },
         { "name": "list_songs", "description": "An album's tracklist: disc, number, title, length. `custom` ones were added by hand.", "inputSchema": args(&[ALBUM], &["album_id"]), "annotations": { "readOnlyHint": true } },
+        { "name": "list_root_folders", "description": "The music folders. Each artist has one, where its new downloads go; an artist added to a folder starts with that folder's profiles and tags.", "inputSchema": none, "annotations": { "readOnlyHint": true } },
+        { "name": "list_quality_profiles", "description": "Quality profiles: the formats searches may pick, best first, and the one upgrades stop at (none: no upgrades). Each artist has one.", "inputSchema": none, "annotations": { "readOnlyHint": true } },
+        { "name": "list_metadata_profiles", "description": "Metadata profiles: the release types that can be monitored, without those that have an excluded label. Each artist has one.", "inputSchema": none, "annotations": { "readOnlyHint": true } },
         { "name": "wanted", "description": "Monitored albums that need something, with their status and why: missing (released, no files yet), upgrades (files below the quality target) or incomplete (some tracks missing).",
           "inputSchema": options(args(&[], &[]), "tab", &wanted::TABS, "missing if left out"), "annotations": { "readOnlyHint": true } },
         { "name": "downloads", "description": "The 50 most recent downloads with their import state and message, and live progress under `client` while a download client still has them.",
@@ -290,13 +302,13 @@ pub(crate) fn tools() -> Value {
         { "name": "find_official_album", "description": "Search the online music database for albums, EPs and singles by title. Returns the album_mbid and artist_mbid that add_official_album needs.",
           "inputSchema": args(&[("query", "string", "Album title, optionally with the artist's name")], &["query"]), "annotations": { "readOnlyHint": true } },
         { "name": "add_official_artist", "description": "Add an artist and its whole album list from the online music database. Monitored albums may be searched for and downloaded automatically, so monitor only what the user asked for. An artist already in Zuppa is left as it is. Returns its id.",
-          "inputSchema": monitoring(&[("artist_mbid", "string", "From find_official_artist")], &["artist_mbid", "monitor"], "Also monitor albums released later; false if left out"), "annotations": { "destructiveHint": false } },
+          "inputSchema": monitoring(&[("artist_mbid", "string", "From find_official_artist")], &["artist_mbid", "monitor"], "Also monitor albums released later; false if left out", "If left out, Zuppa picks: the folder where its files are or else the first one, and that folder's profiles"), "annotations": { "destructiveHint": false } },
         { "name": "add_official_album", "description": "Monitor one album from the online music database, adding its artist first if needed (the artist's other albums stay unmonitored). Zuppa may then search for it and download it automatically. Returns the ids.",
           "inputSchema": args(&[("album_mbid", "string", "From find_official_album"), ("artist_mbid", "string", "From the same find_official_album result")], &["album_mbid", "artist_mbid"]), "annotations": { "destructiveHint": false } },
         { "name": "monitor_album", "description": "Start or stop monitoring an album. Zuppa may search for monitored albums and download them automatically.",
           "inputSchema": args(&[ALBUM, ("monitored", "boolean", "true to monitor, false to stop")], &["album_id", "monitored"]), "annotations": { "destructiveHint": false, "idempotentHint": true } },
-        { "name": "monitor_artist", "description": "Choose which of an artist's albums are monitored, replacing the current choice: albums not picked stop being monitored. Use monitor_album for a single album.",
-          "inputSchema": monitoring(&[ARTIST], &["artist_id", "monitor"], "Also monitor albums released later; unchanged if left out"), "annotations": { "idempotentHint": true } },
+        { "name": "monitor_artist", "description": "Choose which of an artist's albums are monitored, replacing the current choice: albums not picked stop being monitored. Can also change its root folder and profiles. Use monitor_album for a single album.",
+          "inputSchema": monitoring(&[ARTIST], &["artist_id", "monitor"], "Also monitor albums released later; unchanged if left out", "Unchanged if left out"), "annotations": { "idempotentHint": true } },
         { "name": "list_releases", "description": "Search indexers for an album and list the results, best first, without downloading. `rejected` says why Zuppa would not pick one itself. Pass a release_id to grab_release.",
           "inputSchema": args(&[ALBUM], &["album_id"]), "annotations": { "readOnlyHint": true } },
         { "name": "grab_release", "description": "Send one release from list_releases to a download client. Check downloads first, so the album isn't downloaded twice.",
@@ -631,6 +643,23 @@ async fn album_exists(db: &sqlx::PgPool, id: i64) -> Result<(), ToolError> {
     if exists { Ok(()) } else { Err(NO_ALBUM.into()) }
 }
 
+/// The root folder and profiles to give an artist, all existing.
+async fn picked(db: &sqlx::PgPool, args: &Value) -> Result<Picked, ToolError> {
+    let find = async |key: &str, sql: &'static str| {
+        if args[key].is_null() {
+            return Ok(String::new());
+        }
+        let found: Option<i64> = sqlx::query_scalar(sql).bind(id(args, key)?).fetch_optional(db).await.map_err(internal)?;
+        found.map(|i| i.to_string()).ok_or_else(|| ToolError::from(format!("Nothing has this {key}")))
+    };
+    Ok(Picked {
+        root_folder: find("root_folder_id", "SELECT id FROM root_folders WHERE id = $1").await?,
+        quality_profile: find("quality_profile_id", "SELECT id FROM quality_profiles WHERE id = $1").await?,
+        metadata_profile: find("metadata_profile_id", "SELECT id FROM metadata_profiles WHERE id = $1").await?,
+        move_files: None,
+    })
+}
+
 /// Adds official items, sets monitoring, picks covers and photos, and picks and retries releases.
 async fn official_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, ToolError> {
     let db = &s.db;
@@ -655,7 +684,7 @@ async fn official_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, 
         "add_official_artist" => {
             let (artist, monitor) = (mbid(args, "artist_mbid")?, monitor_option(args)?);
             let monitor_new = flag(args, "monitor_new")?.unwrap_or(false);
-            let (id, new) = library::add_official_artist(db, artist, &monitor, monitor_new, &Default::default()).await.map_err(e)?;
+            let (id, new) = library::add_official_artist(db, artist, &monitor, monitor_new, &picked(db, args).await?).await.map_err(e)?;
             Ok(json!({ "artist_id": id, "already_in_library": !new }))
         }
         "add_official_album" => {
@@ -676,7 +705,7 @@ async fn official_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, 
             let (artist, monitor, new) = (id(args, "artist_id")?, monitor_option(args)?, flag(args, "monitor_new")?);
             let now: Option<bool> = sqlx::query_scalar("SELECT monitor_new FROM artists WHERE id = $1").bind(artist).fetch_optional(db).await.map_err(sql)?;
             let now = now.ok_or(NO_ARTIST)?;
-            library::set_monitoring(db, artist, &monitor, new.unwrap_or(now), &Default::default()).await.map_err(e)?;
+            library::set_monitoring(db, artist, &monitor, new.unwrap_or(now), &picked(db, args).await?).await.map_err(e)?;
             Ok(json!("Saved."))
         }
         "list_releases" => {
@@ -849,12 +878,38 @@ pub(crate) async fn run(s: &AppState, name: &str, args: &Value) -> Result<Value,
         "list_artists" => {
             rows(
                 s,
-                "SELECT a.id, a.name, a.custom, count(r.id) AS albums, count(r.id) FILTER (WHERE r.monitored) AS monitored,
+                "SELECT a.id, a.name, a.custom, a.root_folder_id, a.quality_profile_id, a.metadata_profile_id, count(r.id) AS albums, count(r.id) FILTER (WHERE r.monitored) AS monitored,
                    count(r.id) FILTER (WHERE r.monitored AND NOT EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id)) AS wanted
                  FROM artists a LEFT JOIN release_groups r ON r.artist_id = a.id GROUP BY a.id ORDER BY a.sort_name",
                 None,
             )
             .await
+        }
+        "list_root_folders" => {
+            rows(
+                s,
+                "SELECT id, name, path, coalesce(quality_profile_id, default_quality_profile()) AS quality_profile_id,
+                   coalesce(metadata_profile_id, default_metadata_profile()) AS metadata_profile_id,
+                   ARRAY(SELECT t.label FROM tags t JOIN root_folder_tags x ON x.tag_id = t.id WHERE x.root_folder_id = d.id ORDER BY t.label) AS tags,
+                   (SELECT count(*) FROM artists WHERE root_folder_id = d.id) AS artists
+                 FROM root_folders d ORDER BY id",
+                None,
+            )
+            .await
+        }
+        "list_quality_profiles" => {
+            rows(
+                s,
+                "SELECT id, name, coalesce(id = default_quality_profile(), false) AS is_default,
+                   ARRAY(SELECT f.name FROM unnest(format_ids) WITH ORDINALITY x(id, n) JOIN formats f ON f.id = x.id ORDER BY x.n) AS formats,
+                   (SELECT name FROM formats WHERE id = upgrade_until) AS upgrade_until
+                 FROM quality_profiles ORDER BY id",
+                None,
+            )
+            .await
+        }
+        "list_metadata_profiles" => {
+            rows(s, "SELECT id, name, id = default_metadata_profile() AS is_default, types, exclude FROM metadata_profiles ORDER BY id", None).await
         }
         "list_albums" => match args["artist_id"].as_i64() {
             Some(a) => {
@@ -894,6 +949,38 @@ async fn rows(s: &AppState, sql: &str, arg: Option<i64>) -> Result<Value, ToolEr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn folders_and_profiles(db: sqlx::PgPool) {
+        sqlx::raw_sql(
+            "INSERT INTO root_folders (id, name, path) VALUES (9, 'Two', '/two'); INSERT INTO metadata_profiles (id, name, types, exclude) VALUES (9, 'M', '{EP}', '{}');
+             INSERT INTO artists (id, mbid, name, sort_name) VALUES (5, gen_random_uuid(), 'A', 'A')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let s = AppState { db };
+        let get = async |tool: &str| run(&s, tool, &json!({})).await.unwrap();
+        let quality = get("list_quality_profiles").await[0].clone();
+        assert!(quality["is_default"] == true && !quality["formats"].as_array().unwrap().is_empty(), "{quality}");
+        assert_eq!(get("list_metadata_profiles").await[1], json!({ "id": 9, "name": "M", "is_default": false, "types": ["EP"], "exclude": [] }));
+        let before = get("list_artists").await[0].clone();
+        assert!(before["root_folder_id"] == 1 && before["quality_profile_id"] == quality["id"], "{before}");
+
+        let set = async |more: Value| {
+            let mut args = json!({ "artist_id": 5, "monitor": "none" });
+            args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            run(&s, "monitor_artist", &args).await
+        };
+        assert_eq!(set(json!({ "root_folder_id": 8, "metadata_profile_id": 9 })).await, Err("Nothing has this root_folder_id".into()));
+        set(json!({})).await.unwrap();
+        assert_eq!(get("list_artists").await[0], before);
+        set(json!({ "root_folder_id": 9, "metadata_profile_id": 9 })).await.unwrap();
+        let after = get("list_artists").await[0].clone();
+        assert_eq!((&after["root_folder_id"], &after["metadata_profile_id"], &after["quality_profile_id"]), (&json!(9), &json!(9), &quality["id"]));
+        assert_eq!(get("list_root_folders").await[1]["artists"], 1);
+    }
 
     #[test]
     fn key_kinds_differ() {
@@ -942,6 +1029,9 @@ mod tests {
                 "list_artists",
                 "list_albums",
                 "list_songs",
+                "list_root_folders",
+                "list_quality_profiles",
+                "list_metadata_profiles",
                 "wanted",
                 "downloads",
                 "calendar",

@@ -22,6 +22,10 @@ struct Row {
     disambiguation: String,
     added_at: DateTime<Utc>,
     monitor_new: bool,
+    /// Path of its root folder.
+    root: String,
+    quality: i64,
+    metadata: i64,
     tags: Vec<i64>,
     monitored: bool,
     albums: i64,
@@ -32,29 +36,30 @@ struct Row {
 }
 
 /// Artists as Lidarr shows them; all of them without `ids`.
-pub(super) async fn resources(db: &PgPool, fixed: &Fixed, ids: Option<&[i64]>) -> sqlx::Result<Vec<Value>> {
+pub(super) async fn resources(db: &PgPool, ids: Option<&[i64]>) -> sqlx::Result<Vec<Value>> {
     let rows: Vec<Row> = sqlx::query_as(concat!(
         "SELECT a.id, a.mbid::text AS mbid, a.name, a.sort_name, a.disambiguation, a.added_at, a.monitor_new,
+                d.path AS root, coalesce(a.quality_profile_id, 0) AS quality, a.metadata_profile_id AS metadata,
                 ARRAY(SELECT tag_id FROM artist_tags t WHERE t.artist_id = a.id ORDER BY tag_id) AS tags,
                 coalesce(bool_or(c.monitored), false) AS monitored, count(c.id) AS albums, coalesce(sum(c.files), 0)::bigint AS files,
                 coalesce(sum(c.size), 0)::bigint AS size, coalesce(sum(c.tracks), 0)::bigint AS tracks, coalesce(sum(c.all_tracks), 0)::bigint AS all_tracks
-         FROM artists a LEFT JOIN (",
+         FROM artists a JOIN root_folders d ON d.id = a.root_folder_id LEFT JOIN (",
         super::albums::counts!(),
-        ") c ON c.artist_id = a.id WHERE $1::bigint[] IS NULL OR a.id = ANY($1) GROUP BY a.id ORDER BY a.sort_name, a.id"
+        ") c ON c.artist_id = a.id WHERE $1::bigint[] IS NULL OR a.id = ANY($1) GROUP BY a.id, d.id ORDER BY a.sort_name, a.id"
     ))
     .bind(ids)
     .fetch_all(db)
     .await?;
-    Ok(rows.into_iter().map(|r| resource(r, fixed)).collect())
+    Ok(rows.into_iter().map(resource).collect())
 }
 
-fn resource(r: Row, fixed: &Fixed) -> Value {
+fn resource(r: Row) -> Value {
     json!({
         "id": r.id, "artistName": r.name, "sortName": r.sort_name, "cleanName": clean(&r.name), "disambiguation": r.disambiguation,
         "foreignArtistId": r.mbid, "mbId": r.mbid, "status": "continuing", "ended": false, "artistType": "", "overview": "",
         "links": [], "genres": [], "ratings": { "votes": 0, "value": 0 },
         "images": [{ "url": format!("/api/v1/mediacover/artist/{}/poster.jpg", r.id), "coverType": "poster", "extension": ".jpg" }],
-        "path": fixed.artist_path(&r.name), "rootFolderPath": fixed.root, "qualityProfileId": fixed.quality, "metadataProfileId": ONLY,
+        "path": artist_path(&r.root, &r.name), "rootFolderPath": r.root, "qualityProfileId": r.quality, "metadataProfileId": r.metadata,
         "monitored": r.monitor_new || r.monitored, "monitorNewItems": if r.monitor_new { "all" } else { "none" },
         "tags": r.tags, "added": time(r.added_at),
         "statistics": {
@@ -73,7 +78,7 @@ pub(super) fn percent(files: i64, tracks: i64) -> f64 {
 }
 
 async fn list(State(s): State<AppState>, q: Q) -> Answer {
-    let mut all = resources(&s.db, &Fixed::load(&s.db).await?, None).await?;
+    let mut all = resources(&s.db, None).await?;
     if let Some(mbid) = q.text("mbId") {
         all.retain(|a| a["mbId"].as_str().is_some_and(|m| m.eq_ignore_ascii_case(mbid)));
     }
@@ -81,7 +86,7 @@ async fn list(State(s): State<AppState>, q: Q) -> Answer {
 }
 
 async fn one(State(s): State<AppState>, Path(id): Path<i64>) -> Answer {
-    let found = resources(&s.db, &Fixed::load(&s.db).await?, Some(&[id])).await?;
+    let found = resources(&s.db, Some(&[id])).await?;
     Ok(found.into_iter().next().map_or_else(missing, |a| Json(a).into_response()))
 }
 
@@ -102,10 +107,19 @@ pub(super) fn not_found(e: &anyhow::Error) -> bool {
     e.chain().filter_map(|c| c.downcast_ref::<reqwest::Error>()).any(|r| r.status() == Some(reqwest::StatusCode::NOT_FOUND))
 }
 
-/// An artist of the metadata source that isn't in Zuppa.
-pub(super) fn found(a: &Artist, fixed: &Fixed) -> Value {
-    let row = Row { mbid: a.id.clone(), name: a.name.clone(), sort_name: a.sort_name.clone(), disambiguation: a.disambiguation.clone(), ..Default::default() };
-    let mut v = resource(row, fixed);
+/// An artist of the metadata source that isn't in Zuppa, with what `root` gives a new one.
+pub(super) fn found(a: &Artist, root: &Root) -> Value {
+    let row = Row {
+        mbid: a.id.clone(),
+        name: a.name.clone(),
+        sort_name: a.sort_name.clone(),
+        disambiguation: a.disambiguation.clone(),
+        root: root.path.clone(),
+        quality: root.quality,
+        metadata: root.metadata,
+        ..Default::default()
+    };
+    let mut v = resource(row);
     v["monitorNewItems"] = json!("all");
     v["images"] = a.image.iter().map(|url| json!({ "url": url, "remoteUrl": url, "coverType": "poster", "extension": ".jpg" })).collect();
     v["remotePoster"] = json!(a.image);
@@ -113,9 +127,9 @@ pub(super) fn found(a: &Artist, fixed: &Fixed) -> Value {
 }
 
 /// Artists of Zuppa by their MusicBrainz ID.
-pub(super) async fn known(db: &PgPool, fixed: &Fixed, mbids: &[&str]) -> sqlx::Result<std::collections::HashMap<String, Value>> {
+pub(super) async fn known(db: &PgPool, mbids: &[&str]) -> sqlx::Result<std::collections::HashMap<String, Value>> {
     let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM artists WHERE mbid::text = ANY($1)").bind(mbids).fetch_all(db).await?;
-    Ok(resources(db, fixed, Some(&ids)).await?.into_iter().filter_map(|a| Some((a["mbId"].as_str()?.to_owned(), a))).collect())
+    Ok(resources(db, Some(&ids)).await?.into_iter().filter_map(|a| Some((a["mbId"].as_str()?.to_owned(), a))).collect())
 }
 
 async fn lookup(State(s): State<AppState>, q: Q) -> Answer {
@@ -128,15 +142,15 @@ async fn lookup(State(s): State<AppState>, q: Q) -> Answer {
         },
         None => metadata::search_artists(&s.db, term).await?,
     };
-    let fixed = Fixed::load(&s.db).await?;
-    let known = known(&s.db, &fixed, &hits.iter().map(|a| a.id.as_str()).collect::<Vec<_>>()).await?;
-    Ok(Json(hits.iter().map(|a| known.get(&a.id).cloned().unwrap_or_else(|| found(a, &fixed))).collect::<Vec<_>>()).into_response())
+    let root = root_folders::first(&s.db).await?;
+    let known = known(&s.db, &hits.iter().map(|a| a.id.as_str()).collect::<Vec<_>>()).await?;
+    Ok(Json(hits.iter().map(|a| known.get(&a.id).cloned().unwrap_or_else(|| found(a, &root))).collect::<Vec<_>>()).into_response())
 }
 
 // ---- Adding ----
 
 /// Lidarr's monitoring options, in its order; they mean the same as `library::MONITOR_OPTIONS`.
-const MONITOR: [&str; 7] = ["all", "future", "missing", "existing", "latest", "first", "none"];
+pub(super) const MONITOR: [&str; 7] = ["all", "future", "missing", "existing", "latest", "first", "none"];
 
 /// What a new artist's request asks for, checked.
 pub(super) struct Adding {
@@ -175,20 +189,25 @@ fn new_items(body: &Value) -> Result<Option<bool>, Fail> {
 }
 
 /// Adds the artist a Lidarr body describes and starts the search it asks for; the id it gets.
-pub(super) async fn insert(db: &PgPool, fixed: &Fixed, body: &Value, default: &str) -> Result<i64, Fail> {
+pub(super) async fn insert(db: &PgPool, body: &Value, default: &str) -> Result<i64, Fail> {
     let adding = Adding::parse(body, default)?;
     if adding.mbid.is_nil() {
         return Err(Fail(bad("ForeignArtistId", "foreignArtistId must be a MusicBrainz artist ID")));
     }
-    fixed.check(body)?;
+    let mut chosen = picked(db, body).await?;
     if let Some(path) = body["path"].as_str().filter(|p| !p.is_empty()) {
-        let inside =
-            std::path::Path::new(path).strip_prefix(&fixed.root).is_ok_and(|rest| rest.components().all(|c| matches!(c, std::path::Component::Normal(_))));
-        if !inside {
-            return Err(Fail(bad("Path", format!("Must be inside Zuppa's music folder: {}", fixed.root))));
+        let inside = |r: &Root| {
+            std::path::Path::new(path).strip_prefix(&r.path).is_ok_and(|rest| rest.components().all(|c| matches!(c, std::path::Component::Normal(_))))
+        };
+        let Some(root) = root_folders::all(db).await?.into_iter().find(inside) else {
+            return Err(Fail(bad("Path", "Must be inside one of Zuppa's root folders")));
+        };
+        // A path left from a lookup is in the first folder: the one asked for by name wins.
+        if chosen.root().is_none() {
+            chosen.root_folder = root.id.to_string();
         }
     }
-    let tags = tag_ids(db, body).await?.unwrap_or_default();
+    let tags = tag_ids(db, body, "tags").await?;
     let there: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM artists WHERE mbid = $1)").bind(adding.mbid).fetch_one(db).await?;
     if there {
         return Err(Fail(bad("ForeignArtistId", "This artist has already been added.")));
@@ -196,7 +215,7 @@ pub(super) async fn insert(db: &PgPool, fixed: &Fixed, body: &Value, default: &s
     let pool = db.clone();
     // Detached, so that a program hanging up can't stop it halfway.
     let id = library::detached(async move {
-        let (id, _) = library::add_official_artist(&pool, adding.mbid, &adding.option, adding.monitor_new, &Default::default()).await?;
+        let (id, _) = library::add_official_artist(&pool, adding.mbid, &adding.option, adding.monitor_new, &chosen).await?;
         if !adding.only.is_empty() {
             sqlx::query("UPDATE release_groups SET monitored = true WHERE artist_id = $1 AND mbid = ANY($2)")
                 .bind(id)
@@ -204,7 +223,12 @@ pub(super) async fn insert(db: &PgPool, fixed: &Fixed, body: &Value, default: &s
                 .execute(&pool)
                 .await?;
         }
-        sqlx::query("INSERT INTO artist_tags SELECT $1, unnest($2::bigint[]) ON CONFLICT DO NOTHING").bind(id).bind(&tags).execute(&pool).await?;
+        // Left out, it keeps its root folder's.
+        if let Some(tags) = &tags {
+            let mut tx = pool.begin().await?;
+            crate::tags::set(&mut tx, crate::tags::On::Artist, id, tags).await?;
+            tx.commit().await?;
+        }
         if adding.search {
             super::commands::search(pool.clone(), super::commands::missing_albums(&pool, id).await?);
         }
@@ -215,9 +239,8 @@ pub(super) async fn insert(db: &PgPool, fixed: &Fixed, body: &Value, default: &s
 }
 
 async fn add(State(s): State<AppState>, Body(body): Body) -> Answer {
-    let fixed = Fixed::load(&s.db).await?;
-    let id = insert(&s.db, &fixed, &body, "all").await?;
-    let added = resources(&s.db, &fixed, Some(&[id])).await?;
+    let id = insert(&s.db, &body, "all").await?;
+    let added = resources(&s.db, Some(&[id])).await?;
     Ok((StatusCode::CREATED, Json(added.into_iter().next())).into_response())
 }
 
@@ -243,16 +266,17 @@ fn change(current: &Value, any_album: bool, body: &Value) -> Result<Change, Fail
 }
 
 /// Checks the edit for every artist, then makes it. `apply` is Lidarr's applyTags.
-async fn edit(db: &PgPool, fixed: &Fixed, ids: &[i64], body: &Value, apply: &str) -> Result<Vec<Value>, Fail> {
-    fixed.check(body)?;
-    let tags = tag_ids(db, body).await?;
-    let current = resources(db, fixed, Some(ids)).await?;
+async fn edit(db: &PgPool, ids: &[i64], body: &Value, apply: &str) -> Result<Vec<Value>, Fail> {
+    let chosen = picked(db, body).await?;
+    let tags = tag_ids(db, body, "tags").await?;
+    let current = resources(db, Some(ids)).await?;
     let any: Vec<i64> =
         sqlx::query_scalar("SELECT DISTINCT artist_id FROM release_groups WHERE monitored AND artist_id = ANY($1)").bind(ids).fetch_all(db).await?;
     let changes = current.iter().map(|a| change(a, any.iter().any(|id| a["id"] == *id), body)).collect::<Result<Vec<_>, _>>()?;
     let mut tx = db.begin().await?;
     for c in changes {
         sqlx::query("UPDATE artists SET monitor_new = $2 WHERE id = $1").bind(c.id).bind(c.monitor_new).execute(&mut *tx).await?;
+        chosen.save(&mut tx, c.id).await?;
         if c.off {
             sqlx::query("UPDATE release_groups SET monitored = false WHERE artist_id = $1").bind(c.id).execute(&mut *tx).await?;
         }
@@ -268,16 +292,29 @@ async fn edit(db: &PgPool, fixed: &Fixed, ids: &[i64], body: &Value, apply: &str
         sqlx::query(sql).bind(c.id).bind(tags).execute(&mut *tx).await?;
     }
     tx.commit().await?;
-    Ok(resources(db, fixed, Some(ids)).await?)
+    Ok(resources(db, Some(ids)).await?)
 }
 
-async fn update(State(s): State<AppState>, Path(id): Path<i64>, Body(body): Body) -> Answer {
-    let fixed = Fixed::load(&s.db).await?;
-    let Some(current) = resources(&s.db, &fixed, Some(&[id])).await?.into_iter().next() else { return Ok(missing()) };
-    if body["path"].as_str().is_some_and(|p| !p.is_empty() && current["path"] != p.trim_end_matches('/')) {
-        return Ok(bad("Path", "Zuppa names folders itself; use Rename files in Zuppa"));
+/// Zuppa moves music only after showing every move to the user.
+fn stay_files(moving: bool) -> Result<(), Fail> {
+    if moving {
+        return Err(Fail(bad("moveFiles", "Zuppa doesn't move files through this API. Change the root folder without it, then move them in Zuppa")));
     }
-    let saved = edit(&s.db, &fixed, &[id], &body, "replace").await?;
+    Ok(())
+}
+
+async fn update(State(s): State<AppState>, Path(id): Path<i64>, q: Q, Body(mut body): Body) -> Answer {
+    stay_files(q.flag("moveFiles", false)?)?;
+    let Some(current) = resources(&s.db, Some(&[id])).await?.into_iter().next() else { return Ok(missing()) };
+    // Lidarr's way to change the root folder is a new path; the old rootFolderPath may still come with it.
+    if let Some(path) = body["path"].as_str().map(|p| p.trim_end_matches('/')).filter(|p| !p.is_empty() && current["path"] != *p) {
+        let name = current["artistName"].as_str().unwrap_or_default();
+        let Some(root) = root_folders::all(&s.db).await?.into_iter().find(|r| artist_path(&r.path, name) == path) else {
+            return Ok(bad("Path", "Only the root folder can change; Zuppa names the artist's folder itself"));
+        };
+        body["rootFolderPath"] = json!(root.path);
+    }
+    let saved = edit(&s.db, &[id], &body, "replace").await?;
     Ok((StatusCode::ACCEPTED, Json(saved.into_iter().next())).into_response())
 }
 
@@ -287,7 +324,8 @@ async fn editor(State(s): State<AppState>, Body(body): Body) -> Answer {
     if ids.is_empty() {
         return Ok(bad("artistIds", "artistIds is required"));
     }
-    let saved = edit(&s.db, &Fixed::load(&s.db).await?, &ids, &body, apply).await?;
+    stay_files(flag(&body, "moveFiles")?.unwrap_or(false))?;
+    let saved = edit(&s.db, &ids, &body, apply).await?;
     Ok((StatusCode::ACCEPTED, Json(saved)).into_response())
 }
 
@@ -392,6 +430,51 @@ mod tests {
         assert_eq!(api.call("PUT", &path, json!({ "path": "/elsewhere/A" })).await.0, 400);
         assert_eq!(api.call("PUT", &path, json!({ "qualityProfileId": 999 })).await.0, 400);
         assert_eq!(api.call("PUT", "artist/999", json!({})).await.0, 404);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn changing_folder_and_profiles(db: PgPool) {
+        let api = Api::new(&db).await;
+        let ((a, _), (b, _)) = (album(&db, "A", "").await, album(&db, "B", "").await);
+        sqlx::raw_sql(
+            "INSERT INTO root_folders (id, name, path) VALUES (9, 'Two', '/two'); INSERT INTO quality_profiles (id, name) VALUES (9, 'Q');
+             INSERT INTO metadata_profiles (id, name, types, exclude) VALUES (9, 'M', '{EP}', '{}')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let saved = async |id: i64| -> (i64, i64, i64) {
+            sqlx::query_as("SELECT root_folder_id, quality_profile_id, metadata_profile_id FROM artists WHERE id = $1").bind(id).fetch_one(&db).await.unwrap()
+        };
+        let (before, path) = (saved(b).await, format!("artist/{a}"));
+        let mut shown = api.get(&path).await;
+        shown["path"] = json!("/two/A/");
+        shown["qualityProfileId"] = json!(9);
+        // Moving the files along needs the preview in Zuppa.
+        assert_eq!(api.call("PUT", &format!("{path}?moveFiles=true"), shown.clone()).await.0, 400);
+        assert_eq!(saved(a).await, before);
+        let (status, v) = api.call("PUT", &path, shown).await;
+        assert_eq!((status, &v["path"], &v["rootFolderPath"], &v["qualityProfileId"]), (202, &json!("/two/A"), &json!("/two"), &json!(9)));
+        assert_eq!(saved(a).await, (9, 9, before.2));
+        assert_eq!(api.get("album").await[0]["profileId"], 9);
+        // Only the root folder's name comes back changed, with the old path.
+        let mut shown = api.get(&path).await;
+        shown["rootFolderPath"] = json!("/music");
+        assert_eq!(api.call("PUT", &path, shown).await.1["path"], "/music/A");
+        assert_eq!(api.call("PUT", &path, json!({ "path": "/two/Other" })).await.0, 400);
+
+        let both = |more: Value| {
+            let mut v = json!({ "artistIds": [a, b], "rootFolderPath": "/two", "metadataProfileId": 9 });
+            v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            v
+        };
+        for wrong in [json!({ "moveFiles": true }), json!({ "metadataProfileId": 8 }), json!({ "rootFolderPath": "/other" })] {
+            assert_eq!(api.call("PUT", "artist/editor", both(wrong.clone())).await.0, 400, "{wrong}");
+        }
+        assert_eq!(saved(b).await, before);
+        assert_eq!(api.call("PUT", "artist/editor", both(json!({ "moveFiles": false }))).await.0, 202);
+        assert_eq!((saved(a).await, saved(b).await), ((9, 9, 9), (9, before.1, 9)));
     }
 
     #[sqlx::test]
@@ -520,7 +603,7 @@ mod tests {
             country: None,
             image: Some("https://x/a.jpg".into()),
         };
-        let v = found(&hit, &Fixed { root: "/music".into(), quality: 1 });
+        let v = found(&hit, &a_root());
         assert_matches("ArtistResource", &v);
         assert_eq!((&v["id"], &v["monitored"], &v["remotePoster"]), (&json!(0), &json!(false), &json!("https://x/a.jpg")));
     }
