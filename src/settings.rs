@@ -23,6 +23,8 @@ use crate::{
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/settings", get(page).post(save))
+        .route("/settings/refetch", post(refetch))
+        .route("/settings/refetch/progress", get(refetch_progress))
         .route("/settings/quality", get(quality_page))
         .route("/settings/quality/new", post(quality_new))
         .route("/settings/quality/{id}/{action}", post(quality_edit))
@@ -135,6 +137,22 @@ async fn save(_: User, State(s): State<AppState>, Form(f): Form<SettingsForm>) -
         });
     }
     Ok(Redirect::to("/settings?saved=true").into_response())
+}
+
+#[derive(Template)]
+#[template(path = "settings_refetch.html")]
+struct RefetchProgress {
+    /// (stage, done, total); None when no refetch is running.
+    p: Option<(&'static str, usize, usize)>,
+}
+
+async fn refetch(_: User, State(s): State<AppState>) -> Result<Response, AppError> {
+    crate::library::start_refetch(&s.db).await?;
+    render(RefetchProgress { p: crate::library::refetch_progress() })
+}
+
+async fn refetch_progress(_: User) -> Result<Response, AppError> {
+    render(RefetchProgress { p: crate::library::refetch_progress() })
 }
 
 const PROFILE: &str = "search.profile";

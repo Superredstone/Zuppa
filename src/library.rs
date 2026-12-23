@@ -2152,6 +2152,74 @@ async fn fill_tracklists_now(db: &PgPool) {
     }
 }
 
+/// Marks everything fetched from the metadata source as outdated. Tracklists stay until new ones arrive; images go,
+/// except picked ones and the empty rows that keep custom items from being looked up.
+async fn mark_outdated(db: &PgPool) -> sqlx::Result<()> {
+    let mut tx = db.begin().await?;
+    sqlx::query("UPDATE artists SET refreshed_at = NULL WHERE NOT custom").execute(&mut *tx).await?;
+    sqlx::query("UPDATE release_groups SET tracks_fetched = false WHERE NOT custom").execute(&mut *tx).await?;
+    sqlx::query(
+        "DELETE FROM images WHERE NOT manual AND key NOT IN (SELECT 'artist:' || mbid FROM artists WHERE custom
+                                                             UNION ALL SELECT 'cover:' || mbid FROM release_groups WHERE custom)",
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
+}
+
+/// True from the click on Refetch all metadata until its background run ends.
+static REFETCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+struct ClearRefetch;
+
+impl Drop for ClearRefetch {
+    fn drop(&mut self) {
+        REFETCHING.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Fetches artists, albums, tracklists and images again in the background. Does nothing if already running.
+/// After a restart, the hourly refresh and `fill_tracklists` do what is left.
+pub(crate) async fn start_refetch(db: &PgPool) -> sqlx::Result<()> {
+    if REFETCHING.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return Ok(());
+    }
+    let clear = ClearRefetch;
+    mark_outdated(db).await?;
+    let db = db.clone();
+    tokio::spawn(async move {
+        let _clear = clear;
+        // A run already going chose its artists or albums before they were marked: wait for it, then do the rest.
+        let pause = || tokio::time::sleep(std::time::Duration::from_secs(2));
+        while REFRESH_PROGRESS.lock().unwrap().is_some() {
+            pause().await;
+        }
+        if let Err(e) = refresh_due(&db).await {
+            tracing::warn!("Artist refresh failed: {e:#}");
+        }
+        while filling_tracklists() {
+            pause().await;
+        }
+        fill_tracklists_now(&db).await;
+        write_images(db);
+    });
+    Ok(())
+}
+
+/// What a running refetch is doing: (stage, done, total); a total of 0 means it is starting.
+pub(crate) fn refetch_progress() -> Option<(&'static str, usize, usize)> {
+    if !REFETCHING.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    let artists = *REFRESH_PROGRESS.lock().unwrap();
+    let tracklists = *TRACKLIST_PROGRESS.lock().unwrap();
+    Some(match (artists, tracklists) {
+        (Some((done, total)), _) => ("Refreshing artist", done, total),
+        (None, Some((done, total))) => ("Fetching tracklist", done, total),
+        (None, None) => ("", 0, 0),
+    })
+}
+
 const DEFAULT_PATH: &str = "/data/music";
 
 pub(crate) async fn library_path(db: &PgPool) -> Result<String, sqlx::Error> {
@@ -3668,5 +3736,34 @@ mod slug_tests {
         let ids: Vec<i64> = outdated_tracklists(&db).await.unwrap().into_iter().map(|a| a.0).collect();
         assert_eq!(ids, [monitored, unmonitored]);
         assert!(!ids.contains(&no_files));
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn mark_outdated_spares_custom_and_picked(db: PgPool) {
+        let (artist, album) = add_album(&db, true, false, true).await;
+        let (custom_artist, custom_album) = add_album(&db, true, true, true).await;
+        add_track(&db, album, 1, "Official", false).await;
+        add_track(&db, custom_album, 1, "Typed", true).await;
+        let key = async |table: &str, kind: &str, id: i64| -> String {
+            let mbid: Uuid = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT mbid FROM {table} WHERE id = $1"))).bind(id).fetch_one(&db).await.unwrap();
+            format!("{kind}:{mbid}")
+        };
+        let mut kept = vec![key("artists", "artist", custom_artist).await, key("release_groups", "cover", custom_album).await, "cover:picked".to_owned()];
+        let gone = [key("artists", "artist", artist).await, key("release_groups", "cover", album).await];
+        for (k, data, manual) in [(&kept[0], None, false), (&kept[1], None, false), (&kept[2], Some(b"x"), true), (&gone[0], Some(b"x"), false), (&gone[1], None, false)] {
+            sqlx::query("INSERT INTO images (key, data, manual) VALUES ($1, $2, $3)").bind(k).bind(data.map(|d| d.to_vec())).bind(manual).execute(&db).await.unwrap();
+        }
+
+        mark_outdated(&db).await.unwrap();
+
+        let due: Vec<i64> = sqlx::query_scalar("SELECT id FROM artists WHERE refreshed_at IS NULL").fetch_all(&db).await.unwrap();
+        assert_eq!(due, [artist]);
+        assert!(!fetched(&db, album).await && fetched(&db, custom_album).await);
+        assert_eq!((titles(&db, album).await, titles(&db, custom_album).await), (vec!["Official".to_owned()], vec!["Typed".to_owned()]));
+        let mut left: Vec<String> = sqlx::query_scalar("SELECT key FROM images").fetch_all(&db).await.unwrap();
+        left.sort();
+        kept.sort();
+        assert_eq!(left, kept);
     }
 }
