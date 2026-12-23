@@ -1,4 +1,4 @@
-//! Watches the library folder and queues one library scan 30s after the last change, so files
+//! Watches the root folders and queues one library scan 30s after the last change, so files
 //! dropped in by hand show up without a manual scan. Images written after a scan trigger one more scan,
 //! which finds them in place, so it can't loop.
 use notify::{Event, EventKind, RecursiveMode, Watcher};
@@ -19,17 +19,32 @@ pub fn start(db: PgPool) {
     });
 }
 
-/// Watches the current library path until it changes on the settings page (checked each minute).
+/// The root folders that are there now; one on an unmounted drive must not stop the watch on the others.
+async fn present(db: &PgPool) -> anyhow::Result<Vec<String>> {
+    let mut roots = crate::library::root_paths(db).await?;
+    roots.retain(|r| Path::new(r).is_dir());
+    Ok(roots)
+}
+
+/// Watches the root folders until one is added, changed, or comes or goes (checked each minute).
 async fn watch(db: &PgPool) -> anyhow::Result<()> {
-    let root = crate::library::library_path(db).await?;
+    let roots = present(db).await?;
+    anyhow::ensure!(!roots.is_empty(), "no root folder can be read");
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let mut watcher = notify::recommended_watcher(move |e: notify::Result<Event>| {
         if let Ok(e) = e {
             let _ = tx.send(e);
         }
     })?;
-    watcher.watch(Path::new(&root), RecursiveMode::Recursive)?;
-    tracing::info!("watching {root} for changes");
+    let mut failed = 0;
+    for root in &roots {
+        if let Err(e) = watcher.watch(Path::new(root), RecursiveMode::Recursive) {
+            tracing::warn!("library watcher: {root}: {e}");
+            failed += 1;
+        }
+    }
+    anyhow::ensure!(failed < roots.len(), "no root folder can be watched");
+    tracing::info!("watching {} for changes", roots.join(", "));
     let mut dirty = false;
     loop {
         let wait = if dirty { QUIET } else { Duration::from_secs(60) };
@@ -42,7 +57,7 @@ async fn watch(db: &PgPool) -> anyhow::Result<()> {
                 crate::jobs::enqueue_once(db, "library_scan", serde_json::Value::Null).await?;
             }
             Err(_) => {
-                if crate::library::library_path(db).await? != root {
+                if present(db).await? != roots {
                     return Ok(());
                 }
             }

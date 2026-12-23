@@ -130,6 +130,7 @@ One binary and one container, plus Postgres. Workers run as tokio tasks; no micr
 ## 🗄️ Data model (core tables)
 
 - `artists`, `release_groups` (albums, EPs and singles) and `tracks`: MusicBrainz IDs + monitoring; `custom` marks rows added by hand, which get a random ID
+- `root_folders`: the music folders; each artist's new files go to its own
 - `files`: path, format, bitrate, tags, fingerprint, matched `release_group_id` and `match_confidence`
 - `downloads`: what was sent to which client for which album, and its state
 - `download_clients`, `indexers`, `formats`, `quality_profiles`, `notifications`, `mcp_tokens`: what you set up in the UI

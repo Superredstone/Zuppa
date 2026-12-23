@@ -58,7 +58,7 @@ fn length_ms(s: &str) -> Result<Option<i32>, &'static str> {
 
 /// A request turned down for a reason the user can act on; other errors are failures.
 #[derive(Debug)]
-struct Refused(&'static str);
+pub(crate) struct Refused(&'static str);
 
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -209,8 +209,8 @@ pub(crate) async fn link_artist(db: &PgPool, id: i64, mbid: Uuid) -> anyhow::Res
     if !custom {
         return refuse(NOT_CUSTOM);
     }
-    let official = match insert_artist(db, mbid).await {
-        Ok((official, _)) => official,
+    let (official, new) = match insert_artist(db, mbid).await {
+        Ok(added) => added,
         Err(e) if e.is::<Refused>() => return Err(e),
         Err(e) => {
             tracing::warn!("linking to artist {mbid}: {e:#}");
@@ -242,11 +242,13 @@ pub(crate) async fn link_artist(db: &PgPool, id: i64, mbid: Uuid) -> anyhow::Res
     let mut tx = db.begin().await?;
     let old: Option<Uuid> = sqlx::query_scalar(
         "UPDATE artists o SET monitor_new = o.monitor_new OR c.monitor_new, monitor_types = coalesce(o.monitor_types, c.monitor_types),
-                exclude_secondary = coalesce(o.exclude_secondary, c.exclude_secondary)
+                exclude_secondary = coalesce(o.exclude_secondary, c.exclude_secondary),
+                root_folder_id = CASE WHEN $3 THEN c.root_folder_id ELSE o.root_folder_id END
          FROM artists c WHERE o.id = $2 AND NOT o.custom AND c.id = $1 AND c.custom RETURNING c.mbid",
     )
     .bind(id)
     .bind(official)
+    .bind(new)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(old) = old else { return refuse(NOT_CUSTOM) };

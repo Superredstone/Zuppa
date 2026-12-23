@@ -16,7 +16,7 @@ use crate::{
     AppError, AppState,
     auth::{User, base_url},
     downloads::{CHECK_SECS, SEARCH_HOURS},
-    library::{OVERRIDE_IMAGES, REVIEW_BELOW, library_path, review_below, set_setting, setting, setting_num},
+    library::{OVERRIDE_IMAGES, REVIEW_BELOW, library_path, review_below, set_library_path, set_setting, setting, setting_num},
     metadata::SOURCE_KEY,
     render,
 };
@@ -106,8 +106,13 @@ async fn save(_: User, State(s): State<AppState>, Form(f): Form<SettingsForm>) -
     let source = if f.source == "musicbrainz" { "musicbrainz" } else { "skyhook" };
     set_setting(&s.db, SOURCE_KEY, source).await?;
     let path = f.path.trim();
-    if !path.is_empty() {
-        set_setting(&s.db, "library.path", path).await?;
+    if !path.is_empty()
+        && let Err(e) = set_library_path(&s.db, path).await
+    {
+        return match e.downcast_ref::<crate::custom::Refused>() {
+            Some(why) => Ok((axum::http::StatusCode::BAD_REQUEST, why.to_string()).into_response()),
+            None => Err(e.into()),
+        };
     }
     // Blank keeps the saved key; a wrong key shows up as an error on the next scan.
     let key = f.acoustid_key.trim();
