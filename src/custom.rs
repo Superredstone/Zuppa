@@ -68,7 +68,7 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
-fn refuse<T>(why: &'static str) -> anyhow::Result<T> {
+pub(crate) fn refuse<T>(why: &'static str) -> anyhow::Result<T> {
     Err(Refused(why).into())
 }
 
@@ -79,7 +79,7 @@ pub(crate) fn unknown_artist(e: anyhow::Error) -> anyhow::Error {
 }
 
 /// Answers a form: the page to go to, or the refusal shown inside the dialog.
-fn answer(r: anyhow::Result<String>) -> Result<Response, AppError> {
+pub(crate) fn answer(r: anyhow::Result<String>) -> Result<Response, AppError> {
     match r {
         Ok(to) => Ok(([("HX-Redirect", to)], "").into_response()),
         Err(e) => match e.downcast_ref::<Refused>() {

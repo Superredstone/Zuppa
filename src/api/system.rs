@@ -163,9 +163,9 @@ async fn add_tag(State(s): State<AppState>, Body(body): Body) -> Answer {
 
 async fn rename_tag(State(s): State<AppState>, Path(id): Path<i64>, Body(body): Body) -> Answer {
     let label = label(&body)?;
-    match sqlx::query("UPDATE tags SET label = $2 WHERE id = $1").bind(id).bind(&label).execute(&s.db).await {
-        Ok(done) if done.rows_affected() == 0 => Ok(missing()),
-        Ok(_) => Ok((StatusCode::ACCEPTED, Json(json!({ "id": id, "label": label }))).into_response()),
+    match crate::tags::rename(&s.db, id, &label).await {
+        Ok(false) => Ok(missing()),
+        Ok(true) => Ok((StatusCode::ACCEPTED, Json(json!({ "id": id, "label": label }))).into_response()),
         Err(sqlx::Error::Database(e)) if e.is_unique_violation() => Ok(bad("Label", "Another tag has this label")),
         Err(e) => Err(e.into()),
     }
