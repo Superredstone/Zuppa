@@ -715,7 +715,7 @@ pub(crate) async fn add_official_artist(db: &PgPool, mbid: Uuid, monitor: &str, 
     match_files(db).await?;
     // Re-adding an artist already there keeps the monitoring chosen before.
     if new {
-        settle_roots(db, &[id], profiles.root()).await?;
+        settle_new_artist(db, id, profiles.root()).await?;
         set_monitoring(db, id, monitor, monitor_new, profiles).await?;
     }
     Ok((id, new))
@@ -751,12 +751,10 @@ pub(crate) async fn add_official_album(db: &PgPool, artist: Uuid, mbid: Uuid, mo
     Ok((artist, album))
 }
 
-/// `settle_root` for each of `artists`, all or none.
-pub(crate) async fn settle_roots(db: &PgPool, artists: &[i64], root: Option<i64>) -> sqlx::Result<()> {
+/// `settle_root` in a transaction of its own.
+pub(crate) async fn settle_new_artist(db: &PgPool, artist: i64, root: Option<i64>) -> sqlx::Result<()> {
     let mut tx = db.begin().await?;
-    for &artist in artists {
-        settle_root(&mut tx, artist, root).await?;
-    }
+    settle_root(&mut tx, artist, root).await?;
     tx.commit().await
 }
 
@@ -4494,14 +4492,16 @@ mod slug_tests {
             .await
             .unwrap()
         };
-        settle_roots(&db, &[matched, tagged, without], None).await.unwrap();
+        for artist in [matched, tagged, without] {
+            settle_new_artist(&db, artist, None).await.unwrap();
+        }
         assert_eq!(state().await, [(2, true, true, false), (2, true, true, false), (1, false, false, false)]);
         // The add dialog sends no profile unless one is picked.
         set_monitoring(&db, matched, "all", false, &Picked::default()).await.unwrap();
         assert!(state().await[0].1);
         set_monitoring(&db, matched, "all", false, &Picked { quality_profile: "1".into(), ..Default::default() }).await.unwrap();
         assert!(!state().await[0].1, "an explicit pick wins");
-        settle_roots(&db, &[without], Some(2)).await.unwrap();
+        settle_new_artist(&db, without, Some(2)).await.unwrap();
         assert_eq!(state().await[2], (2, true, true, false));
     }
 
@@ -4518,7 +4518,7 @@ mod slug_tests {
         let (artist, _) = add_album(&db, true, false, true).await;
         // The folder with its files, then the one the user picked.
         for (root, profile) in [(2, 8), (3, 1)] {
-            settle_roots(&db, &[artist], Some(root)).await.unwrap();
+            settle_new_artist(&db, artist, Some(root)).await.unwrap();
             let state: (i64, i64, i64) =
                 sqlx::query_as("SELECT root_folder_id, quality_profile_id, metadata_profile_id FROM artists").fetch_one(&db).await.unwrap();
             assert_eq!(state, (root, profile, profile));
@@ -4562,7 +4562,7 @@ mod slug_tests {
         // The user's add, which began before that, wins; the other folder's tags go.
         assert_eq!(save().await, id);
         let picked = Picked { root_folder: "3".into(), ..Default::default() };
-        settle_roots(&db, &[id], picked.root()).await.unwrap();
+        settle_new_artist(&db, id, picked.root()).await.unwrap();
         set_monitoring(&db, id, "all", true, &picked).await.unwrap();
         assert_eq!(state().await, (3, 9, vec![9], true, 1));
         // The user is first: the scan's fetch ends later and changes nothing.
@@ -4593,7 +4593,7 @@ mod slug_tests {
         ] {
             let uri = format!("/?mbid={}&{body}", Uuid::new_v4()).parse().unwrap();
             let Query(f) = Query::<AddForm>::try_from_uri(&uri).unwrap();
-            settle_roots(&db, &[artist], f.profiles.root()).await.unwrap();
+            settle_new_artist(&db, artist, f.profiles.root()).await.unwrap();
             monitor_as_picked(&db, artist, &f).await.unwrap();
             let got: (bool, bool) =
                 sqlx::query_as("SELECT r.monitored, a.monitor_new FROM artists a JOIN release_groups r ON r.artist_id = a.id WHERE a.id = $1")
