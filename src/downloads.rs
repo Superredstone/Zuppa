@@ -144,10 +144,16 @@ async fn replace_files(db: &PgPool, id: i64) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Rejected upgrade: deletes the staged copy only and keeps the release as failed so it isn't grabbed again.
 async fn discard(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+    // Spawned so that leaving the page can't stop it halfway.
+    tokio::spawn(async move { discard_files(&s.db, id).await }).await??;
+    Ok(Redirect::to("/downloads").into_response())
+}
+
+/// Rejected upgrade: deletes the staged copy only and keeps the release as failed so it isn't grabbed again.
+async fn discard_files(db: &PgPool, id: i64) -> anyhow::Result<()> {
     let _lock = IMPORTING.lock().await;
-    let dir = staging_dir(&s.db, id).await?;
+    let dir = staging_dir(db, id).await?;
     tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&dir) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).with_context(|| format!("deleting {}", dir.display())),
         _ => Ok(()),
@@ -155,11 +161,11 @@ async fn discard(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Res
     .await??;
     sqlx::query("UPDATE downloads SET state = 'failed', message = 'Upgrade discarded', staged = '{}' WHERE id = $1 AND state = 'upgrade'")
         .bind(id)
-        .execute(&s.db)
+        .execute(db)
         .await?;
     // An upload has no release to avoid and no client that lists it, so its row would never go away.
-    sqlx::query("DELETE FROM downloads WHERE id = $1 AND state = 'failed' AND client_id IS NULL AND link = '' AND hash = ''").bind(id).execute(&s.db).await?;
-    Ok(Redirect::to("/downloads").into_response())
+    sqlx::query("DELETE FROM downloads WHERE id = $1 AND state = 'failed' AND client_id IS NULL AND link = '' AND hash = ''").bind(id).execute(db).await?;
+    Ok(())
 }
 
 async fn staging_dir(db: &PgPool, id: i64) -> anyhow::Result<PathBuf> {
