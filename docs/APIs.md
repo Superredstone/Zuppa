@@ -6,7 +6,7 @@ Zuppa can be used by other programs in these ways:
 |---|---|---|---|
 | [REST API](#rest-api) | `/api/zuppa/v1` | Scripts, dashboards and other programs | API key, from **Settings → API keys** |
 | [MCP server](#mcp-server) | `/mcp` | AI assistants | MCP token, from **Settings → MCP access** |
-| [Lidarr-compatible API](#lidarr-compatible-api) | `/api/v1` | Prowlarr, and dashboards and request apps made for Lidarr | Zuppa API key shown on **Settings → Indexers** |
+| [Lidarr-compatible API](#lidarr-compatible-api) | `/api/v1` | Prowlarr, and dashboards and request apps made for Lidarr | Zuppa API key shown on **Settings → Lidarr API** |
 | Calendar feed | `/calendar.ics?token=...` | Calendar apps | Token in the link on the Calendar page |
 
 Each has its own key, and a key for one never works for another.
@@ -824,7 +824,7 @@ MCP tokens have the same expiry and read-only options as API keys. The REST vers
 
 # Lidarr-compatible API
 
-`/api/v1` follows [Lidarr's API](https://lidarr.audio/docs/api/), so programs made for Lidarr work with Zuppa: give them Zuppa's URL and the key shown on **Settings → Indexers**. In Prowlarr, add Zuppa as a **Lidarr** app. The `v1` is Lidarr's and has nothing to do with the REST API's versions. For your own programs, use the REST API.
+`/api/v1` follows [Lidarr's API](https://lidarr.audio/docs/api/), so programs made for Lidarr work with Zuppa: give them Zuppa's URL and the key shown on **Settings → Lidarr API**. In Prowlarr, add Zuppa as a **Lidarr** app. The `v1` is Lidarr's and has nothing to do with the REST API's versions. For your own programs, use the REST API.
 
 **Every request needs the key**, in the `X-Api-Key` header or as `?apikey=` in the URL; without it the answer is a 401. The header is safer, as proxies often log URLs. The key gives full control of the library, except that nothing here deletes music files. **New key** on that page makes the old one stop working at once. Only `GET /ping`, which says nothing but `OK`, works without a key.
 
