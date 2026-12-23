@@ -1,0 +1,14 @@
+{# Tag checkboxes and a field for new tags, read by `tags::from_form`. Needs `tags` (id, label, ticked) and `new_tags`. #}
+{% if !tags.is_empty() %}
+<div class="field" role="group" aria-label="Tags">
+  <span class="label">Tags</span>
+  {% for (id, label, on) in tags %}
+  <label class="checkbox mr-4"><input type="checkbox" name="tags" value="{{ id }}"{% if *on %} checked{% endif %}> {{ label }}</label>
+  {% endfor %}
+</div>
+{% endif %}
+<div class="field">
+  <label class="label" for="new-tags">New tags</label>
+  <div class="control has-icons-left"><input class="input" id="new-tags" name="new_tags" value="{{ new_tags }}" autocomplete="off"><span class="icon is-left"><i class="fas fa-tags"></i></span></div>
+  <p class="help">Separate several with commas.</p>
+</div>

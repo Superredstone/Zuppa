@@ -1,12 +1,13 @@
-{# Text, chip and type filter for the page's `.filter-item`s (data-text, data-cats, data-types; the last two "|"-separated). Needs `noun`, `chips`, `types`, `total` and a #no-match. #}
+{# Text, chip and type filter for the page's `.filter-item`s (data-text, data-cats, data-types; the last two "|"-separated). Needs `noun`, `chips`, `types`, `type_noun` ("types" or "tags"), `total` and a #no-match. #}
 <div class="is-flex is-flex-wrap-wrap is-align-items-center is-gap-2">
   <div class="control has-icons-left">
     <input class="input is-small" type="search" id="list-filter" placeholder="Filter {{ noun }}" aria-label="Filter {{ noun }}" autocomplete="off">
     <span class="icon is-small is-left"><i class="fas fa-filter"></i></span>
   </div>
-  {% if types.len() > 1 %}
-  <div class="select is-small"><select id="list-type" aria-label="Type">
-    <option value="">All types</option>
+  {# One type filters nothing out, but one tag does. #}
+  {% if types.len() > 1 || (type_noun == "tags" && !types.is_empty()) %}
+  <div class="select is-small"><select id="list-type" aria-label="Filter by {{ type_noun }}">
+    <option value="">All {{ type_noun }}</option>
     {% for t in types %}<option>{{ t }}</option>{% endfor %}
   </select></div>
   {% endif %}
