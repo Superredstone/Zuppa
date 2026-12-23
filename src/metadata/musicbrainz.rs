@@ -28,9 +28,20 @@ pub struct Artist {
     #[serde(default)]
     pub disambiguation: String,
     pub country: Option<String>,
+    /// Other spellings and short names.
+    #[serde(default, deserialize_with = "alias_names")]
+    pub aliases: Vec<String>,
     /// Thumbnail URL when the source has one (SkyHook); MusicBrainz falls back to `/artists/photo/{id}`.
     #[serde(skip)]
     pub image: Option<String>,
+}
+
+fn alias_names<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    struct Alias {
+        name: String,
+    }
+    Ok(Option::<Vec<Alias>>::deserialize(d)?.unwrap_or_default().into_iter().map(|a| a.name).collect())
 }
 
 #[derive(Deserialize)]
@@ -138,7 +149,7 @@ pub async fn release_group_date(mbid: &uuid::Uuid) -> anyhow::Result<String> {
 }
 
 pub async fn artist(mbid: &uuid::Uuid) -> anyhow::Result<Artist> {
-    get(&format!("artist/{mbid}"), &[]).await
+    get(&format!("artist/{mbid}"), &[("inc", "aliases")]).await
 }
 
 /// Official albums, EPs and singles of an artist (no bootleg-only groups), all pages.
@@ -301,4 +312,16 @@ pub async fn download(url: &str) -> anyhow::Result<Option<(Vec<u8>, String)>> {
     let res = res.error_for_status()?;
     let ct = res.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("image/jpeg").to_owned();
     Ok(Some((res.bytes().await?.to_vec(), ct)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_alias_names() {
+        let aliases = |json: &str| serde_json::from_str::<Artist>(&format!(r#"{{"id":"1","name":"A","sort-name":"A"{json}}}"#)).unwrap().aliases;
+        assert_eq!(aliases(r#","aliases":[{"name":"MTH","type":null,"locale":"ja"},{"name":"Hormone"}]"#), ["MTH", "Hormone"]);
+        assert!(aliases("").is_empty() && aliases(r#","aliases":null"#).is_empty());
+    }
 }

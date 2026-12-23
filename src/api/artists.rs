@@ -516,6 +516,7 @@ mod tests {
             name: "A".into(),
             sort_name: "A".into(),
             disambiguation: String::new(),
+            aliases: Vec::new(),
             country: None,
             image: Some("https://x/a.jpg".into()),
         };

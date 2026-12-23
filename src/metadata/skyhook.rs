@@ -20,6 +20,8 @@ struct LArtist {
     artistname: String,
     sortname: String,
     #[serde(default)]
+    artistaliases: Vec<String>,
+    #[serde(default)]
     disambiguation: String,
     #[serde(default)]
     images: Vec<Image>,
@@ -55,7 +57,7 @@ impl From<LArtist> for Artist {
     fn from(a: LArtist) -> Self {
         // Poster is the square-ish photo; fanart is a wide fallback. Logos and banners don't fit a thumbnail.
         let image = ["Poster", "Fanart"].iter().find_map(|k| a.images.iter().find(|i| i.kind == *k)).map(|i| i.url.clone());
-        Artist { id: a.id, name: a.artistname, sort_name: a.sortname, disambiguation: a.disambiguation, country: None, image }
+        Artist { id: a.id, name: a.artistname, sort_name: a.sortname, disambiguation: a.disambiguation, country: None, aliases: a.artistaliases, image }
     }
 }
 
@@ -208,4 +210,16 @@ pub async fn tracklist(release_group: &str) -> anyhow::Result<Vec<super::musicbr
             length_ms: t.length_ms,
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_aliases() {
+        let artist = |json: &str| Artist::from(serde_json::from_str::<LArtist>(&format!(r#"{{"id":"1","artistname":"A","sortname":"A"{json}}}"#)).unwrap());
+        assert_eq!(artist(r#","artistaliases":["MTH","Hormone"]"#).aliases, ["MTH", "Hormone"]);
+        assert!(artist("").aliases.is_empty());
+    }
 }

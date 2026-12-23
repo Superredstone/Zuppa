@@ -19,20 +19,34 @@ use crate::{
     render,
 };
 
+/// SQL: the normalized names (`key`) each added artist (`id`) goes by: its name, sort name and aliases.
+macro_rules! artist_keys {
+    () => {
+        "SELECT id, norm_name(name) AS key FROM artists
+         UNION SELECT id, norm_name(n) FROM artists, unnest(aliases || sort_name) n WHERE norm_name(n) <> ''"
+    };
+}
+
 /// Compile-time SQL (sqlx rejects `format!`ed strings); used through `concat!`.
 // Unmatched files whose credited artists (whole tag or any `credit_names` part) are all not added yet,
 // grouped per single credited name; ignored names are left out.
 // shortcut: a comma in a band name ("Earth, Wind & Fire") splits it; add such a band by search once and its files match.
 macro_rules! suggestions_sql {
     () => {
-        "SELECT min(c) AS name, count(DISTINCT f.id) FROM files f
+        concat!(
+            "SELECT min(c) AS name, count(DISTINCT f.id) FROM files f
      CROSS JOIN LATERAL credit_names(coalesce(f.album_artist, f.artist)) c
      WHERE f.release_group_id IS NULL
-       AND norm_name(coalesce(f.album_artist, f.artist)) NOT IN (SELECT norm_name(name) FROM artists UNION SELECT norm_name(sort_name) FROM artists)
+       AND norm_name(coalesce(f.album_artist, f.artist)) NOT IN (SELECT key FROM (",
+            artist_keys!(),
+            ") k)
        AND NOT EXISTS (SELECT 1 FROM credit_names(coalesce(f.album_artist, f.artist)) x
-                       WHERE norm_name(x) IN (SELECT norm_name(name) FROM artists UNION SELECT norm_name(sort_name) FROM artists))
+                       WHERE norm_name(x) IN (SELECT key FROM (",
+            artist_keys!(),
+            ") k))
        AND norm_name(c) NOT IN (SELECT key FROM ignored_artist_names)
      GROUP BY norm_name(c) ORDER BY count(DISTINCT f.id) DESC, name"
+        )
     };
 }
 
@@ -1005,15 +1019,16 @@ pub(crate) async fn refresh(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, u64
 
     let mut tx = db.begin().await?;
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO artists (mbid, name, sort_name, disambiguation, refreshed_at) VALUES ($1, $2, $3, $4, now())
+        "INSERT INTO artists (mbid, name, sort_name, disambiguation, aliases, refreshed_at) VALUES ($1, $2, $3, $4, $5, now())
          ON CONFLICT (mbid) DO UPDATE SET name = EXCLUDED.name, sort_name = EXCLUDED.sort_name,
-             disambiguation = EXCLUDED.disambiguation, refreshed_at = now()
+             disambiguation = EXCLUDED.disambiguation, aliases = EXCLUDED.aliases, refreshed_at = now()
          RETURNING id",
     )
     .bind(mbid)
     .bind(&a.name)
     .bind(&a.sort_name)
     .bind(&a.disambiguation)
+    .bind(&a.aliases)
     .fetch_one(&mut *tx)
     .await?;
     let (mut added, mut keep) = (0, Vec::with_capacity(groups.len()));
@@ -2350,7 +2365,8 @@ pub async fn ensure_root(db: &PgPool) -> Result<(), sqlx::Error> {
 /// Links files to added albums: MusicBrainz release-group ID in the tags (confidence 1.0),
 /// else an AcoustID result on that album (confidence = AcoustID score, at least 0.5),
 /// else the same album artist and album title ignoring case, accents and punctuation (0.8),
-/// where the artist's sort name (often the Latin spelling) counts if no artist has that name.
+/// where the artist's sort name (often the Latin spelling) counts if no artist has that name, and an alias
+/// if neither fits and only one artist does.
 /// Recomputed from stored data, so adding an artist or rescanning both pick up new matches.
 // shortcut: a file whose AcoustID recording is on several added albums (album + compilation), or a name match
 // against two albums of the same normalized title, gets one of them at random; the review queue will settle those.
@@ -2392,6 +2408,20 @@ pub async fn match_files(db: &PgPool) -> Result<(), sqlx::Error> {
            AND norm_name(f.album) = norm_name(r.title)
            AND (norm_name(a.sort_name) = norm_name(coalesce(f.album_artist, f.artist))
                 OR norm_name(a.sort_name) IN (SELECT norm_name(x) FROM credit_names(coalesce(f.album_artist, f.artist)) x))",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE files SET release_group_id = m.album, match_confidence = 0.8
+         FROM (SELECT f.id, min(r.id) AS album FROM files f
+               JOIN release_groups r ON norm_name(r.title) = norm_name(f.album)
+               JOIN artists a ON a.id = r.artist_id
+               WHERE f.release_group_id IS NULL
+                 AND EXISTS (SELECT 1 FROM unnest(a.aliases) n WHERE norm_name(n) <> ''
+                               AND (norm_name(n) = norm_name(coalesce(f.album_artist, f.artist))
+                                    OR norm_name(n) IN (SELECT norm_name(x) FROM credit_names(coalesce(f.album_artist, f.artist)) x)))
+               GROUP BY f.id HAVING count(DISTINCT a.id) = 1) m
+         WHERE files.id = m.id",
     )
     .execute(&mut *tx)
     .await?;
@@ -2864,7 +2894,7 @@ struct ReviewRow {
     file_artist: Option<String>,
     file_album: Option<String>,
     title: Option<String>,
-    /// None for unmatched files; then the artists are found by tag name or credited names (or sort name), if added.
+    /// None for unmatched files; then the artists are found by tag name or credited names, if added.
     release_group_id: Option<i64>,
     artist_ids: Vec<i64>,
     match_confidence: Option<f32>,
@@ -2901,28 +2931,31 @@ struct ReviewPage {
 /// Files whose match is unsure or missing, waiting for a decision. An artist's include the unmatched ones credited to them.
 async fn review_rows(db: &PgPool, scope: Scope) -> Result<Vec<ReviewRow>, sqlx::Error> {
     let below = review_below(db).await?;
-    sqlx::query_as(
-        "SELECT f.id, f.path, coalesce(f.album_artist, f.artist) AS file_artist, f.album AS file_album, f.title,
+    sqlx::query_as(concat!(
+        "WITH names AS MATERIALIZED (",
+        artist_keys!(),
+        ")
+         SELECT f.id, f.path, t.artist AS file_artist, f.album AS file_album, f.title,
                 f.release_group_id, f.match_confidence,
                 CASE WHEN a.id IS NOT NULL THEN ARRAY[a.id] ELSE coalesce(n.ids, '{}') END AS artist_ids
          FROM files f LEFT JOIN release_groups r ON r.id = f.release_group_id LEFT JOIN artists a ON a.id = r.artist_id
+         -- OFFSET 0 keeps the names from being normalized again for every artist
+         CROSS JOIN LATERAL (SELECT coalesce(f.album_artist, f.artist) AS artist, norm_name(coalesce(f.album_artist, f.artist)) AS whole,
+                                    ARRAY(SELECT norm_name(c) FROM credit_names(coalesce(f.album_artist, f.artist)) c) AS parts OFFSET 0) t
          LEFT JOIN LATERAL (SELECT array_agg(x.id ORDER BY x.sort_name) AS ids, min(x.sort_name) AS sort_name FROM artists x
-                            WHERE norm_name(x.name) = norm_name(coalesce(f.album_artist, f.artist))
+                            WHERE x.id IN (SELECT id FROM names WHERE key = t.whole)
                                -- a comma in the name (\"Earth, Wind & Fire\") is split by credit_names, so look for the whole name
-                               OR (x.name LIKE '%,%' AND strpos(lower(coalesce(f.album_artist, f.artist)), lower(x.name)) > 0)
-                               OR (norm_name(x.sort_name) = norm_name(coalesce(f.album_artist, f.artist)) AND norm_name(x.sort_name) <> '')
-                               OR ((norm_name(x.name) IN (SELECT norm_name(c) FROM credit_names(coalesce(f.album_artist, f.artist)) c)
-                                    OR norm_name(x.sort_name) IN (SELECT norm_name(c) FROM credit_names(coalesce(f.album_artist, f.artist)) c))
+                               OR (x.name LIKE '%,%' AND strpos(lower(t.artist), lower(x.name)) > 0)
+                               OR (x.id IN (SELECT id FROM names WHERE key = ANY(t.parts))
                                    -- but not a piece of such a name found above (\"Earth\")
-                                   AND NOT EXISTS (SELECT 1 FROM artists y WHERE y.name LIKE '%,%'
-                                                     AND strpos(lower(coalesce(f.album_artist, f.artist)), lower(y.name)) > 0
+                                   AND NOT EXISTS (SELECT 1 FROM artists y WHERE y.name LIKE '%,%' AND strpos(lower(t.artist), lower(y.name)) > 0
                                                      AND norm_name(x.name) IN (SELECT norm_name(c) FROM credit_names(y.name) c)))
                            ) n ON f.release_group_id IS NULL
          WHERE ((f.release_group_id IS NOT NULL AND f.match_confidence < $1) OR (f.release_group_id IS NULL AND NOT f.ignored))
            AND ($2::bigint IS NULL OR f.release_group_id = $2)
            AND ($3::bigint[] IS NULL OR a.id = ANY($3) OR n.ids && $3)
-         ORDER BY f.release_group_id IS NULL, coalesce(a.sort_name, n.sort_name), r.title, f.path",
-    )
+         ORDER BY f.release_group_id IS NULL, coalesce(a.sort_name, n.sort_name), r.title, f.path"
+    ))
     .bind(below)
     .bind(scope.album)
     .bind(scope.artist_ids())
@@ -3478,7 +3511,18 @@ pub(crate) mod tests {
     fn resolve_needs_one_exact_key() {
         use super::{mb::Artist, resolve};
         let a = |id: &str, key: &str| {
-            (key.to_string(), Artist { id: id.into(), name: key.into(), sort_name: key.into(), disambiguation: String::new(), country: None, image: None })
+            (
+                key.to_string(),
+                Artist {
+                    id: id.into(),
+                    name: key.into(),
+                    sort_name: key.into(),
+                    disambiguation: String::new(),
+                    country: None,
+                    aliases: Vec::new(),
+                    image: None,
+                },
+            )
         };
         let (c, g) = resolve("acdc", vec![a("1", "acdctribute"), a("2", "acdc")]);
         assert_eq!((c.map(|x| x.id), g.is_none()), (Some("2".into()), true));
@@ -4323,6 +4367,49 @@ mod slug_tests {
         assert_eq!(rows.iter().find(|r| r.id == other_title).unwrap().artist_ids, [albums[0].0]);
         let suggested: Vec<(String, i64)> = sqlx::query_as(suggestions_sql!()).fetch_all(&db).await.unwrap();
         assert_eq!(suggested, [("Nobody".to_owned(), 1)]);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn files_match_by_alias(db: PgPool) {
+        let mut albums = Vec::new();
+        for (name, sort, aliases) in [
+            ("マキシマム", "Maximum", vec!["MTH", "Shared", "Real", "Sorted", "?"]),
+            ("Other", "Other", vec!["Shared"]),
+            ("Real", "Real", vec![]),
+            ("X", "Sorted", vec![]),
+        ] {
+            let (artist, album) = add_album(&db, true, false, true).await;
+            sqlx::query("UPDATE artists SET name = $2, sort_name = $3, aliases = $4 WHERE id = $1")
+                .bind(artist)
+                .bind(name)
+                .bind(sort)
+                .bind(aliases)
+                .execute(&db)
+                .await
+                .unwrap();
+            albums.push((artist, album));
+        }
+        let mut files = Vec::new();
+        for (artist, album) in [("mth", "b"), ("MTH feat. Someone", "B"), ("Real", "B"), ("Sorted", "B"), ("Shared", "B"), ("MTH", "C"), ("!", "B")] {
+            let sql = "INSERT INTO files (path, size, format, artist, album) VALUES ($1 || $2, 1, 'mp3', $1, $2) RETURNING id";
+            files.push(sqlx::query_scalar::<_, i64>(sql).bind(artist).bind(album).fetch_one(&db).await.unwrap());
+        }
+        match_files(&db).await.unwrap();
+        let matched: Vec<Option<i64>> = sqlx::query_scalar("SELECT release_group_id FROM files ORDER BY id").fetch_all(&db).await.unwrap();
+        // The real name and the sort name beat the alias; one shared by two artists, another title and a bare "!" stay unmatched.
+        assert_eq!(matched, [Some(albums[0].1), Some(albums[0].1), Some(albums[2].1), Some(albums[3].1), None, None, None]);
+        let rows = review_rows(&db, Scope::default()).await.unwrap();
+        let listed = |file: i64| {
+            let mut ids = rows.iter().find(|r| r.id == file).unwrap().artist_ids.clone();
+            ids.sort();
+            ids
+        };
+        assert_eq!(listed(files[4]), [albums[0].0, albums[1].0]);
+        assert_eq!(listed(files[5]), [albums[0].0]);
+        assert!(listed(files[6]).is_empty());
+        let suggested: Vec<(String, i64)> = sqlx::query_as(suggestions_sql!()).fetch_all(&db).await.unwrap();
+        assert!(suggested.is_empty(), "{suggested:?}");
     }
 
     #[sqlx::test]
