@@ -814,10 +814,15 @@ async fn settle_root(tx: &mut sqlx::PgConnection, artist: i64, root: Option<i64>
 /// The row comes with its root folder, profiles and tags (see `save_artist`); only a user's choice may change them later.
 /// Callers run `match_files` afterwards.
 pub(crate) async fn insert_artist(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, bool)> {
+    insert_artist_like(db, mbid, None).await
+}
+
+/// `insert_artist`, but one added now takes the root folder and profiles of the artist `like`, and no tags.
+pub(crate) async fn insert_artist_like(db: &PgPool, mbid: Uuid, like: Option<i64>) -> anyhow::Result<(i64, bool)> {
     if let Some(id) = sqlx::query_scalar::<_, i64>("SELECT id FROM artists WHERE mbid = $1").bind(mbid).fetch_optional(db).await? {
         return Ok((id, false));
     }
-    let (id, ..) = refresh(db, mbid).await.map_err(crate::custom::unknown_artist)?;
+    let (id, ..) = refresh(db, mbid, like).await.map_err(crate::custom::unknown_artist)?;
     tokio::spawn(fill_dates(db.clone(), id));
     Ok((id, true))
 }
@@ -1007,7 +1012,7 @@ async fn refresh_due_locked(db: &PgPool) -> anyhow::Result<()> {
     let (mut added, mut removed) = (0, 0);
     for (i, (mbid, name)) in due.iter().enumerate() {
         *REFRESH_PROGRESS.lock().unwrap() = Some((i, due.len()));
-        match refresh(db, *mbid).await {
+        match refresh(db, *mbid, None).await {
             Ok((id, a, r)) => {
                 (added, removed) = (added + a, removed + r);
                 // Inline, not spawned: one artist at a time keeps MusicBrainz's rate limit.
@@ -1027,7 +1032,8 @@ async fn refresh_due_locked(db: &PgPool) -> anyhow::Result<()> {
 /// Fetches the artist and its albums and saves them: new albums come in unmonitored, known ones get the
 /// source's title, type and date (unless it has none, or just the year or month of the one known), and albums the source dropped go
 /// unless they are custom or have files or downloads. Returns (artist id, albums added, albums removed).
-pub(crate) async fn refresh(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, u64, u64)> {
+/// `like`: see `insert_artist_like`.
+pub(crate) async fn refresh(db: &PgPool, mbid: Uuid, like: Option<i64>) -> anyhow::Result<(i64, u64, u64)> {
     let skyhook = metadata::use_skyhook(db).await?;
     let (a, mut groups) = if skyhook { skyhook::artist(&mbid).await? } else { (mb::artist(&mbid).await?, mb::release_groups(&mbid).await?) };
 
@@ -1050,12 +1056,12 @@ pub(crate) async fn refresh(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, u64
         g.first_release_date = metadata::release_group_date(db, &Uuid::parse_str(&g.id)?).await?;
     }
 
-    save_artist(db, mbid, a, groups).await
+    save_artist(db, mbid, a, groups, like).await
 }
 
 /// The part of `refresh` after the fetch. An artist that wasn't there gets its root folder in the same transaction:
 /// done later, that could replace what a user picked meanwhile.
-async fn save_artist(db: &PgPool, mbid: Uuid, a: mb::Artist, groups: Vec<mb::ReleaseGroup>) -> anyhow::Result<(i64, u64, u64)> {
+async fn save_artist(db: &PgPool, mbid: Uuid, a: mb::Artist, groups: Vec<mb::ReleaseGroup>, like: Option<i64>) -> anyhow::Result<(i64, u64, u64)> {
     let mut tx = db.begin().await?;
     // xmax = 0 only on a fresh insert.
     let (id, new): (i64, bool) = sqlx::query_as(
@@ -1112,6 +1118,19 @@ async fn save_artist(db: &PgPool, mbid: Uuid, a: mb::Artist, groups: Vec<mb::Rel
     .rows_affected();
     if new {
         settle_root(&mut tx, id, None).await?;
+    }
+    // Also when a scan added the artist during the fetch.
+    if let Some(like) = like {
+        sqlx::query(
+            "WITH taken AS (
+                 UPDATE artists o SET quality_profile_id = c.quality_profile_id, metadata_profile_id = c.metadata_profile_id, root_folder_id = c.root_folder_id
+                 FROM artists c WHERE o.id = $1 AND c.id = $2 RETURNING o.id)
+             DELETE FROM artist_tags t USING taken WHERE t.artist_id = taken.id",
+        )
+        .bind(id)
+        .bind(like)
+        .execute(&mut *tx)
+        .await?;
     }
     tx.commit().await?;
     Ok((id, added, removed))
@@ -1484,7 +1503,7 @@ pub(crate) async fn refresh_one(db: &PgPool, id: i64) -> anyhow::Result<Option<(
     if custom {
         return Ok(None);
     }
-    let (_, added, removed) = refresh(db, mbid).await?;
+    let (_, added, removed) = refresh(db, mbid, None).await?;
     tokio::spawn(fill_dates(db.clone(), id));
     match_files(db).await?;
     Ok(Some((added, removed)))
@@ -2425,12 +2444,44 @@ pub(crate) async fn overlaps(db: &PgPool, id: i64, path: &str) -> sqlx::Result<b
     Ok(others.iter().any(|o| nested(path.as_ref(), o.as_ref()) || nested(&real(path), &real(o))))
 }
 
-/// Fails when the root folder that holds `path` is gone, as when its drive isn't mounted: creating it again
-/// would put the songs on the system disk.
+/// The root folders that can be written to: without those that are empty but had songs, as an unmounted drive leaves
+/// its mount point behind. One that doesn't exist is still listed; `root_there` refuses it.
+pub(crate) async fn mounted_roots(db: &PgPool) -> sqlx::Result<Vec<String>> {
+    let all: Vec<(i64, String)> = sqlx::query_as("SELECT id, path FROM root_folders ORDER BY id").fetch_all(db).await?;
+    let mut roots = Vec::with_capacity(all.len());
+    for (id, path) in all {
+        let empty = std::fs::read_dir(&path).is_ok_and(|mut d| d.next().is_none());
+        if !empty || !sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM files WHERE root_folder_of(path) = $1)").bind(id).fetch_one(db).await? {
+            roots.push(path);
+        }
+    }
+    Ok(roots)
+}
+
+/// A root folder can't be written to now, but may be back later.
+#[derive(Debug)]
+pub(crate) struct RootGone(String);
+
+impl std::fmt::Display for RootGone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for RootGone {}
+
+/// Fails with `RootGone` when the root folder that holds `path` is gone, as when its drive isn't mounted: writing there
+/// would put the songs on the system disk. `roots` come from `mounted_roots`.
 pub(crate) fn root_there(roots: &[String], path: &std::path::Path) -> anyhow::Result<()> {
-    let root = roots.iter().find(|r| path.starts_with(r)).with_context(|| format!("{} is in no root folder", path.display()))?;
-    anyhow::ensure!(std::path::Path::new(root).is_dir(), "the root folder {root} is missing; check that its drive is mounted");
-    Ok(())
+    match roots.iter().find(|r| path.starts_with(r)) {
+        Some(root) if std::path::Path::new(root).is_dir() => Ok(()),
+        Some(root) => Err(RootGone(format!("the root folder {root} is missing; check that its drive is mounted")).into()),
+        None => Err(RootGone(format!(
+            "{} is in no root folder, or in one that had songs and is now empty; check that its drive is mounted (if you emptied it yourself, create any folder in it)",
+            path.display()
+        ))
+        .into()),
+    }
 }
 
 /// Creates a folder and its parents below a root folder, but never the root folder itself.
@@ -3334,7 +3385,6 @@ async fn apply(_: User, State(s): State<AppState>, Query(only): Query<Scope>) ->
 /// within the library. Never overwrites an existing file; failures are reported and skipped.
 async fn apply_all(db: &PgPool, only: Scope) -> anyhow::Result<()> {
     let (_, _, rows) = plan(db, only).await?;
-    let roots = std::sync::Arc::new(root_paths(db).await?);
     let mut taken = std::collections::HashSet::new();
     let (mut ok, mut failed) = (0, Vec::new());
     for r in rows {
@@ -3345,7 +3395,8 @@ async fn apply_all(db: &PgPool, only: Scope) -> anyhow::Result<()> {
                 (r, Err(e))
             }
             None => {
-                let roots = roots.clone();
+                // Each time, as a drive can go away halfway through.
+                let roots = mounted_roots(db).await?;
                 tokio::task::spawn_blocking(move || {
                     let res = apply_one(&r, &roots);
                     (r, res)
@@ -4596,7 +4647,7 @@ mod slug_tests {
         let save = async || {
             let artist = serde_json::json!({"id": mbid, "name": "Artist", "sort-name": "Artist", "aliases": [{"name": "Nick"}]});
             let group = serde_json::json!({"id": album, "title": "Album", "primary-type": "Album"});
-            save_artist(&db, mbid, serde_json::from_value(artist).unwrap(), vec![serde_json::from_value(group).unwrap()]).await.unwrap().0
+            save_artist(&db, mbid, serde_json::from_value(artist).unwrap(), vec![serde_json::from_value(group).unwrap()], None).await.unwrap().0
         };
         // (root folder, quality profile, tags, monitors new albums, monitored albums)
         let state = async || -> (i64, i64, Vec<i64>, bool, i64) {
@@ -4620,6 +4671,34 @@ mod slug_tests {
         // The user is first: the scan's fetch ends later and changes nothing.
         assert_eq!(save().await, id);
         assert_eq!(state().await, (3, 9, vec![9], true, 1));
+    }
+
+    /// `save_artist` is all a first link did before it failed; the second finds the official artist there.
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn linking_again_after_a_failure_keeps_the_settings(db: PgPool) {
+        sqlx::raw_sql(
+            "INSERT INTO root_folders (id, name, path) VALUES (50, 'Custom', '/custom');
+             INSERT INTO quality_profiles (id, name) VALUES (50, 'Custom');
+             INSERT INTO metadata_profiles (id, name, types, exclude) VALUES (50, 'Custom', '{Album}', '{}');
+             INSERT INTO tags (id, label) VALUES (1, 'custom'), (2, 'automatic'); INSERT INTO root_folder_tags VALUES (1, 2);
+             INSERT INTO artists (id, mbid, name, sort_name, custom, root_folder_id, quality_profile_id, metadata_profile_id)
+                 VALUES (50, gen_random_uuid(), 'A', 'A', true, 50, 50, 50);
+             INSERT INTO artist_tags VALUES (50, 1)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let mbid = Uuid::new_v4();
+        let artist = serde_json::json!({"id": mbid, "name": "A", "sort-name": "A"});
+        let (official, ..) = save_artist(&db, mbid, serde_json::from_value(artist).unwrap(), vec![], Some(50)).await.unwrap();
+        assert_eq!(crate::custom::link_artist(&db, 50, mbid).await.unwrap(), official);
+        let kept: Vec<(i64, i64, i64, i64)> =
+            sqlx::query_as("SELECT root_folder_id, quality_profile_id, metadata_profile_id, t.tag_id FROM artists a JOIN artist_tags t ON t.artist_id = a.id")
+                .fetch_all(&db)
+                .await
+                .unwrap();
+        assert_eq!(kept, [(50, 50, 50, 1)]);
     }
 
     #[sqlx::test]

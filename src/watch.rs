@@ -24,7 +24,7 @@ pub fn start(db: PgPool) {
 
 /// The root folders that are there now; one on an unmounted drive must not stop the watch on the others.
 async fn present(db: &PgPool) -> anyhow::Result<Vec<String>> {
-    let mut roots = crate::library::root_paths(db).await?;
+    let mut roots = crate::library::mounted_roots(db).await?;
     roots.retain(|r| Path::new(r).is_dir());
     Ok(roots)
 }
@@ -169,6 +169,11 @@ mod tests {
         assert_eq!(scans().await, 0, "all are gone");
         std::fs::create_dir(&a).unwrap();
         assert_eq!(scans().await, 1, "one is back after an error");
+        let song = a.join("x.mp3");
+        sqlx::query("INSERT INTO files (path, size, format) VALUES ($1, 1, 'mp3')").bind(song.to_str()).execute(&db).await.unwrap();
+        assert_eq!(scans().await, 0, "only its empty mount point is left");
+        std::fs::write(&song, "").unwrap();
+        assert_eq!(scans().await, 1, "it is mounted again");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

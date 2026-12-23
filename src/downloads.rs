@@ -105,7 +105,7 @@ async fn replace_files(db: &PgPool, id: i64) -> anyhow::Result<()> {
         sqlx::query_as("SELECT release_group_id, staged, targets FROM downloads WHERE id = $1 AND state = 'upgrade'").bind(id).fetch_one(db).await?;
     let old: Vec<String> = sqlx::query_scalar("SELECT path FROM files WHERE release_group_id = $1").bind(rg).fetch_all(db).await?;
     let stage_dir = staged_dir(db, id).await?;
-    let roots = library::root_paths(db).await?;
+    let roots = library::mounted_roots(db).await?;
     // Committed after the files have moved, so that only the commit itself can still fail then.
     let mut tx = db.begin().await?;
     sqlx::query("DELETE FROM files WHERE path = ANY($1)").bind(&old).execute(&mut *tx).await?;
@@ -874,14 +874,20 @@ async fn check(db: &PgPool) -> anyhow::Result<()> {
 /// Imports one download and saves the outcome in its row. Does nothing if it was imported or staged meanwhile.
 pub(crate) async fn finish(db: &PgPool, id: i64, content_path: &str, force: bool, choices: &[(String, String)]) -> anyhow::Result<()> {
     let _lock = IMPORTING.lock().await;
-    let state: Option<String> = sqlx::query_scalar("SELECT state FROM downloads WHERE id = $1").bind(id).fetch_optional(db).await?;
-    if !matches!(state.as_deref(), Some("downloading" | "review" | "failed")) {
-        return Ok(());
-    }
+    let row: Option<(String, String)> = sqlx::query_as("SELECT state, message FROM downloads WHERE id = $1").bind(id).fetch_optional(db).await?;
+    let Some((old, said)) = row.filter(|(s, _)| matches!(s.as_str(), "downloading" | "review" | "failed")) else { return Ok(()) };
     let (state, message) = match import(db, id, content_path, force, choices).await {
         Ok(Ok((msg, true))) => ("upgrade", msg),
         Ok(Ok((msg, false))) => ("imported", msg),
         Ok(Err(why)) => ("review", why),
+        // Keeps its state, so that `check` tries a downloading one again until the drive is back; told only once.
+        Err(e) if e.is::<library::RootGone>() => {
+            let message = format!("Import is waiting: {e:#}");
+            if message == said {
+                return Ok(());
+            }
+            (old.as_str(), message)
+        }
         Err(e) => ("failed", format!("{e:#}")),
     };
     record(db, id, state, message).await
@@ -901,6 +907,7 @@ async fn record(db: &PgPool, id: i64, state: &str, message: String) -> anyhow::R
         "imported" => ("imported", "Imported"),
         "upgrade" => ("upgrade", "Upgrade ready"),
         "review" => ("attention", "Check download"),
+        "downloading" => ("attention", "Import waiting"),
         _ => ("attention", "Download failed"),
     };
     crate::notify::send(db, event, format!("{title}: {artist} – {album}"), message);
@@ -1127,7 +1134,7 @@ async fn import(db: &PgPool, id: i64, content_path: &str, force: bool, choices: 
 
 /// Carries out a plan. Returns the message and whether it was staged as an upgrade.
 async fn place(db: &PgPool, id: i64, Plan { rg, upgrade, stage, files, .. }: Plan) -> anyhow::Result<(String, bool)> {
-    let roots = library::root_paths(db).await?;
+    let roots = library::mounted_roots(db).await?;
     let (msg, staged, targets) = tokio::task::spawn_blocking(move || {
         if upgrade {
             // Left by an import that was cut off; one waiting for Replace never gets here (see `finish`).
@@ -1447,6 +1454,41 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(row, ("upgrade".to_owned(), "first".to_owned()));
         assert_eq!(left, (b"music".to_vec(), b"music".to_vec()));
+    }
+
+    /// Only the empty mount point of the library's drive is left: the download waits instead of failing.
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn import_waits_for_an_unmounted_drive(db: sqlx::PgPool) {
+        let dir = std::env::temp_dir().join(format!("zuppa-unmounted-{}", std::process::id()));
+        let (src, lib) = (dir.join("src"), dir.join("lib"));
+        for d in [&src, &lib] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(src.join("01 - Song.mp3"), b"music").unwrap();
+        crate::library::set_library_path(&db, lib.to_str().unwrap()).await.unwrap();
+        sqlx::query("INSERT INTO files (path, size, format) VALUES ($1, 1, 'mp3')").bind(lib.join("x.mp3").to_str()).execute(&db).await.unwrap();
+        let id: i64 = sqlx::query_scalar(
+            "WITH a AS (INSERT INTO artists (mbid, name, sort_name) VALUES (gen_random_uuid(), 'A', 'A') RETURNING id),
+                  r AS (INSERT INTO release_groups (artist_id, mbid, title, first_release_date) SELECT id, gen_random_uuid(), 'B', '2000' FROM a RETURNING id)
+             INSERT INTO downloads (release_group_id, title, state) SELECT id, 'T', 'downloading' FROM r RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let import = async || -> (String, String) {
+            super::finish(&db, id, src.to_str().unwrap(), true, &[]).await.unwrap();
+            sqlx::query_as("SELECT state, message FROM downloads WHERE id = $1").bind(id).fetch_one(&db).await.unwrap()
+        };
+        let waiting = import().await;
+        let untouched = std::fs::read_dir(&lib).unwrap().next().is_none();
+        // Mounted again: it is tried for real, and fails as this isn't real music.
+        std::fs::write(lib.join("x.mp3"), b"music").unwrap();
+        let tried = import().await;
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(waiting.0 == "downloading" && waiting.1.starts_with("Import is waiting"), "{waiting:?}");
+        assert!(untouched);
+        assert_eq!(tried.0, "failed", "{tried:?}");
     }
 
     /// Imports go to the artist's root folder, and a staged upgrade is found again after that one changed.
