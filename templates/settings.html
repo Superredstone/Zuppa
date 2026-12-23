@@ -48,6 +48,11 @@
           <div class="control"><input class="input" style="width: 6rem" id="review-below" name="review_below" type="number" min="0" max="1" step="0.05" value="{{ review_below }}" required></div>
           <p class="help">0 to 1. Weaker matches wait in the review queue and are left out of renaming.</p>
         </div>
+        <div class="field">
+          <button type="button" class="button" data-modal="refetch-modal"><span class="icon"><i class="fas fa-rotate"></i></span><span>Refetch all metadata</span></button>
+          <p class="help">Downloads artists, albums, tracklists and images again, to repair outdated or missing details.</p>
+          <div hx-get="/settings/refetch/progress" hx-trigger="load" hx-swap="outerHTML"><div id="refetch-progress"></div></div>
+        </div>
       </section>
       <section class="box">
         <h2 class="title is-5"><span class="icon-text"><span class="icon has-text-primary"><i class="fas fa-circle-down"></i></span><span>Downloads</span></span></h2>
@@ -94,4 +99,23 @@
     <button class="button is-primary mb-0"><span class="icon"><i class="fas fa-floppy-disk"></i></span><span>Save</span></button>
   </div>
 </form>
+<div class="modal" id="refetch-modal" role="dialog" aria-modal="true" aria-labelledby="refetch-title">
+  <div class="modal-background"></div>
+  <div class="modal-card">
+    <header class="modal-card-head">
+      <p class="modal-card-title" id="refetch-title">Refetch all metadata?</p>
+      <button type="button" class="delete" aria-label="Close"></button>
+    </header>
+    <section class="modal-card-body content mb-0">
+      <p>Zuppa will download artists, albums, tracklists, covers and photos again. This can take a while, longer with MusicBrainz (one request a second).</p>
+      <p>Kept: your music files, custom items, covers and photos you picked, monitoring, matches.</p>
+      <p>Albums the source no longer lists are removed, unless they have files or downloads.</p>
+      {% if override_images %}<div class="notification is-warning">Always replace local images is on, so covers and artist photos in your library folders can be replaced too.</div>{% endif %}
+    </section>
+    <footer class="modal-card-foot buttons is-justify-content-flex-end">
+      <button type="button" class="button" data-close>Cancel</button>
+      <button type="button" class="button is-primary" data-close hx-post="/settings/refetch" hx-target="#refetch-progress" hx-swap="outerHTML">Refetch everything</button>
+    </footer>
+  </div>
+</div>
 {% endblock %}

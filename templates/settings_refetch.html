@@ -1,0 +1,8 @@
+{% if let Some((stage, done, total)) = p %}
+<div class="notification is-info is-light mt-3" id="refetch-progress" hx-get="/settings/refetch/progress" hx-trigger="every 2s" hx-swap="outerHTML">
+  <progress class="progress is-small is-info mb-2" aria-label="Refetch progress"{% if *total > 0 %} value="{{ done }}" max="{{ total }}"{% endif %}></progress>
+  {% if *total == 0 %}Starting…{% else %}{{ stage }} {{ done + 1 }} of {{ total }}.{% endif %}
+</div>
+{% else %}
+<div id="refetch-progress"></div>
+{% endif %}
