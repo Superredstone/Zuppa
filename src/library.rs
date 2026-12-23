@@ -2547,6 +2547,16 @@ pub(crate) struct PathFields<'a> {
     pub(crate) medium: &'a str,
 }
 
+/// Replaces characters that file names can't have like Lidarr does (`Numb / Encore` → `Numb + Encore`),
+/// except that `?` is dropped instead of becoming `!`.
+fn clean_name(s: &str) -> String {
+    s.replace(" : ", " - ")
+        .replace(": ", " - ")
+        .replace([':', '*'], "-")
+        .replace(['/', '\\'], "+")
+        .replace(|c: char| r#"?"<>|"#.contains(c) || c.is_control(), "")
+}
+
 /// Fills `template` and makes each path component safe: no path separators or reserved characters,
 /// no leading/trailing dots or spaces, never empty. Unknown `{placeholders}` are kept as written.
 /// A component left empty by an empty `{medium}` is dropped, so single-disc albums get no subfolder.
@@ -2556,19 +2566,15 @@ pub(crate) fn render_path(template: &str, f: &PathFields, ext: &str) -> String {
         .split('/')
         .filter_map(|part| {
             let filled = part
-                .replace("{artist}", &f.artist.replace('/', "_"))
-                .replace("{album}", &f.album.replace('/', "_"))
+                .replace("{artist}", &clean_name(f.artist))
+                .replace("{album}", &clean_name(f.album))
                 .replace("{year}", f.year)
                 .replace("{disc}", &format!("{:02}", f.disc))
                 .replace("{track}", &format!("{:02}", f.track))
-                .replace("{title}", &f.title.replace('/', "_"))
-                .replace("{medium}", &f.medium.replace('/', "_"))
-                .replace(" ()", "")
-                .replace(" []", "")
-                .replace("()", "")
-                .replace("[]", "");
-            let clean: String =
-                filled.chars().map(|c| if r#"\:*?"<>|"#.contains(c) || c.is_control() { '_' } else { c }).collect();
+                .replace("{title}", &clean_name(f.title))
+                .replace("{medium}", &clean_name(f.medium));
+            // Again for characters typed in the template.
+            let clean = clean_name(&filled).replace(" ()", "").replace(" []", "").replace("()", "").replace("[]", "");
             let clean = clean.trim_matches(|c: char| c == '.' || c.is_whitespace());
             if clean.is_empty() && part.contains("{medium}") && f.medium.is_empty() {
                 return None;
@@ -3258,15 +3264,31 @@ pub(crate) mod tests {
     fn render_path_fills_and_sanitizes() {
         let f = super::PathFields { artist: "AC/DC", album: "...Baby?", year: "1999", disc: 1, track: 3, title: "A: B ", medium: "" };
         // Single disc: no `{medium}` folder and no doubled slash.
-        assert_eq!(super::render_path(super::DEFAULT_TEMPLATE, &f, "flac"), "AC_DC/Baby_ (1999)/AC_DC - ...Baby_ - 03 - A_ B.flac");
-        assert_eq!(super::render_path("{album}/../{title}", &f, "mp3"), "Baby_/_/A_ B.mp3");
+        assert_eq!(super::render_path(super::DEFAULT_TEMPLATE, &f, "flac"), "AC+DC/Baby (1999)/AC+DC - ...Baby - 03 - A - B.flac");
+        assert_eq!(super::render_path("{album}/../{title}", &f, "mp3"), "Baby/_/A - B.mp3");
         let m = super::medium(2, Some("12\" Vinyl"), 1);
         let f = super::PathFields { medium: &m, ..f };
-        assert_eq!(super::render_path(super::DEFAULT_TEMPLATE, &f, "mp3"), "AC_DC/Baby_ (1999)/12 Vinyl 01/AC_DC - ...Baby_ - 03 - A_ B.mp3");
+        assert_eq!(super::render_path(super::DEFAULT_TEMPLATE, &f, "mp3"), "AC+DC/Baby (1999)/12 Vinyl 01/AC+DC - ...Baby - 03 - A - B.mp3");
         assert_eq!(super::medium(3, None, 2), "CD 02");
         let f = super::PathFields { year: "", ..f };
-        assert_eq!(super::render_path("{album} ({year})/[{year}] {title}", &f, "mp3"), "Baby_/A_ B.mp3");
+        assert_eq!(super::render_path("{album} ({year})/[{year}] {title}", &f, "mp3"), "Baby/A - B.mp3");
         assert_eq!(super::medium(1, Some("CD"), 1), "");
+        for (title, name) in [
+            ("The Hunting Party: Acapellas + Instrumentals", "The Hunting Party - Acapellas + Instrumentals"),
+            ("Foo : Bar", "Foo - Bar"),
+            ("4:44", "4-44"),
+            ("Numb / Encore", "Numb + Encore"),
+            ("a\\b", "a+b"),
+            ("Sh*t Blvd", "Sh-t Blvd"),
+            ("Am I Evil?", "Am I Evil"),
+            ("A6 (Meteora|20 demo)", "A6 (Meteora20 demo)"),
+            ("\"<Hi>\"\n", "Hi"),
+            ("Song (?)", "Song"),
+            ("?", "_"),
+        ] {
+            let f = super::PathFields { title, ..f };
+            assert_eq!(super::render_path("{title}", &f, "mp3"), format!("{name}.mp3"));
+        }
     }
 
     #[test]
