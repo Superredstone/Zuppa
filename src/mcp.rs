@@ -539,11 +539,10 @@ async fn upkeep_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, To
     match name {
         "scan_library" => {
             let last = library::setting(db, "library.last_scan").await.map_err(sql)?;
-            let status = if crate::jobs::is_active(db, "library_scan").await.map_err(sql)? {
-                "A scan is already queued or running."
-            } else {
-                crate::jobs::enqueue_once(db, "library_scan", Value::Null).await.map_err(sql)?;
+            let status = if crate::jobs::enqueue_once(db, "library_scan", Value::Null).await.map_err(sql)? {
                 "Scan queued."
+            } else {
+                "A scan is already queued."
             };
             Ok(json!({ "status": status, "previous_result": last }))
         }

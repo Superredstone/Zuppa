@@ -4,17 +4,18 @@ use std::time::Duration;
 
 const MAX_ATTEMPTS: i32 = 3;
 
-/// Queues `kind` unless one is already queued or running.
-pub async fn enqueue_once(db: &PgPool, kind: &str, payload: serde_json::Value) -> Result<(), sqlx::Error> {
-    sqlx::query(
+/// Queues `kind` unless one is already waiting; true if it did. A running one doesn't count: it may have
+/// started before the change this request is about.
+pub async fn enqueue_once(db: &PgPool, kind: &str, payload: serde_json::Value) -> Result<bool, sqlx::Error> {
+    let done = sqlx::query(
         "INSERT INTO jobs (kind, payload) SELECT $1, $2
-         WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE kind = $1 AND status IN ('queued', 'running'))",
+         WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE kind = $1 AND status = 'queued')",
     )
     .bind(kind)
     .bind(payload)
     .execute(db)
     .await?;
-    Ok(())
+    Ok(done.rows_affected() > 0)
 }
 
 pub async fn is_active(db: &PgPool, kind: &str) -> Result<bool, sqlx::Error> {
@@ -88,5 +89,25 @@ async fn run(db: &PgPool, kind: &str, _payload: &serde_json::Value) -> anyhow::R
     match kind {
         "library_scan" => crate::library::run_scan(db).await,
         _ => anyhow::bail!("unknown job kind {kind}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A running scan may already have read the folder, so a request made meanwhile needs a scan of its own.
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn one_job_waits_behind_a_running_one(db: PgPool) {
+        let queued = async || {
+            enqueue_once(&db, "library_scan", serde_json::Value::Null).await.unwrap();
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM jobs WHERE status = 'queued'").fetch_one(&db).await.unwrap()
+        };
+        assert_eq!(queued().await, 1);
+        assert_eq!(queued().await, 1);
+        claim(&db).await.unwrap().unwrap();
+        assert_eq!(queued().await, 1);
+        assert_eq!(queued().await, 1);
     }
 }
