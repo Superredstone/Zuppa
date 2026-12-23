@@ -105,6 +105,7 @@ async fn replace_files(db: &PgPool, id: i64) -> anyhow::Result<()> {
         sqlx::query_as("SELECT release_group_id, staged, targets FROM downloads WHERE id = $1 AND state = 'upgrade'").bind(id).fetch_one(db).await?;
     let old: Vec<String> = sqlx::query_scalar("SELECT path FROM files WHERE release_group_id = $1").bind(rg).fetch_all(db).await?;
     let stage_dir = staged_dir(db, id).await?;
+    let roots = library::root_paths(db).await?;
     // Committed after the files have moved, so that only the commit itself can still fail then.
     let mut tx = db.begin().await?;
     sqlx::query("DELETE FROM files WHERE path = ANY($1)").bind(&old).execute(&mut *tx).await?;
@@ -114,7 +115,7 @@ async fn replace_files(db: &PgPool, id: i64) -> anyhow::Result<()> {
         .bind(format!("Upgrade replaced {} files with {}", old.len(), targets.len()))
         .execute(&mut *tx)
         .await?;
-    let (aside, moved) = tokio::task::spawn_blocking(move || swap(id, &old, &staged, &targets)).await??;
+    let (aside, moved) = tokio::task::spawn_blocking(move || swap(id, &old, &staged, &targets, &roots)).await??;
     if let Err(e) = tx.commit().await {
         tokio::task::spawn_blocking(move || {
             undo(&moved);
@@ -143,7 +144,10 @@ type Moves = Vec<(PathBuf, PathBuf)>;
 
 /// Sets the `old` files aside and moves the staged ones to their targets. Returns both groups of moves;
 /// on an error they are undone.
-fn swap(id: i64, old: &[String], staged: &[String], targets: &[String]) -> anyhow::Result<(Moves, Moves)> {
+fn swap(id: i64, old: &[String], staged: &[String], targets: &[String], roots: &[String]) -> anyhow::Result<(Moves, Moves)> {
+    for to in targets {
+        library::root_there(roots, to.as_ref())?;
+    }
     for from in staged {
         anyhow::ensure!(std::path::Path::new(from).exists(), "the staged file {from} is gone; discard this upgrade");
     }
@@ -166,7 +170,7 @@ fn swap(id: i64, old: &[String], staged: &[String], targets: &[String]) -> anyho
             let (from, to) = (PathBuf::from(from), PathBuf::from(to));
             anyhow::ensure!(!to.exists(), "{} exists and is not part of this album", to.display());
             let dir = to.parent().context("no parent folder")?;
-            std::fs::create_dir_all(dir).with_context(|| format!("creating folder {}", dir.display()))?;
+            library::create_folder(roots, dir)?;
             std::fs::rename(&from, &to).with_context(|| format!("moving {} to {}", from.display(), to.display()))?;
             moved.push((from, to));
         }
@@ -1123,6 +1127,7 @@ async fn import(db: &PgPool, id: i64, content_path: &str, force: bool, choices: 
 
 /// Carries out a plan. Returns the message and whether it was staged as an upgrade.
 async fn place(db: &PgPool, id: i64, Plan { rg, upgrade, stage, files, .. }: Plan) -> anyhow::Result<(String, bool)> {
+    let roots = library::root_paths(db).await?;
     let (msg, staged, targets) = tokio::task::spawn_blocking(move || {
         if upgrade {
             // Left by an import that was cut off; one waiting for Replace never gets here (see `finish`).
@@ -1131,7 +1136,7 @@ async fn place(db: &PgPool, id: i64, Plan { rg, upgrade, stage, files, .. }: Pla
                 _ => {}
             }
         }
-        link_all(&files)?;
+        link_all(&files, &roots)?;
         let dir = files[0].target.parent().map(|d| d.display().to_string()).unwrap_or_default();
         let msg = if upgrade { format!("Upgrade ready: {} files for {dir}", files.len()) } else { format!("{} files imported to {dir}", files.len()) };
         let s = |p: &PathBuf| p.to_string_lossy().into_owned();
@@ -1149,12 +1154,12 @@ async fn place(db: &PgPool, id: i64, Plan { rg, upgrade, stage, files, .. }: Pla
 
 /// Links each planned file to `to` and fixes its tags. On any error the files linked so far are removed
 /// again, so a retried import doesn't find them in the way and number its copies "(2)", "(3)", ...
-fn link_all(files: &[Planned]) -> anyhow::Result<()> {
+fn link_all(files: &[Planned], roots: &[String]) -> anyhow::Result<()> {
     let mut made = Vec::new();
     let res = (|| {
         for f in files {
             let dir = f.to.parent().context("no parent folder")?;
-            std::fs::create_dir_all(dir).with_context(|| format!("creating folder {}", dir.display()))?;
+            library::create_folder(roots, dir)?;
             // Hardlink so the torrent keeps seeding; copy when downloads and library are on different filesystems.
             match std::fs::hard_link(&f.from, &f.to) {
                 // Never copy over a file: it may be a hardlink to this very download, and the copy would empty both.
@@ -1168,7 +1173,7 @@ fn link_all(files: &[Planned]) -> anyhow::Result<()> {
             // Fix album and album artist to the MusicBrainz names; apply_one writes to a copy, so the torrent's stays as it was.
             if !f.tags.is_empty() {
                 let row = library::PreviewRow { from: f.to.to_string_lossy().into_owned(), to: None, tags: f.tags.clone(), confidence: 1.0 };
-                library::apply_one(&row).with_context(|| format!("tagging {}", f.to.display()))?;
+                library::apply_one(&row, roots).with_context(|| format!("tagging {}", f.to.display()))?;
             }
         }
         anyhow::Ok(())
@@ -1362,9 +1367,15 @@ mod tests {
             renamed: None,
         };
         let files = [f("a.mp3", vec![]), f("b.mp3", vec![("Album", String::new(), "B".into())])];
-        assert!(super::link_all(&files).is_err());
+        let root = dir.join("lib");
+        let roots = [root.to_str().unwrap().to_owned()];
+        // A drive that isn't mounted: its root folder must not come back on the system disk.
+        let missing = super::link_all(&files[..1], &roots).is_err_and(|e| e.to_string().contains("is missing")) && !root.exists();
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(super::link_all(&files, &roots).is_err());
         let left = (files[0].to.exists(), files[1].to.exists(), src.join("a.mp3").exists(), src.join("b.mp3").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+        assert!(missing);
         assert_eq!(left, (false, false, true, true));
     }
 
@@ -1400,6 +1411,7 @@ mod tests {
         std::fs::create_dir_all(&src).unwrap();
         let song = src.join("01 - Song.mp3");
         std::fs::write(&song, b"music").unwrap();
+        std::fs::create_dir(dir.join("lib")).unwrap();
         crate::library::set_library_path(&db, dir.join("lib").to_str().unwrap()).await.unwrap();
         let artist: i64 =
             sqlx::query_scalar("INSERT INTO artists (mbid, name, sort_name) VALUES (gen_random_uuid(), 'A', 'A') RETURNING id").fetch_one(&db).await.unwrap();
@@ -1423,7 +1435,7 @@ mod tests {
         assert!(plan.upgrade);
         // No tag fixes, as those would give the staged song a file of its own.
         plan.files[0].tags.clear();
-        super::link_all(&plan.files).unwrap();
+        super::link_all(&plan.files, &crate::library::root_paths(&db).await.unwrap()).unwrap();
         let staged = plan.files[0].to.clone();
         assert!(super::place(&db, id, plan).await.unwrap().1);
         assert_eq!((std::fs::read(&song).unwrap(), std::fs::read(&staged).unwrap()), (b"music".to_vec(), b"music".to_vec()));
@@ -1443,7 +1455,9 @@ mod tests {
     async fn imports_into_the_artists_root_folder(db: sqlx::PgPool) {
         let dir = std::env::temp_dir().join(format!("zuppa-import-root-{}", std::process::id()));
         let (src, one, two) = (dir.join("src"), dir.join("one"), dir.join("two"));
-        std::fs::create_dir_all(&src).unwrap();
+        for d in [&src, &one, &two] {
+            std::fs::create_dir_all(d).unwrap();
+        }
         std::fs::write(src.join("01 - Song.mp3"), b"music").unwrap();
         crate::library::set_library_path(&db, one.to_str().unwrap()).await.unwrap();
         sqlx::query("INSERT INTO root_folders (id, name, path) VALUES (2, 'Two', $1)").bind(two.to_str().unwrap()).execute(&db).await.unwrap();
@@ -1563,7 +1577,7 @@ mod tests {
         std::fs::write(&from, b"music").unwrap();
         std::fs::hard_link(&from, &to).unwrap();
         let f = super::Planned { from: from.to_string_lossy().into_owned(), to: to.clone(), target: to.clone(), tags: vec![], off: false, renamed: None };
-        let failed = super::link_all(&[f]).is_err();
+        let failed = super::link_all(&[f], &[dir.to_str().unwrap().to_owned()]).is_err();
         let left = (std::fs::read(&from).unwrap(), std::fs::read(&to).unwrap());
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(failed);

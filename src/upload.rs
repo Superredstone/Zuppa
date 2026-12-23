@@ -125,7 +125,7 @@ async fn save(db: &PgPool, batch: Uuid, mut form: Multipart) -> anyhow::Result<(
     let mut field = form.next_field().await?.context("No file was sent")?;
     let name = audio_name(field.file_name().unwrap_or_default()).context("Not an audio file Zuppa can use")?.to_owned();
     let mut incoming = Incoming { dir: batch_dir(db, batch).await?.join(Uuid::new_v4().to_string()), whole: false };
-    tokio::fs::create_dir_all(&incoming.dir).await.context("Could not write to the library folder")?;
+    library::create_folder(&library::root_paths(db).await?, &incoming.dir).context("Could not write to the library folder")?;
     // Not an audio extension, so a half-written file is never listed.
     let part = incoming.dir.join("upload.part");
     let mut file = tokio::fs::File::create(&part).await?;
@@ -361,7 +361,8 @@ async fn import(_: User, State(s): State<AppState>, Path(batch): Path<Uuid>, For
 /// Moving first means a double click finds them gone instead of importing them twice.
 async fn import_songs(db: &PgPool, batch: Uuid, ids: &[Uuid], album: i64, replace: bool) -> anyhow::Result<(&'static str, String)> {
     let (from, to) = (batch_dir(db, batch).await?, batch_dir(db, Uuid::new_v4()).await?);
-    tokio::fs::create_dir_all(&to).await?;
+    let roots = library::root_paths(db).await?;
+    library::create_folder(&roots, &to)?;
     let result = async {
         for id in ids {
             tokio::fs::rename(from.join(id.to_string()), to.join(id.to_string())).await.context("A song is no longer here; reload the page")?;
@@ -377,7 +378,7 @@ async fn import_songs(db: &PgPool, batch: Uuid, ids: &[Uuid], album: i64, replac
         }
     } else {
         // Importing another card may have removed the emptied batch folder.
-        let _ = tokio::fs::create_dir_all(&from).await;
+        let _ = library::create_folder(&roots, &from);
         for id in ids {
             let _ = tokio::fs::rename(to.join(id.to_string()), from.join(id.to_string())).await;
         }
