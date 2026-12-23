@@ -174,21 +174,6 @@ fn new_items(body: &Value) -> Result<Option<bool>, Fail> {
     Ok(choice(body, "monitorNewItems", &["all", "none", "new"])?.map(|c| c != "none"))
 }
 
-/// The tag ids of a body, all existing; None without a list.
-async fn tag_ids(db: &PgPool, body: &Value) -> Result<Option<Vec<i64>>, Fail> {
-    if body["tags"].is_null() {
-        return Ok(None);
-    }
-    let mut ids = id_list(body, "tags")?;
-    ids.sort_unstable();
-    ids.dedup();
-    let known: i64 = sqlx::query_scalar("SELECT count(*) FROM tags WHERE id = ANY($1)").bind(&ids).fetch_one(db).await?;
-    if known != ids.len() as i64 {
-        return Err(Fail(bad("tags", "No such tag")));
-    }
-    Ok(Some(ids))
-}
-
 /// Adds the artist a Lidarr body describes and starts the search it asks for; the id it gets.
 pub(super) async fn insert(db: &PgPool, fixed: &Fixed, body: &Value, default: &str) -> Result<i64, Fail> {
     let adding = Adding::parse(body, default)?;
@@ -273,12 +258,13 @@ async fn edit(db: &PgPool, fixed: &Fixed, ids: &[i64], body: &Value, apply: &str
         }
         let Some(tags) = &tags else { continue };
         let sql = match apply {
+            "replace" => {
+                crate::tags::set(&mut tx, crate::tags::On::Artist, c.id, tags).await?;
+                continue;
+            }
             "remove" => "DELETE FROM artist_tags WHERE artist_id = $1 AND tag_id = ANY($2)",
             _ => "INSERT INTO artist_tags SELECT $1, unnest($2::bigint[]) ON CONFLICT DO NOTHING",
         };
-        if apply == "replace" {
-            sqlx::query("DELETE FROM artist_tags WHERE artist_id = $1").bind(c.id).execute(&mut *tx).await?;
-        }
         sqlx::query(sql).bind(c.id).bind(tags).execute(&mut *tx).await?;
     }
     tx.commit().await?;

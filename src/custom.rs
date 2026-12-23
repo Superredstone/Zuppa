@@ -283,6 +283,11 @@ pub(crate) async fn link_artist(db: &PgPool, id: i64, mbid: Uuid) -> anyhow::Res
         sqlx::query("DELETE FROM release_groups WHERE id = $1").bind(album).execute(&mut *tx).await?;
     }
     sqlx::query("UPDATE release_groups SET artist_id = $2 WHERE artist_id = $1").bind(id).bind(official).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO artist_tags SELECT $2, tag_id FROM artist_tags WHERE artist_id = $1 ON CONFLICT DO NOTHING")
+        .bind(id)
+        .bind(official)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("DELETE FROM artists WHERE id = $1").bind(id).execute(&mut *tx).await?;
     tx.commit().await?;
     match_files(db).await?;
@@ -582,6 +587,24 @@ mod tests {
         let e = anyhow::Error::from(sqlx::Error::PoolClosed).context(Refused("Try again later."));
         assert!(e.chain().any(|c| c.is::<sqlx::Error>()));
         assert!(answer(Err(e)).is_ok());
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn linking_keeps_tags(db: PgPool) {
+        let official = Uuid::new_v4();
+        let ids: Vec<i64> = sqlx::query_scalar(
+            "INSERT INTO artists (mbid, name, sort_name, custom) VALUES (gen_random_uuid(), 'A', 'A', true), ($1, 'A', 'A', false) RETURNING id",
+        )
+        .bind(official)
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO tags (id, label) VALUES (1, 'a'), (2, 'b')").execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO artist_tags VALUES ($1, 1), ($2, 2)").bind(ids[0]).bind(ids[1]).execute(&db).await.unwrap();
+        assert_eq!(link_artist(&db, ids[0], official).await.unwrap(), ids[1]);
+        let tags: Vec<(i64, i64)> = sqlx::query_as("SELECT artist_id, tag_id FROM artist_tags ORDER BY tag_id").fetch_all(&db).await.unwrap();
+        assert_eq!(tags, [(ids[1], 1), (ids[1], 2)]);
     }
 
     #[test]
