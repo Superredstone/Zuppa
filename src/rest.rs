@@ -1,6 +1,6 @@
 //! REST API at `/api/zuppa/v1`, documented in `docs/APIs.md`. Every endpoint runs an MCP tool (`mcp::run`).
 //! A published version only gets additions: anything that breaks a client needs a new version with its own table.
-//! (`/api/v1` is the Lidarr imitation for Prowlarr, in `api.rs`.)
+//! (`/api/v1` is Lidarr's API, in `api/`.)
 use axum::{
     Json, Router,
     body::Bytes,

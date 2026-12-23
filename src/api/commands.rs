@@ -189,14 +189,13 @@ pub(super) fn search(db: PgPool, albums: Vec<i64>) {
     }
 }
 
-async fn run(State(s): State<AppState>, Json(body): Json<Value>) -> Answer {
+async fn run(State(s): State<AppState>, Body(body): Body) -> Answer {
     let db = &s.db;
-    let ids = |key: &str| body[key].as_array().into_iter().flatten().filter_map(Value::as_i64).collect::<Vec<_>>();
     let artist = body["artistId"].as_i64();
     let needed = |key: &str| Fail(bad(key, format!("{key} is required")));
     let (name, work) = match body["name"].as_str().unwrap_or_default().to_ascii_lowercase().as_str() {
         "refreshartist" => {
-            let artists: Vec<i64> = ids("artistIds").into_iter().chain(artist).collect();
+            let artists: Vec<i64> = id_list(&body, "artistIds")?.into_iter().chain(artist).collect();
             ("RefreshArtist", Work::Refresh(Some(artists).filter(|a| !a.is_empty())))
         }
         "refreshalbum" => {
@@ -207,7 +206,7 @@ async fn run(State(s): State<AppState>, Json(body): Json<Value>) -> Answer {
         "rescanfolders" => ("RescanFolders", Work::Scan),
         "rescanartist" => ("RescanArtist", Work::Scan),
         "artistsearch" => ("ArtistSearch", Work::Search(searchable_albums(db, artist.ok_or_else(|| needed("artistId"))?).await?)),
-        "albumsearch" => match ids("albumIds") {
+        "albumsearch" => match id_list(&body, "albumIds")? {
             ids if ids.is_empty() => return Err(needed("albumIds")),
             ids => ("AlbumSearch", Work::Search(ids)),
         },

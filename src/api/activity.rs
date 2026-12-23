@@ -139,8 +139,8 @@ async fn remove(State(s): State<AppState>, Path(id): Path<i64>, q: Q) -> Answer 
     take_out(&s.db, &[id], &q).await
 }
 
-async fn remove_many(State(s): State<AppState>, q: Q, Json(body): Json<Value>) -> Answer {
-    let ids: Vec<i64> = body["ids"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
+async fn remove_many(State(s): State<AppState>, q: Q, Body(body): Body) -> Answer {
+    let ids = id_list(&body, "ids")?;
     if ids.is_empty() { Ok(bad("ids", "ids is required")) } else { take_out(&s.db, &ids, &q).await }
 }
 

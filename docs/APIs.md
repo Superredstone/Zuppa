@@ -6,7 +6,7 @@ Zuppa can be used by other programs in these ways:
 |---|---|---|---|
 | [REST API](#rest-api) | `/api/zuppa/v1` | Scripts, dashboards and other programs | API key, from **Settings → API keys** |
 | [MCP server](#mcp-server) | `/mcp` | AI assistants | MCP token, from **Settings → MCP access** |
-| [Prowlarr sync](#prowlarr-sync) | `/api/v1` | Prowlarr, to push its indexers | Zuppa API key shown on **Settings → Indexers** |
+| [Lidarr-compatible API](#lidarr-compatible-api) | `/api/v1` | Prowlarr, and dashboards and request apps made for Lidarr | Zuppa API key shown on **Settings → Indexers** |
 | Calendar feed | `/calendar.ics?token=...` | Calendar apps | Token in the link on the Calendar page |
 
 Each has its own key, and a key for one never works for another.
@@ -822,17 +822,36 @@ GET /api/zuppa/v1/logs?level=warn
 
 MCP tokens have the same expiry and read-only options as API keys. The REST version rules don't apply here: assistants read the current list of tools each time they connect.
 
-# Prowlarr sync
+# Lidarr-compatible API
 
-`/api/v1` imitates the small part of Lidarr's API that Prowlarr needs to push its indexers to Zuppa. In Prowlarr, add Zuppa as a **Lidarr** app with the key shown on **Settings → Indexers**.
+`/api/v1` follows [Lidarr's API](https://lidarr.audio/docs/api/), so programs made for Lidarr work with Zuppa: give them Zuppa's URL and the key shown on **Settings → Indexers**. In Prowlarr, add Zuppa as a **Lidarr** app. The `v1` is Lidarr's and has nothing to do with the REST API's versions. For your own programs, use the REST API.
 
-| Endpoint | What it does |
+**Every request needs the key**, in the `X-Api-Key` header or as `?apikey=` in the URL; without it the answer is a 401. The header is safer, as proxies often log URLs. The key gives full control of the library, except that nothing here deletes music files. **New key** on that page makes the old one stop working at once. Only `GET /ping`, which says nothing but `OK`, works without a key.
+
+| Endpoints under `/api/v1` | Notes |
 |---|---|
-| `GET /api/v1/system/status` | App name and the Lidarr version Zuppa claims to be |
-| `GET /api/v1/indexer/schema` | The indexer types |
-| `GET /api/v1/indexer` | Indexers Prowlarr pushed, with their keys hidden |
-| `POST /api/v1/indexer` | Add one (Torznab only) |
-| `GET`, `PUT`, `DELETE /api/v1/indexer/{id}` | Read, change or remove one |
-| `POST /api/v1/indexer/test` | Always succeeds; the indexer itself isn't tested |
+| `system/status`, `health`, `diskspace` | Says it is Lidarr, as some programs check |
+| `rootfolder`, `qualityprofile`, `metadataprofile` | One entry each; read-only |
+| `tag`, `tag/{id}`, `tag/detail` | Stored for your programs; tags do nothing in Zuppa |
+| `artist`, `artist/{id}`, `artist/lookup`, `artist/editor` | |
+| `album`, `album/{id}`, `album/lookup`, `album/monitor` | |
+| `track`, `trackfile`, `mediacover/artist/{id}/…`, `mediacover/album/{id}/…` | Read-only |
+| `release` | `GET ?albumId=` searches, `POST` with a `guid` from there sends it to a download client |
+| `queue`, `queue/details`, `queue/status`, `queue/{id}`, `queue/bulk` | |
+| `history`, `history/artist`, `history/since` | |
+| `wanted/missing`, `wanted/cutoff`, `calendar` | |
+| `command`, `command/{id}` | `RefreshArtist`, `RefreshAlbum`, `RescanFolders`, `RescanArtist`, `ArtistSearch`, `AlbumSearch`, `MissingAlbumSearch`, `CutoffUnmetAlbumSearch` |
+| `indexer`, `indexer/{id}`, `indexer/schema`, `indexer/test` | For Prowlarr; Torznab only, with keys hidden. The test always succeeds |
 
-The key goes in the `X-Api-Key` header. Requests and responses follow Lidarr's format, so the `v1` here is Lidarr's and has nothing to do with the REST API's versions. For your own programs, use the REST API.
+Anything else answers 404. Refused requests answer 400 with a list of `propertyName` and `errorMessage`; a failing indexer, download client or metadata source answers 503, with details in Zuppa's log.
+
+What differs from Lidarr:
+
+- **Files are never deleted.** `deleteFiles=true` is refused, and taking an item out of the queue leaves what it downloaded on disk.
+- **One music folder and one quality profile.** A request naming another is refused.
+- **Zuppa monitors albums.** An artist counts as monitored while new albums or any of its albums are. Turning it off unmonitors all its albums; turning it on again only monitors new ones (`monitorNewItems`: `all`, `new` means the same).
+- **Removing an official album** only unmonitors it, as the next refresh would bring it back.
+- **Blocklist:** `blocklist=true` on a queue item stops that release from being picked again, but there is no list to read or edit.
+- **History** has one event per download, dated when it was added.
+- **Releases** have no publish date, and an album has one edition.
+- Commands are forgotten when Zuppa restarts.

@@ -122,6 +122,13 @@ fn to_row_reads_prowlarr_fields() {
 }
 
 #[test]
+fn bodies_are_read_as_lidarr_does() {
+    let v = Body::parse(r#"{"Ids": [{"SubId": 1}], "Été": 2, "": 3}"#.as_bytes()).ok().unwrap();
+    assert_eq!(v, json!({ "ids": [{ "subId": 1 }], "Été": 2, "": 3 }));
+    assert!(Body::parse(b"[]").is_err() && Body::parse(b"").is_err() && Body::parse(b"{").is_err());
+}
+
+#[test]
 fn refuses_other_folder_and_profile() {
     let fixed = Fixed { root: "/music".into(), quality: 3 };
     for ok in [json!({}), json!({ "rootFolderPath": "/music/" }), json!({ "qualityProfileId": 0, "metadataProfileId": null }), json!({ "qualityProfileId": 3 })] {
@@ -154,9 +161,11 @@ async fn every_call_needs_the_key(db: PgPool) {
 
 #[sqlx::test]
 #[ignore = "needs DATABASE_URL"]
-async fn paths_ignore_case_and_unknown_ones_are_json(db: PgPool) {
+async fn paths_ignore_case_and_final_slash_and_unknown_ones_are_json(db: PgPool) {
     let api = Api::new(&db).await;
     assert_eq!(api.get("rootFolder").await, api.get("rootfolder").await);
+    assert_eq!(api.get("Tag/").await, json!([]));
+    assert_eq!(api.call("POST", "tag/", json!({ "Label": "x" })).await.0, 201);
     assert_eq!(api.call("GET", "nothing-here", Value::Null).await, (404, json!({ "message": "NotFound" })));
 }
 

@@ -204,12 +204,13 @@ async fn lookup(State(s): State<AppState>, q: Q) -> Answer {
 }
 
 /// Monitors an album, adding its artist first if needed. An artist brings all its albums, so most are listed already.
-async fn add(State(s): State<AppState>, Json(body): Json<Value>) -> Answer {
+async fn add(State(s): State<AppState>, Body(body): Body) -> Answer {
     let id = |v: &Value| v.as_str().and_then(|m| m.parse::<uuid::Uuid>().ok());
     let Some(mbid) = id(&body["foreignAlbumId"]) else { return Ok(bad("ForeignAlbumId", "foreignAlbumId must be a MusicBrainz release group ID")) };
     let fixed = Fixed::load(&s.db).await?;
     check(&fixed, &body)?;
-    let monitored = body["monitored"].as_bool().unwrap_or(true);
+    let monitored = flag(&body, "monitored")?.unwrap_or(true);
+    let search = flag(&body["addOptions"], "searchForNewAlbum")?.unwrap_or(false);
     let listed: Option<(i64, bool)> = sqlx::query_as("SELECT id, monitored FROM release_groups WHERE mbid = $1").bind(mbid).fetch_optional(&s.db).await?;
     let album = match listed {
         Some((_, true)) => return Ok(bad("ForeignAlbumId", "This album has already been added.")),
@@ -228,7 +229,7 @@ async fn add(State(s): State<AppState>, Json(body): Json<Value>) -> Answer {
         }
     };
     sqlx::query("UPDATE release_groups SET monitored = $2 WHERE id = $1").bind(album).bind(monitored).execute(&s.db).await?;
-    if body["addOptions"]["searchForNewAlbum"] == true {
+    if search {
         super::commands::search(s.db.clone(), vec![album]);
     }
     let added = resources(&s.db, &fixed, Which::Ids(&[album])).await?;
@@ -244,17 +245,17 @@ fn check(fixed: &Fixed, body: &Value) -> Result<(), Fail> {
 }
 
 /// Only `monitored` can be changed; Lidarr ignores the metadata fields too.
-async fn update(State(s): State<AppState>, Path(id): Path<i64>, Json(body): Json<Value>) -> Answer {
+async fn update(State(s): State<AppState>, Path(id): Path<i64>, Body(body): Body) -> Answer {
     let fixed = Fixed::load(&s.db).await?;
     check(&fixed, &body)?;
-    sqlx::query("UPDATE release_groups SET monitored = coalesce($2, monitored) WHERE id = $1").bind(id).bind(body["monitored"].as_bool()).execute(&s.db).await?;
+    sqlx::query("UPDATE release_groups SET monitored = coalesce($2, monitored) WHERE id = $1").bind(id).bind(flag(&body, "monitored")?).execute(&s.db).await?;
     let saved = resources(&s.db, &fixed, Which::Ids(&[id])).await?;
     Ok(saved.into_iter().next().map_or_else(missing, |a| (StatusCode::ACCEPTED, Json(a)).into_response()))
 }
 
-async fn monitor(State(s): State<AppState>, Json(body): Json<Value>) -> Answer {
-    let ids: Vec<i64> = body["albumIds"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
-    let Some(on) = body["monitored"].as_bool() else { return Ok(bad("monitored", "monitored is required")) };
+async fn monitor(State(s): State<AppState>, Body(body): Body) -> Answer {
+    let ids = id_list(&body, "albumIds")?;
+    let Some(on) = flag(&body, "monitored")? else { return Ok(bad("monitored", "monitored is required")) };
     sqlx::query("UPDATE release_groups SET monitored = $2 WHERE id = ANY($1)").bind(&ids).bind(on).execute(&s.db).await?;
     let saved = resources(&s.db, &Fixed::load(&s.db).await?, Which::Ids(&ids)).await?;
     Ok((StatusCode::ACCEPTED, Json(saved)).into_response())

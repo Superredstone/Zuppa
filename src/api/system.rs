@@ -155,7 +155,7 @@ fn label(body: &Value) -> Result<String, Fail> {
 }
 
 /// Adds a tag; one that is already there is returned, as Lidarr does.
-async fn add_tag(State(s): State<AppState>, Json(body): Json<Value>) -> Answer {
+async fn add_tag(State(s): State<AppState>, Body(body): Body) -> Answer {
     let label = label(&body)?;
     let id: i64 = sqlx::query_scalar("INSERT INTO tags (label) VALUES ($1) ON CONFLICT (label) DO UPDATE SET label = $1 RETURNING id")
         .bind(&label)
@@ -164,7 +164,7 @@ async fn add_tag(State(s): State<AppState>, Json(body): Json<Value>) -> Answer {
     Ok((StatusCode::CREATED, Json(json!({ "id": id, "label": label }))).into_response())
 }
 
-async fn rename_tag(State(s): State<AppState>, Path(id): Path<i64>, Json(body): Json<Value>) -> Answer {
+async fn rename_tag(State(s): State<AppState>, Path(id): Path<i64>, Body(body): Body) -> Answer {
     let label = label(&body)?;
     match sqlx::query("UPDATE tags SET label = $2 WHERE id = $1").bind(id).bind(&label).execute(&s.db).await {
         Ok(done) if done.rows_affected() == 0 => Ok(missing()),

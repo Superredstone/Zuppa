@@ -51,7 +51,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
     // As the outer router's fallback, so that the layers (key first) see every request before `v1` looks at the path.
     let guarded = Router::new()
         .fallback_service(v1)
-        .layer(middleware::from_fn(lowercase_path))
+        .layer(middleware::from_fn(plain_path))
         .layer(middleware::from_fn_with_state(state, check_key));
     Router::new().route("/ping", get(async || Json(json!({ "status": "OK" })))).nest_service("/api/v1", guarded)
 }
@@ -85,10 +85,10 @@ async fn check_key(State(s): State<AppState>, req: Request, next: Next) -> Resul
     Ok(res)
 }
 
-/// Lidarr ignores letter case in paths, and programs rely on it (`/rootFolder`, `/qualityProfile`).
-async fn lowercase_path(mut req: Request, next: Next) -> Response {
+/// Lidarr ignores letter case and a final slash in paths, and programs rely on it (`/rootFolder`, `/command/`).
+async fn plain_path(mut req: Request, next: Next) -> Response {
     let uri = req.uri();
-    let lower = uri.path().to_ascii_lowercase() + &uri.query().map(|q| format!("?{q}")).unwrap_or_default();
+    let lower = uri.path().trim_end_matches('/').to_ascii_lowercase() + &uri.query().map(|q| format!("?{q}")).unwrap_or_default();
     if let Ok(uri) = lower.parse::<Uri>() {
         *req.uri_mut() = uri;
     }
@@ -176,6 +176,60 @@ impl<S: Sync> axum::extract::FromRequestParts<S> for Q {
     type Rejection = std::convert::Infallible;
     async fn from_request_parts(parts: &mut axum::http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
         Ok(Q::of(&parts.uri))
+    }
+}
+
+/// A JSON body. Lidarr takes names in any letter case; here `AlbumsToMonitor` becomes `albumsToMonitor`.
+struct Body(Value);
+
+impl Body {
+    fn parse(bytes: &[u8]) -> Result<Value, Fail> {
+        fn camel(v: Value) -> Value {
+            let key = |k: String| k.char_indices().map(|(i, c)| if i == 0 { c.to_ascii_lowercase() } else { c }).collect::<String>();
+            match v {
+                Value::Object(o) => Value::Object(o.into_iter().map(|(k, v)| (key(k), camel(v))).collect()),
+                Value::Array(a) => Value::Array(a.into_iter().map(camel).collect()),
+                v => v,
+            }
+        }
+        let v: Value = serde_json::from_slice(bytes).map_err(|e| Fail(bad("", format!("Not valid JSON: {e}"))))?;
+        if v.is_object() { Ok(camel(v)) } else { Err(Fail(bad("", "The body must be a JSON object"))) }
+    }
+}
+
+impl<S: Send + Sync> axum::extract::FromRequest<S> for Body {
+    type Rejection = Fail;
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let bytes = axum::body::Bytes::from_request(req, state).await.map_err(|e| Fail(e.into_response()))?;
+        Body::parse(&bytes).map(Body)
+    }
+}
+
+/// A true or false in a body; another type is refused, not read as the default.
+fn flag(body: &Value, key: &str) -> Result<Option<bool>, Fail> {
+    match &body[key] {
+        Value::Null => Ok(None),
+        Value::Bool(b) => Ok(Some(*b)),
+        _ => Err(Fail(bad(key, "Must be true or false"))),
+    }
+}
+
+/// One of an enum's names in a body, which Lidarr also takes as their place in the list.
+fn choice<'a>(body: &Value, key: &str, names: &[&'a str]) -> Result<Option<&'a str>, Fail> {
+    let found = match &body[key] {
+        Value::Null => return Ok(None),
+        Value::String(s) => names.iter().find(|n| n.eq_ignore_ascii_case(s)),
+        v => v.as_u64().and_then(|i| names.get(i as usize)),
+    };
+    found.copied().map(Some).ok_or_else(|| Fail(bad(key, format!("Must be one of: {}", names.join(", ")))))
+}
+
+/// A list of ids in a body.
+fn id_list(body: &Value, key: &str) -> Result<Vec<i64>, Fail> {
+    let wrong = || Fail(bad(key, "Must be a list of ids"));
+    match &body[key] {
+        Value::Null => Ok(vec![]),
+        v => v.as_array().ok_or_else(wrong)?.iter().map(|i| i.as_i64().ok_or_else(wrong)).collect(),
     }
 }
 

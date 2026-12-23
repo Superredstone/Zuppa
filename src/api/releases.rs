@@ -56,7 +56,7 @@ async fn list(State(s): State<AppState>, q: Q) -> Answer {
     Ok(Json(releases).into_response())
 }
 
-async fn grab(State(s): State<AppState>, Json(body): Json<Value>) -> Answer {
+async fn grab(State(s): State<AppState>, Body(body): Body) -> Answer {
     let Some(guid) = body["guid"].as_str() else { return Ok(bad("guid", "guid is required")) };
     let Some((album, title, link)) = guid.parse().ok().and_then(listed_any) else {
         let message = "Unknown release; list the album's releases again";
