@@ -287,6 +287,8 @@ struct SongRow {
     /// The album in the library, or the source's title when there is none like it.
     album: String,
     album_id: Option<i64>,
+    /// For its cover.
+    album_mbid: Option<String>,
     /// "1991 · Album + Live"
     about: String,
     monitored: bool,
@@ -321,7 +323,7 @@ async fn top_songs(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> R
 /// "- Deluxe". Of several, a studio album wins over singles and compilations, then the oldest.
 async fn match_albums(db: &PgPool, artist: i64, songs: &[Song]) -> Result<Vec<SongRow>, sqlx::Error> {
     sqlx::query_as(
-        r"SELECT s.title, coalesce(r.title, s.album) AS album, r.id AS album_id, coalesce(r.monitored, false) AS monitored,
+        r"SELECT s.title, coalesce(r.title, s.album) AS album, r.id AS album_id, r.mbid::text AS album_mbid, coalesce(r.monitored, false) AS monitored,
                  concat_ws(' · ', nullif(left(r.first_release_date, 4), ''), nullif(array_to_string(r.primary_type || r.secondary_types, ' + '), '')) AS about
           FROM unnest($2::text[], $3::text[]) WITH ORDINALITY s(title, album, n)
           LEFT JOIN LATERAL (
