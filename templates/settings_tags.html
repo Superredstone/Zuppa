@@ -2,23 +2,24 @@
 {% block title %}Tags · Zuppa{% endblock %}
 {% block content %}
 <h1 class="title">Tags</h1>
-<p class="subtitle is-6 has-text-grey">An indexer with tags is only searched for artists sharing one; an indexer without tags is searched for every artist. Add tags on an artist or an indexer.</p>
+<p class="subtitle is-6 has-text-grey">An indexer with tags is only searched for artists sharing one; an indexer without tags is searched for every artist. Artists added to a root folder with tags start with those. Add tags on an artist, an indexer or a root folder.</p>
 {% if tags.is_empty() %}
-<div class="notification">No tags yet. Add them on an artist or an indexer.</div>
+<div class="notification">No tags yet. Add them on an artist, an indexer or a root folder.</div>
 {% else %}
 <div class="table-container">
   <table class="table is-fullwidth is-hoverable">
-    <thead><tr><th>Tag</th><th>Artists</th><th>Indexers</th><th></th></tr></thead>
+    <thead><tr><th>Tag</th><th>Artists</th><th>Indexers</th><th>Root folders</th><th></th></tr></thead>
     <tbody>
       {% for t in tags %}
       <tr>
         <td>{{ t.label }}</td>
         <td>{{ t.artists }}</td>
         <td>{{ t.indexers.join(", ") }}</td>
+        <td>{{ t.root_folders.join(", ") }}</td>
         <td>
           <div class="buttons is-right">
             <button type="button" class="button is-small" data-modal="rename-{{ t.id }}"><span class="icon"><i class="fas fa-pen"></i></span><span>Rename</span></button>
-            <form method="post" action="/settings/tags/{{ t.id }}/delete" data-confirm="Delete {{ t.label }}?{% if t.artists > 0 || !t.indexers.is_empty() %} It is taken off every artist and indexer that has it.{% endif %}{% if !t.indexers.is_empty() %} An indexer left without tags is searched for every artist.{% endif %}"><button class="button is-small is-danger is-light"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete</span></button></form>
+            <form method="post" action="/settings/tags/{{ t.id }}/delete" data-confirm="Delete {{ t.label }}?{% if t.artists > 0 || !t.indexers.is_empty() || !t.root_folders.is_empty() %} It is taken off every artist, indexer and root folder that has it.{% endif %}{% if !t.indexers.is_empty() %} An indexer left without tags is searched for every artist.{% endif %}{% if !t.root_folders.is_empty() %} Artists added to {{ t.root_folders.join(", ") }} later no longer get it.{% endif %}"><button class="button is-small is-danger is-light"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete</span></button></form>
           </div>
         </td>
       </tr>
@@ -35,7 +36,7 @@
       <div class="field">
         <label class="label" for="label-{{ t.id }}">Name</label>
         <div class="control"><input class="input" name="label" id="label-{{ t.id }}" value="{{ t.label }}" required autocomplete="off"></div>
-        <p class="help">Artists and indexers with this tag keep it under the new name.</p>
+        <p class="help">Artists, indexers and root folders with this tag keep it under the new name.</p>
       </div>
       <div id="rename-error-{{ t.id }}" aria-live="polite"></div>
     </section>
