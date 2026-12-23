@@ -422,7 +422,7 @@ fn write(path: &str, seen: &str, fields: &[Field]) -> anyhow::Result<Tags> {
     anyhow::ensure!(stamp(file).context("reading file")? == seen, CHANGED);
     let changed: Vec<&Field> = fields.iter().filter(|f| f.changed()).collect();
     let tags = changed.iter().map(|f| (f.label, f.now.clone(), f.new.clone())).collect();
-    library::apply_one(&library::PreviewRow { from: path.into(), to: None, tags, confidence: 1.0 })?;
+    library::apply_one(&library::PreviewRow { from: path.into(), to: None, tags, confidence: 1.0 }, &[])?;
     let now = library::try_read_tags(file).context("reading the saved tags")?;
     let lost: Vec<&str> = changed.iter().filter(|f| value(&now, f.label) != f.new).map(|f| f.label).collect();
     anyhow::ensure!(lost.is_empty(), "This file's format can't store: {}", lost.join(", "));

@@ -2425,9 +2425,29 @@ pub(crate) async fn overlaps(db: &PgPool, id: i64, path: &str) -> sqlx::Result<b
     Ok(others.iter().any(|o| nested(path.as_ref(), o.as_ref()) || nested(&real(path), &real(o))))
 }
 
-/// Creates the library folder at startup so a fresh install can scan right away.
+/// Fails when the root folder that holds `path` is gone, as when its drive isn't mounted: creating it again
+/// would put the songs on the system disk.
+pub(crate) fn root_there(roots: &[String], path: &std::path::Path) -> anyhow::Result<()> {
+    let root = roots.iter().find(|r| path.starts_with(r)).with_context(|| format!("{} is in no root folder", path.display()))?;
+    anyhow::ensure!(std::path::Path::new(root).is_dir(), "the root folder {root} is missing; check that its drive is mounted");
+    Ok(())
+}
+
+/// Creates a folder and its parents below a root folder, but never the root folder itself.
+pub(crate) fn create_folder(roots: &[String], dir: &std::path::Path) -> anyhow::Result<()> {
+    root_there(roots, dir)?;
+    std::fs::create_dir_all(dir).with_context(|| format!("creating folder {}", dir.display()))
+}
+
+/// Creates the library folder at startup so a fresh install can scan right away. Not when it had songs:
+/// then its drive isn't mounted (see `root_there`).
 pub async fn ensure_root(db: &PgPool) -> Result<(), sqlx::Error> {
     let path = library_path(db).await?;
+    let known: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM files WHERE starts_with(path, rtrim($1, '/') || '/'))").bind(&path).fetch_one(db).await?;
+    if known {
+        return Ok(());
+    }
     if let Err(e) = std::fs::create_dir_all(&path) {
         tracing::warn!("creating library folder {path}: {e}");
     }
@@ -3314,6 +3334,7 @@ async fn apply(_: User, State(s): State<AppState>, Query(only): Query<Scope>) ->
 /// within the library. Never overwrites an existing file; failures are reported and skipped.
 async fn apply_all(db: &PgPool, only: Scope) -> anyhow::Result<()> {
     let (_, _, rows) = plan(db, only).await?;
+    let roots = std::sync::Arc::new(root_paths(db).await?);
     let mut taken = std::collections::HashSet::new();
     let (mut ok, mut failed) = (0, Vec::new());
     for r in rows {
@@ -3324,8 +3345,9 @@ async fn apply_all(db: &PgPool, only: Scope) -> anyhow::Result<()> {
                 (r, Err(e))
             }
             None => {
+                let roots = roots.clone();
                 tokio::task::spawn_blocking(move || {
-                    let res = apply_one(&r);
+                    let res = apply_one(&r, &roots);
                     (r, res)
                 })
                 .await?
@@ -3368,7 +3390,8 @@ async fn save_applied(db: &PgPool, r: &PreviewRow) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-pub(crate) fn apply_one(r: &PreviewRow) -> anyhow::Result<()> {
+/// `roots` are the root folders, one of which must hold `r.to`.
+pub(crate) fn apply_one(r: &PreviewRow, roots: &[String]) -> anyhow::Result<()> {
     use lofty::{prelude::*, tag::Tag};
     // One at a time, as writes in the same folder share the name of their temporary file.
     static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -3376,6 +3399,7 @@ pub(crate) fn apply_one(r: &PreviewRow) -> anyhow::Result<()> {
     let from = std::path::Path::new(&r.from);
     if let Some(to) = &r.to {
         anyhow::ensure!(!std::path::Path::new(to).exists(), "{to} already exists");
+        root_there(roots, to.as_ref())?;
     }
     if !r.tags.is_empty() {
         let tags: Vec<_> = r.tags.iter().map(|(name, _, new)| Ok((tag_key(name)?, new))).collect::<anyhow::Result<_>>()?;
@@ -3420,7 +3444,7 @@ pub(crate) fn apply_one(r: &PreviewRow) -> anyhow::Result<()> {
     if let Some(to) = &r.to {
         let to = std::path::Path::new(to);
         let dir = to.parent().context("no parent folder")?;
-        std::fs::create_dir_all(dir).with_context(|| format!("creating folder {}", dir.display()))?;
+        create_folder(roots, dir)?;
         match std::fs::rename(from, to) {
             Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => copy_over(from, to).context("moving to another disk")?,
             r => r.context("moving")?,
@@ -3433,6 +3457,11 @@ pub(crate) fn apply_one(r: &PreviewRow) -> anyhow::Result<()> {
 fn copy_over(from: &std::path::Path, to: &std::path::Path) -> anyhow::Result<()> {
     // Without an extension, so a scan skips it.
     let tmp = to.with_file_name(".zuppa-move");
+    // One left by a crash may be a hardlink to a song moved before, which the copy would overwrite.
+    match std::fs::remove_file(&tmp) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).with_context(|| format!("deleting {}", tmp.display())),
+        _ => {}
+    }
     let res = (|| {
         std::fs::copy(from, &tmp)?;
         let copy = std::fs::File::open(&tmp)?;
@@ -3839,7 +3868,7 @@ pub(crate) mod tests {
         }
         std::fs::write(&p, &data).unwrap();
         let r = super::PreviewRow { from: p.to_string_lossy().into(), to: None, tags: vec![("Album", String::new(), "New".into())], confidence: 1.0 };
-        let res = super::apply_one(&r);
+        let res = super::apply_one(&r, &[]);
         let album = lofty::read_from_path(&p).ok().and_then(|f| {
             use lofty::prelude::*;
             f.primary_tag().and_then(|t| t.album().map(|a| a.to_string()))
@@ -3862,15 +3891,38 @@ pub(crate) mod tests {
             tags: vec![("Album", String::new(), "B".into()), ("Album artist", String::new(), "A".into())],
             confidence: 1.0,
         };
-        super::apply_one(&row).unwrap();
+        let roots = [dir.to_str().unwrap().to_owned()];
+        super::apply_one(&row, &roots).unwrap();
         assert!(!from.exists());
         let t = super::read_tags(&to);
         // existing target is never overwritten
         write_wav(&from);
-        assert!(super::apply_one(&row).is_err());
+        assert!(super::apply_one(&row, &roots).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(t.album.as_deref(), Some("B"));
         assert_eq!(t.album_artist.as_deref(), Some("A"));
+    }
+
+    /// A drive that isn't mounted: its root folder must not come back on the system disk.
+    #[test]
+    fn apply_one_needs_the_root_folder() {
+        let dir = std::env::temp_dir().join(format!("zuppa-unplugged-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, root) = (dir.join("x.wav"), dir.join("drive"));
+        write_wav(&from);
+        let before = std::fs::read(&from).unwrap();
+        let row = super::PreviewRow {
+            from: from.to_str().unwrap().into(),
+            to: Some(root.join("A/x.wav").to_str().unwrap().into()),
+            tags: vec![("Album", String::new(), "B".into())],
+            confidence: 1.0,
+        };
+        let res = super::apply_one(&row, &[root.to_str().unwrap().to_owned()]);
+        let (created, after) = (root.exists(), std::fs::read(&from).ok());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(res.is_err_and(|e| e.to_string().contains("is missing")));
+        assert!(!created);
+        assert_eq!(after, Some(before), "the song is left alone, tags too");
     }
 
     #[test]
@@ -3904,7 +3956,7 @@ pub(crate) mod tests {
                 ("Release group ID", RG),
             ];
             let tags = new.map(|(k, v)| (k, String::new(), v.to_string())).to_vec();
-            super::apply_one(&super::PreviewRow { from: p.to_str().unwrap().into(), to: None, tags, confidence: 1.0 }).unwrap();
+            super::apply_one(&super::PreviewRow { from: p.to_str().unwrap().into(), to: None, tags, confidence: 1.0 }, &[]).unwrap();
 
             let t = super::read_tags(&p);
             assert_eq!((t.title.as_deref(), t.artist.as_deref()), (Some("Digital Love"), Some("Daft Punk")), "{name}");
@@ -3927,7 +3979,7 @@ pub(crate) mod tests {
         write_mp3(&p);
         let before = std::fs::read(&p).unwrap();
         let tags = vec![("Mood", String::new(), "Happy".into())];
-        let res = super::apply_one(&super::PreviewRow { from: p.to_str().unwrap().into(), to: None, tags, confidence: 1.0 });
+        let res = super::apply_one(&super::PreviewRow { from: p.to_str().unwrap().into(), to: None, tags, confidence: 1.0 }, &[]);
         let after = std::fs::read(&p).unwrap();
         std::fs::remove_file(&p).unwrap();
         assert!(res.is_err());
@@ -3946,7 +3998,7 @@ pub(crate) mod tests {
         std::fs::write(&leftover, [1; 9000]).unwrap();
         std::fs::set_permissions(&leftover, std::fs::Permissions::from_mode(0o444)).unwrap();
         let tags = vec![("Title", String::new(), "New".into())];
-        let res = super::apply_one(&super::PreviewRow { from: p.to_str().unwrap().into(), to: None, tags, confidence: 1.0 });
+        let res = super::apply_one(&super::PreviewRow { from: p.to_str().unwrap().into(), to: None, tags, confidence: 1.0 }, &[]);
         let title = super::read_tags(&p).title;
         let files = std::fs::read_dir(&dir).unwrap().count();
         std::fs::remove_dir_all(&dir).unwrap();
@@ -3976,7 +4028,7 @@ pub(crate) mod tests {
         std::fs::write(&p, data).unwrap();
 
         let tags = vec![("Title", String::new(), "Digital Love".into())];
-        super::apply_one(&super::PreviewRow { from: p.to_str().unwrap().into(), to: None, tags, confidence: 1.0 }).unwrap();
+        super::apply_one(&super::PreviewRow { from: p.to_str().unwrap().into(), to: None, tags, confidence: 1.0 }, &[]).unwrap();
 
         let t = super::read_tags(&p);
         let f = lofty::read_from_path(&p).unwrap();
@@ -4024,7 +4076,7 @@ pub(crate) mod tests {
             std::fs::hard_link(&p, &torrent).unwrap();
             let before = std::fs::read(&p).unwrap();
             let tags = vec![("Title", String::new(), "New".into())];
-            let res = super::apply_one(&super::PreviewRow { from: p.to_str().unwrap().into(), to: None, tags, confidence: 1.0 });
+            let res = super::apply_one(&super::PreviewRow { from: p.to_str().unwrap().into(), to: None, tags, confidence: 1.0 }, &[]);
             assert_eq!(std::fs::read(&torrent).unwrap(), before);
             assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "temporary file left behind");
             assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o640);
@@ -4098,7 +4150,7 @@ pub(crate) mod tests {
         std::fs::write(&p, id3).unwrap();
 
         let row = super::PreviewRow { from: p.to_str().unwrap().into(), to: None, tags: vec![("Album", String::new(), "B".into())], confidence: 1.0 };
-        super::apply_one(&row).unwrap();
+        super::apply_one(&row, &[]).unwrap();
         use lofty::{file::TaggedFileExt, prelude::*};
         let f = lofty::read_from_path(&p).unwrap();
         std::fs::remove_file(&p).unwrap();
@@ -4123,7 +4175,7 @@ pub(crate) mod tests {
                 tags: vec![("Album", String::new(), "B".into()), ("Album artist", String::new(), "A".into())],
                 confidence: 1.0,
             };
-            super::apply_one(&row).unwrap();
+            super::apply_one(&row, &[]).unwrap();
             let t = super::read_tags(&p);
             assert_eq!((t.album.as_deref(), t.album_artist.as_deref()), (Some("B"), Some("A")), "{name}");
             use lofty::file::TaggedFileExt;
@@ -4665,6 +4717,34 @@ mod slug_tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(refused && untouched && moved && differs);
         assert_eq!(left, 2, "no temporary file stays");
+    }
+
+    /// A crash can leave the temporary file as a hardlink to the song moved last.
+    #[test]
+    fn copy_over_keeps_the_song_moved_before_a_crash() {
+        let dir = std::env::temp_dir().join(format!("zuppa-move-crash-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (moved, from, to) = (dir.join("a.mp3"), dir.join("b.mp3"), dir.join("c.mp3"));
+        std::fs::write(&moved, b"first").unwrap();
+        std::fs::hard_link(&moved, dir.join(".zuppa-move")).unwrap();
+        std::fs::write(&from, b"second").unwrap();
+        copy_over(&from, &to).unwrap();
+        let left = (std::fs::read(&moved).unwrap(), std::fs::read(&to).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(left, (b"first".to_vec(), b"second".to_vec()));
+    }
+
+    /// The first start creates the library folder; one that had songs is on a drive that isn't mounted.
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn ensure_root_only_creates_a_new_library(db: PgPool) {
+        let root = std::env::temp_dir().join(format!("zuppa-ensure-{}", std::process::id()));
+        set_library_path(&db, root.to_str().unwrap()).await.unwrap();
+        ensure_root(&db).await.unwrap();
+        std::fs::remove_dir(&root).unwrap();
+        sqlx::query("INSERT INTO files (path, size, format) VALUES ($1, 1, 'mp3')").bind(root.join("a.mp3").to_str().unwrap()).execute(&db).await.unwrap();
+        ensure_root(&db).await.unwrap();
+        assert!(!root.exists());
     }
 
     /// What `copy_over` uses where there are no hardlinks.
