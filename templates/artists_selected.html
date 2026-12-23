@@ -1,0 +1,117 @@
+{# Select mode of the Artists page: the bar with the selected artists' actions, and their dialogs. Every `.picked-ids` field gets the ids, comma-joined. #}
+<div class="save-bar py-3 is-hidden" id="selected-bar" role="region" aria-label="Selected artists">
+  <div class="is-flex is-flex-wrap-wrap is-align-items-center is-gap-1">
+    <button type="button" class="button is-small" id="select-shown">Select all shown</button>
+    <span class="mx-2" aria-live="polite"><strong id="selected-count">0</strong> selected</span>
+    <button type="button" class="button is-small needs-pick" data-modal="selected-tags"><span class="icon"><i class="fas fa-tags"></i></span><span>Tags</span></button>
+    <button type="button" class="button is-small needs-pick" data-modal="selected-monitor"><span class="icon"><i class="fas fa-eye"></i></span><span>Monitoring</span></button>
+    <form method="get" action="/library/preview"><input type="hidden" name="artists" class="picked-ids">
+      <button class="button is-small needs-pick"><span class="icon"><i class="fas fa-file-pen"></i></span><span>Preview rename</span></button></form>
+    <form hx-post="/artists/selected/refresh" hx-target="#refresh-progress" hx-swap="outerHTML show:window:top"><input type="hidden" name="ids" class="picked-ids">
+      <button class="button is-small needs-pick" title="Fetch new albums and updated details for these artists"><span class="icon"><i class="fas fa-rotate"></i></span><span>Refresh</span></button></form>
+    <button type="button" class="button is-small" id="select-cancel">Cancel</button>
+  </div>
+</div>
+<div class="modal" id="selected-tags" role="dialog" aria-modal="true" aria-labelledby="selected-tags-title">
+  <div class="modal-background"></div>
+  <form class="modal-card" hx-post="/artists/selected/tags" hx-target="#selected-tags-error" hx-disabled-elt="find button.is-primary">
+    <header class="modal-card-head"><p class="modal-card-title" id="selected-tags-title">Tags of the selected artists</p><button type="button" class="delete" aria-label="Close"></button></header>
+    <section class="modal-card-body">
+      <input type="hidden" name="ids" class="picked-ids">
+      <div class="field" role="radiogroup" aria-label="What to do with the tags">
+        <label class="radio"><input type="radio" name="action" value="add" checked> Add</label>
+        <label class="radio"><input type="radio" name="action" value="remove"> Remove</label>
+        <p class="help">The artists keep their other tags.</p>
+      </div>
+      {% let new_tags = "" %}{% include "tag_fields.html" %}
+      <div id="selected-tags-error" aria-live="polite"></div>
+    </section>
+    <footer class="modal-card-foot buttons is-justify-content-flex-end">
+      <button type="button" class="button" data-close>Cancel</button>
+      <button class="button is-primary">Apply</button>
+    </footer>
+  </form>
+</div>
+<div class="modal" id="selected-monitor" role="dialog" aria-modal="true" aria-labelledby="selected-monitor-title">
+  <div class="modal-background"></div>
+  <form class="modal-card" hx-post="/artists/selected/monitor" hx-swap="none" hx-disabled-elt="find button.is-primary">
+    <header class="modal-card-head"><p class="modal-card-title" id="selected-monitor-title">Monitoring of the selected artists</p><button type="button" class="delete" aria-label="Close"></button></header>
+    <section class="modal-card-body">
+      <input type="hidden" name="ids" class="picked-ids">
+      <div class="field">
+        <label class="label" for="selected-option">Monitor</label>
+        <div class="control"><div class="select is-fullwidth"><select name="monitor" id="selected-option">
+          <option value="">Keep current selection</option>
+          {% include "monitor_options.html" %}
+        </select></div></div>
+        <p class="help">Applies to the albums the artists have now; albums not picked stop being monitored.</p>
+      </div>
+      <div class="field">
+        <label class="label" for="selected-new">New albums</label>
+        <div class="control"><div class="select is-fullwidth"><select name="monitor_new" id="selected-new">
+          <option value="">Keep current</option>
+          <option value="true">Monitor</option>
+          <option value="false">Don't monitor</option>
+        </select></div></div>
+        <p class="help">Whether albums a refresh finds later come in monitored.</p>
+      </div>
+      <div class="field">
+        <label class="label" for="selected-filter">Release types</label>
+        <div class="control"><div class="select is-fullwidth"><select name="filter" id="selected-filter">
+          <option value="">Keep current</option>
+          <option value="default">Use the default from the settings page</option>
+          <option value="own">Choose for these artists</option>
+        </select></div></div>
+        <p class="help">Albums of other types or with a skipped label are never picked.</p>
+        <div class="mt-3 is-hidden" id="selected-types">{% include "type_filter.html" %}</div>
+      </div>
+    </section>
+    <footer class="modal-card-foot buttons is-justify-content-flex-end">
+      <button type="button" class="button" data-close>Cancel</button>
+      <button class="button is-primary">Apply</button>
+    </footer>
+  </form>
+</div>
+<script>
+  document.addEventListener("DOMContentLoaded", () => {
+    const boxes = [...document.querySelectorAll(".pick input")], known = new Set(boxes.map(b => b.value));
+    const toggle = document.getElementById("select-artists"), key = "selected:artists";
+    // Kept while the tab is open, as every action reloads the page; null when not selecting.
+    let picked = null;
+    try { picked = JSON.parse(sessionStorage.getItem(key)); } catch (e) {}
+    picked = picked && new Set(picked.filter(id => known.has(id)));
+    const show = () => {
+      const on = picked !== null, ids = [...picked ?? []];
+      document.querySelectorAll(".pick").forEach(p => p.classList.toggle("is-hidden", !on));
+      document.getElementById("selected-bar").classList.toggle("is-hidden", !on);
+      toggle.classList.toggle("is-link", on);
+      toggle.setAttribute("aria-pressed", on);
+      boxes.forEach(b => b.checked = on && picked.has(b.value));
+      document.getElementById("selected-count").textContent = ids.length;
+      document.querySelectorAll(".picked-ids").forEach(i => i.value = ids.join(","));
+      document.querySelectorAll(".needs-pick").forEach(b => b.disabled = !ids.length);
+      try { on ? sessionStorage.setItem(key, JSON.stringify(ids)) : sessionStorage.removeItem(key); } catch (e) {}
+    };
+    const flip = id => { picked.has(id) ? picked.delete(id) : picked.add(id); show(); };
+    toggle.addEventListener("click", () => { picked = picked ? null : new Set(); show(); });
+    document.getElementById("select-cancel").addEventListener("click", () => { picked = null; show(); toggle.focus(); });
+    document.getElementById("select-shown").addEventListener("click", () => {
+      document.querySelectorAll(".filter-item:not(.is-hidden) .pick input").forEach(b => picked.add(b.value));
+      show();
+    });
+    boxes.forEach(b => b.addEventListener("change", () => flip(b.value)));
+    // While selecting, a click anywhere on an artist picks it instead of opening its page.
+    document.querySelectorAll(".artist-view").forEach(v => v.addEventListener("click", e => {
+      const item = e.target.closest(".filter-item");
+      if (!picked || !item || e.target.closest("label.pick, .pick input")) return;
+      e.preventDefault();
+      flip(item.querySelector(".pick input").value);
+    }));
+    document.querySelectorAll("#selected-tags [name=action]").forEach(r => r.addEventListener("change", () =>
+      document.getElementById("new-tags").closest(".field").classList.toggle("is-hidden", r.value === "remove")));
+    const types = document.getElementById("selected-types"), defaults = document.getElementById("monitor-modal").dataset;
+    setTypeFilter(types, defaults.defaultTypes, defaults.defaultExclude);
+    document.getElementById("selected-filter").addEventListener("change", e => types.classList.toggle("is-hidden", e.target.value !== "own"));
+    show();
+  });
+</script>

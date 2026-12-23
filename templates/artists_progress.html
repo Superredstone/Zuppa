@@ -1,5 +1,5 @@
 {% if let Some((done, total)) = p %}
-<div class="notification" hx-get="/artists/refresh/progress?watching=true" hx-trigger="every 2s" hx-swap="outerHTML">
+<div id="refresh-progress" class="notification" hx-get="/artists/refresh/progress?watching=true" hx-trigger="every 2s" hx-swap="outerHTML">
   <progress class="progress is-small is-info mb-2"{% if *total > 0 %} value="{{ done }}" max="{{ total }}"{% endif %}></progress>
   {% if *total == 0 %}Starting the refresh…{% else %}Refreshing artist {{ done + 1 }} of {{ total }}. {% if skyhook %}Fetching from SkyHook{% else %}MusicBrainz allows one request a second, so this takes a while{% endif %}; this page updates when it's done.{% endif %}
 </div>

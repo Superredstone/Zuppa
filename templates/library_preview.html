@@ -22,7 +22,7 @@
   {% endif %}
 </div>
 
-{% if let Some(s) = scope %}<p class="block has-text-grey">Only this {{ s.kind }} is shown; <a href="/library/preview">see all or edit the template</a>.</p>{% endif %}
+{% if let Some(s) = scope %}<p class="block has-text-grey">Showing only {{ s.only }}; <a href="/library/preview">see all or edit the template</a>.</p>{% endif %}
 {% if !last_apply.is_empty() %}<div class="notification">{{ last_apply }}</div>{% endif %}
 
 {% if scope.is_none() %}<div class="box">

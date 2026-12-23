@@ -14,13 +14,7 @@
         <label class="label" for="monitor-select">Monitor</label>
         <div class="control"><div class="select is-fullwidth"><select name="monitor" id="monitor-select">
           <option value="" id="monitor-keep">Keep current selection</option>
-          <option value="all">All albums</option>
-          <option value="future">Future albums only</option>
-          <option value="missing">Missing albums (no files yet)</option>
-          <option value="existing">Existing albums (with files)</option>
-          <option value="first">First album</option>
-          <option value="latest">Latest album</option>
-          <option value="none">None</option>
+          {% include "monitor_options.html" %}
         </select></div></div>
         <p class="help">Applies to the albums the artist has now; albums not picked stop being monitored.<span id="monitor-keep-help"> “Keep current selection” leaves them as they are, even if you change the release types below.</span></p>
       </div>

@@ -17,6 +17,7 @@ use crate::{
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/artists/selected/tags", post(tag_selected))
         .route("/artists/{id}/tags", post(save_artist))
         .route("/settings/tags", get(page))
         .route("/settings/tags/{id}/rename", post(rename_tag))
@@ -73,6 +74,29 @@ async fn save_artist(_: User, State(s): State<AppState>, Path(id): Path<i64>, Fo
     set(&mut tx, On::Artist, id, &tags).await?;
     tx.commit().await?;
     Ok(Redirect::to(&format!("/artists/{id}")).into_response())
+}
+
+/// Adds the form's tags to the artists in `ids`, or with `action` = "remove" takes the ticked ones off; other tags stay.
+async fn tag_selected(_: User, State(s): State<AppState>, Form(mut form): Form<Vec<(String, String)>>) -> Result<Response, AppError> {
+    let field = |name: &str| form.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str()).unwrap_or_default();
+    let ids = crate::library::id_list(field("ids"));
+    let sql = match field("action") {
+        "add" => "INSERT INTO artist_tags SELECT a.id, t FROM artists a, unnest($2::bigint[]) t WHERE a.id = ANY($1) ON CONFLICT DO NOTHING",
+        "remove" => {
+            // A new tag is on no artist, so don't create it.
+            form.retain(|(n, _)| n != "new_tags");
+            "DELETE FROM artist_tags WHERE artist_id = ANY($1) AND tag_id = ANY($2)"
+        }
+        _ => return answer(refuse("Choose whether to add or remove the tags.")),
+    };
+    let mut tx = s.db.begin().await?;
+    let tags = from_form(&mut tx, &form).await?;
+    if tags.is_empty() {
+        return answer(refuse("Pick at least one tag."));
+    }
+    sqlx::query(sql).bind(&ids).bind(&tags).execute(&mut *tx).await?;
+    tx.commit().await?;
+    answer(Ok("/artists".into()))
 }
 
 #[derive(sqlx::FromRow)]
@@ -183,6 +207,41 @@ mod tests {
 
     fn user() -> User {
         User { username: "u".into() }
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn tagging_selected_artists_keeps_their_other_tags(db: PgPool) {
+        add_tags(&db).await;
+        // The rows above set their ids by hand, so new tags would get the same ones.
+        sqlx::raw_sql(
+            "INSERT INTO artists (id, mbid, name, sort_name) VALUES (2, gen_random_uuid(), 'B', 'B'), (3, gen_random_uuid(), 'C', 'C');
+                       SELECT setval(pg_get_serial_sequence('tags', 'id'), 100);",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        // (action, ticked tag, new tag, whether it is accepted, every artist's tags afterwards); 99 is no artist.
+        for (action, tag, new, ok, after) in [
+            ("add", "3", "Rock", true, ["on artist,rock,unused", "rock,unused", ""]),
+            ("remove", "3", "jazz", true, ["on artist,rock", "rock", ""]),
+            ("remove", "", "rock", false, ["on artist,rock", "rock", ""]),
+            ("", "3", "", false, ["on artist,rock", "rock", ""]),
+        ] {
+            let form = [("ids", "2,1,99"), ("action", action), ("tags", tag), ("new_tags", new)].map(|(k, v)| (k.to_owned(), v.to_owned()));
+            let Ok(res) = tag_selected(user(), State(AppState { db: db.clone() }), Form(form.to_vec())).await else { panic!("{action} failed") };
+            assert_eq!(res.headers().contains_key("HX-Redirect"), ok, "{action} {tag}");
+            let tags: Vec<String> = sqlx::query_scalar(
+                "SELECT coalesce((SELECT string_agg(t.label, ',' ORDER BY t.label) FROM artist_tags x JOIN tags t ON t.id = x.tag_id WHERE x.artist_id = a.id), '')
+                 FROM artists a ORDER BY id",
+            )
+            .fetch_all(&db)
+            .await
+            .unwrap();
+            assert_eq!(tags, after, "{action} {tag}");
+        }
+        let jazz: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM tags WHERE label = 'jazz')").fetch_one(&db).await.unwrap();
+        assert!(!jazz);
     }
 
     #[sqlx::test]
