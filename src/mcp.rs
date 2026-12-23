@@ -1,5 +1,6 @@
 //! MCP server (Streamable HTTP, JSON responses only, stateless) at `/mcp`, for AI assistants.
 //! Clients authenticate with `Authorization: Bearer <token>`; tokens live in `mcp_tokens`, made on `/settings/mcp`.
+//! The REST API (`rest.rs`) runs the same tools, with its own keys in the same table (`kind` = api), made on `/settings/api`.
 use askama::Template;
 use axum::{
     Form, Json, Router,
@@ -25,11 +26,36 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         // shortcut: no GET SSE stream (server never pushes); 405 tells clients so, per the spec.
         .route("/mcp", post(rpc).get(|| async { StatusCode::METHOD_NOT_ALLOWED }))
-        .route("/settings/mcp", axum::routing::get(page).post(create))
-        .route("/settings/mcp/{id}/delete", post(remove))
+        .merge(key_routes(&MCP))
+        .merge(key_routes(&API))
 }
 
 // ---- Tokens page ----
+
+/// A kind of access key; one kind never works in place of the other.
+pub(crate) struct Keys {
+    kind: &'static str,
+    path: &'static str,
+    prefix: &'static str,
+}
+
+pub(crate) const MCP: Keys = Keys { kind: "mcp", path: "/settings/mcp", prefix: "zuppa_" };
+pub(crate) const API: Keys = Keys { kind: "api", path: "/settings/api", prefix: "zuppa_api_" };
+
+fn key_routes(keys: &'static Keys) -> Router<AppState> {
+    Router::new()
+        .route(
+            keys.path,
+            axum::routing::get(move |user: User, state: State<AppState>, headers: HeaderMap| page(keys, user, state, headers))
+                .post(move |user: User, state: State<AppState>, headers: HeaderMap, form: Form<NewToken>| create(keys, user, state, headers, form)),
+        )
+        .route(&format!("{}/{{id}}/delete", keys.path), post(move |user: User, state: State<AppState>, id: Path<i64>| remove(keys, user, state, id)))
+}
+
+fn new_token(keys: &Keys) -> String {
+    // Two v4 UUIDs: 244 random bits.
+    format!("{}{}{}", keys.prefix, uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
+}
 
 struct TokenView {
     id: i64,
@@ -45,6 +71,9 @@ struct TokenView {
 #[template(path = "settings_mcp.html")]
 struct Page {
     user: Option<User>,
+    /// The API keys page rather than the MCP one.
+    api: bool,
+    path: &'static str,
     url: String,
     today: String,
     tokens: Vec<TokenView>,
@@ -52,9 +81,10 @@ struct Page {
     error: Option<&'static str>,
 }
 
-async fn show(user: User, s: &AppState, headers: &HeaderMap, created: Option<String>, error: Option<&'static str>) -> Result<Response, AppError> {
+async fn show(keys: &Keys, user: User, s: &AppState, headers: &HeaderMap, created: Option<String>, error: Option<&'static str>) -> Result<Response, AppError> {
     type Row = (i64, String, chrono::DateTime<chrono::Utc>, Option<chrono::DateTime<chrono::Utc>>, Option<chrono::DateTime<chrono::Utc>>, bool);
-    let rows: Vec<Row> = sqlx::query_as("SELECT id, name, created_at, expires_at, last_used_at, read_only FROM mcp_tokens ORDER BY id")
+    let rows: Vec<Row> = sqlx::query_as("SELECT id, name, created_at, expires_at, last_used_at, read_only FROM mcp_tokens WHERE kind = $1 ORDER BY id")
+        .bind(keys.kind)
         .fetch_all(&s.db)
         .await?;
     let now = chrono::Utc::now();
@@ -72,11 +102,13 @@ async fn show(user: User, s: &AppState, headers: &HeaderMap, created: Option<Str
         })
         .collect();
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("localhost:8080");
-    render(Page { user: Some(user), url: format!("http://{host}/mcp"), today: day(now), tokens, created, error })
+    let api = keys.kind == API.kind;
+    let url = format!("http://{host}{}", if api { "/api/zuppa/v1" } else { "/mcp" });
+    render(Page { user: Some(user), api, path: keys.path, url, today: day(now), tokens, created, error })
 }
 
-async fn page(user: User, State(s): State<AppState>, headers: HeaderMap) -> Result<Response, AppError> {
-    show(user, &s, &headers, None, None).await
+async fn page(keys: &Keys, user: User, State(s): State<AppState>, headers: HeaderMap) -> Result<Response, AppError> {
+    show(keys, user, &s, &headers, None, None).await
 }
 
 #[derive(Deserialize)]
@@ -88,40 +120,40 @@ struct NewToken {
     read_only: Option<String>,
 }
 
-async fn create(user: User, State(s): State<AppState>, headers: HeaderMap, Form(f): Form<NewToken>) -> Result<Response, AppError> {
+async fn create(keys: &Keys, user: User, State(s): State<AppState>, headers: HeaderMap, Form(f): Form<NewToken>) -> Result<Response, AppError> {
     let name = f.name.trim();
     let expires = match f.expires.trim() {
         "" => None,
         d => match chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d") {
             Ok(d) if d > chrono::Utc::now().date_naive() => Some(d.and_hms_opt(0, 0, 0).unwrap().and_utc()),
-            _ => return show(user, &s, &headers, None, Some("Pick an expiry date after today.")).await,
+            _ => return show(keys, user, &s, &headers, None, Some("Pick an expiry date after today.")).await,
         },
     };
     if name.is_empty() {
-        return show(user, &s, &headers, None, Some("A name is required.")).await;
+        return show(keys, user, &s, &headers, None, Some("A name is required.")).await;
     }
-    // Two v4 UUIDs: 244 random bits.
-    let token = format!("zuppa_{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
-    sqlx::query("INSERT INTO mcp_tokens (name, token, expires_at, read_only) VALUES ($1, $2, $3, $4)")
+    let token = new_token(keys);
+    sqlx::query("INSERT INTO mcp_tokens (name, token, expires_at, read_only, kind) VALUES ($1, $2, $3, $4, $5)")
         .bind(name)
         .bind(&token)
         .bind(expires)
         .bind(f.read_only.is_some())
+        .bind(keys.kind)
         .execute(&s.db)
         .await?;
-    tracing::info!("MCP token {name} created");
-    show(user, &s, &headers, Some(token), None).await
+    tracing::info!("{} {name} created", if keys.kind == API.kind { "API key" } else { "MCP token" });
+    show(keys, user, &s, &headers, Some(token), None).await
 }
 
-async fn remove(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
-    sqlx::query("DELETE FROM mcp_tokens WHERE id = $1").bind(id).execute(&s.db).await?;
-    Ok(Redirect::to("/settings/mcp").into_response())
+async fn remove(keys: &Keys, _: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+    sqlx::query("DELETE FROM mcp_tokens WHERE id = $1 AND kind = $2").bind(id).bind(keys.kind).execute(&s.db).await?;
+    Ok(Redirect::to(keys.path).into_response())
 }
 
 // ---- JSON-RPC endpoint ----
 
-/// Whether the bearer token is read-only, or None if it doesn't exist or has expired; records its use.
-async fn authorized(s: &AppState, headers: &HeaderMap) -> sqlx::Result<Option<bool>> {
+/// Whether the bearer token is read-only, or None if there is no such key of this kind or it has expired; records its use.
+pub(crate) async fn authorized(s: &AppState, headers: &HeaderMap, keys: &Keys) -> sqlx::Result<Option<bool>> {
     let Some(token) = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -131,15 +163,16 @@ async fn authorized(s: &AppState, headers: &HeaderMap) -> sqlx::Result<Option<bo
         return Ok(None);
     };
     sqlx::query_scalar(
-        "UPDATE mcp_tokens SET last_used_at = now() WHERE token = $1 AND (expires_at IS NULL OR expires_at > now()) RETURNING read_only",
+        "UPDATE mcp_tokens SET last_used_at = now() WHERE token = $1 AND kind = $2 AND (expires_at IS NULL OR expires_at > now()) RETURNING read_only",
     )
     .bind(token.trim())
+    .bind(keys.kind)
     .fetch_optional(&s.db)
     .await
 }
 
 async fn rpc(State(s): State<AppState>, headers: HeaderMap, Json(req): Json<Value>) -> Result<Response, AppError> {
-    let Some(read_only) = authorized(&s, &headers).await? else {
+    let Some(read_only) = authorized(&s, &headers, &MCP).await? else {
         return Ok((StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Bearer")], "Invalid or expired token").into_response());
     };
     let Some(id) = req.get("id").cloned() else {
@@ -795,6 +828,13 @@ async fn rows(s: &AppState, sql: &str, arg: Option<i64>) -> Result<Value, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_kinds_differ() {
+        assert!(new_token(&API).starts_with("zuppa_api_"));
+        assert!(!new_token(&MCP).starts_with("zuppa_api_"));
+        assert_ne!(new_token(&API), new_token(&API));
+    }
 
     #[test]
     fn tools_have_schemas() {
