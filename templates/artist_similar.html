@@ -1,0 +1,24 @@
+{% if failed %}
+<div class="notification is-danger" role="alert">
+  <p class="mb-3">Couldn't look up similar artists right now. The services it needs are sometimes busy.</p>
+  <button type="button" class="button is-small" hx-get="/artists/{{ id }}/similar" hx-target="#similar-list" hx-indicator="#similar-loading" hx-disabled-elt="this"><span class="icon"><i class="fas fa-rotate"></i></span><span>Try again</span></button>
+</div>
+{% else if artists.is_empty() %}
+<p class="has-text-grey">No similar artists found.</p>
+{% endif %}
+{% for a in artists %}
+<article class="media">
+  <figure class="media-left"><p class="image is-64x64"><img class="is-rounded" data-src="/artists/photo/{{ a.mbid }}" alt=""></p></figure>
+  <div class="media-content">
+    <p><a class="has-text-weight-semibold" href="https://musicbrainz.org/artist/{{ a.mbid }}" target="_blank" rel="noopener">{{ a.name }}</a></p>
+  </div>
+  <div class="media-right">
+    {% if let Some(added) = a.added %}
+    <a class="button is-small" href="/artists/{{ added }}"><span class="icon"><i class="fas fa-check"></i></span><span>Added</span></a>
+    {% else %}
+    <button type="button" class="button is-small is-primary" aria-label="Add {{ a.name }}" onclick="askMonitor(this)"
+      data-action="/artists" data-title="Add artist" data-submit="Add artist" data-name="{{ a.name }}" data-mbid="{{ a.mbid }}" data-monitor-new="true"><span class="icon"><i class="fas fa-plus"></i></span><span>Add</span></button>
+    {% endif %}
+  </div>
+</article>
+{% endfor %}
