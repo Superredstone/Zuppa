@@ -32,7 +32,7 @@ Find music, download it through torrents (qBittorrent) or Soulseek (slskd), then
 - 🏷️ **Fix tags** of a song, an album or the whole library: see every change, edit it, and accept song by song
 - ⏱️ **Automatic search** for wanted albums (optional, off by default)
 - 📅 **Release calendar** for monitored albums, with an iCal feed
-- 💡 **Artist suggestions** similar to the ones you monitor, or to a single one, from Deezer (optional, off by default)
+- 💡 **Artist suggestions** similar to the ones you monitor, or to a single one, from Deezer (optional, off by default), and the **top songs** of an artist with the album to monitor for each
 - 🤖 **MCP server** so AI assistants can browse, add, download and import music and look after the library ([details](#-mcp))
 - 🔌 **REST API** with versions and its own keys, for scripts and dashboards ([reference](docs/APIs.md))
 - 📚 **Scan and fix** an existing library; files dropped into it are picked up automatically
