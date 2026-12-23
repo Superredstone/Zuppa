@@ -141,7 +141,10 @@ pub(crate) struct Album {
     pub(crate) id: i64,
     pub(crate) mbid: String,
     pub(crate) title: String,
+    pub(crate) artist_id: i64,
     pub(crate) artist: String,
+    /// Often the Latin spelling of a name in another script.
+    pub(crate) sort_name: String,
     pub(crate) year: String,
     pub(crate) has_files: bool,
 }
@@ -163,7 +166,7 @@ struct AlbumList {
 
 pub(crate) async fn every_album(db: &PgPool) -> Result<Vec<Album>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT r.id, r.mbid::text AS mbid, r.title, a.name AS artist, left(r.first_release_date, 4) AS year,
+        "SELECT r.id, r.mbid::text AS mbid, r.title, a.id AS artist_id, a.name AS artist, a.sort_name, left(r.first_release_date, 4) AS year,
                 EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id) AS has_files
          FROM release_groups r JOIN artists a ON a.id = r.artist_id ORDER BY a.name, r.first_release_date, r.title",
     )
@@ -191,13 +194,13 @@ async fn albums(_: User, State(s): State<AppState>, Path((client, hash)): Path<(
     render(AlbumList { client, hash, q, albums })
 }
 
-/// The first 30 albums whose artist and title contain every word of `q`.
+/// The first 30 albums whose artist (name or sort name) and title contain every word of `q`.
 pub(crate) fn search(q: &str, albums: Vec<Album>) -> Vec<Album> {
     let wanted = words(q);
     albums
         .into_iter()
         .filter(|a| {
-            let text = words(&format!("{} {}", a.artist, a.title));
+            let text = words(&format!("{} {} {}", a.artist, a.sort_name, a.title));
             wanted.split_whitespace().all(|w| text.contains(w))
         })
         .take(30)
@@ -295,7 +298,16 @@ mod tests {
     use super::*;
 
     fn album(id: i64, artist: &str, title: &str) -> Album {
-        Album { id, mbid: format!("mbid-{id}"), title: title.into(), artist: artist.into(), year: String::new(), has_files: false }
+        Album {
+            id,
+            mbid: format!("mbid-{id}"),
+            title: title.into(),
+            artist_id: id,
+            artist: artist.into(),
+            sort_name: artist.into(),
+            year: String::new(),
+            has_files: false,
+        }
     }
 
     #[test]
@@ -317,6 +329,15 @@ mod tests {
         // Tags win over the name, and the artist must match too.
         assert_eq!(ids("Weezer - Pinkerton", &[tag("Bjork", "post")]), [3, 2, 1]);
         assert_eq!(ids("rip", &[tag("Weezer", "Pinkerton")]), [2]);
+    }
+
+    #[test]
+    fn search_reads_the_sort_name() {
+        let hormone = Album { sort_name: "MAXIMUM THE HORMONE".into(), ..album(1, "マキシマム ザ ホルモン", "ぶっ生き返す") };
+        let ids = |q: &str| search(q, vec![hormone.clone(), album(2, "Weezer", "Pinkerton")]).iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(ids("maximum hormone"), [1]);
+        assert_eq!(ids("ホルモン ぶっ生き"), [1]);
+        assert_eq!(ids("maximum pinkerton"), [] as [i64; 0]);
     }
 
     #[test]

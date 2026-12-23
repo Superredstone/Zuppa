@@ -14,6 +14,7 @@ use uuid::Uuid;
 use crate::{
     AppError, AppState,
     auth::User,
+    external,
     metadata::{self, acoustid, musicbrainz as mb, skyhook},
     render,
 };
@@ -73,6 +74,7 @@ pub fn routes() -> Router<AppState> {
         .route("/library/preview", get(preview).post(save_template))
         .route("/library/apply", post(apply))
         .route("/library/review", get(review))
+        .route("/library/review/albums", get(review_albums))
         .route("/library/review/{id}", post(decide))
 }
 
@@ -2962,10 +2964,44 @@ async fn review(user: User, State(s): State<AppState>, Query(only): Query<Scope>
 }
 
 #[derive(Deserialize)]
+struct ReviewSearch {
+    #[serde(default)]
+    q: String,
+    /// Artists the row's picker already lists, as comma-separated ids.
+    #[serde(default)]
+    not: String,
+}
+
+#[derive(Template)]
+#[template(path = "review_albums.html")]
+struct ReviewAlbums {
+    /// The row lists albums of its own artists above these.
+    others: bool,
+    albums: Vec<external::Album>,
+}
+
+/// htmx fragment: albums of all other artists that match the search, for a row's album picker.
+async fn review_albums(_: User, State(s): State<AppState>, Query(f): Query<ReviewSearch>) -> Result<Response, AppError> {
+    let not = id_list(&f.not);
+    render(ReviewAlbums { others: !not.is_empty(), albums: other_albums(&s.db, &f.q, &not).await? })
+}
+
+async fn other_albums(db: &PgPool, q: &str, not: &[i64]) -> Result<Vec<external::Album>, sqlx::Error> {
+    if q.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut albums = external::every_album(db).await?;
+    albums.retain(|a| !not.contains(&a.artist_id));
+    Ok(external::search(q, albums))
+}
+
+#[derive(Deserialize)]
 struct DecideForm {
     /// "accept" (with `album`) or "skip".
     action: String,
-    album: Option<i64>,
+    /// Empty while no album is picked, which an `Option<i64>` would refuse.
+    #[serde(default)]
+    album: String,
 }
 
 /// Records a review decision: the file's album, or None to skip it. It survives rescans (see `match_files`) and
@@ -3002,7 +3038,7 @@ async fn decide(
     Path(id): Path<i64>,
     Form(f): Form<DecideForm>,
 ) -> Result<Response, AppError> {
-    match (f.action.as_str(), f.album) {
+    match (f.action.as_str(), f.album.parse().ok()) {
         ("accept", Some(rg)) => record_review(&s.db, id, Some(rg)).await?,
         ("skip", _) => record_review(&s.db, id, None).await?,
         _ => return Ok((axum::http::StatusCode::BAD_REQUEST, "unknown action").into_response()),
@@ -4080,6 +4116,37 @@ mod slug_tests {
         let moved = (1..=FILES).filter(|i| !old(*i).exists()).count();
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!((moved, saved), (FILES as usize, i64::from(FILES)));
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn review_finds_albums_of_other_artists(db: PgPool) {
+        let (listed, _) = add_album(&db, true, false, true).await;
+        let (_, other) = add_album(&db, true, false, true).await;
+        let found = async |q: &str, not: &[i64]| other_albums(&db, q, not).await.unwrap().iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(found("a b", &[listed]).await, [other]);
+        assert_eq!(found("a b", &[]).await.len(), 2);
+        assert!(found("nothing", &[]).await.is_empty() && found(" ", &[]).await.is_empty());
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn a_file_without_a_picked_album_can_be_skipped(db: PgPool) {
+        let (_, album) = add_album(&db, true, false, true).await;
+        add_file(&db, album).await;
+        let id: i64 = sqlx::query_scalar("SELECT id FROM files").fetch_one(&db).await.unwrap();
+        let send = async |body: &'static str| {
+            let form = <Form<DecideForm> as axum::extract::FromRequest<()>>::from_request(
+                axum::http::Request::post("/").header("content-type", "application/x-www-form-urlencoded").body(body.into()).unwrap(),
+                &(),
+            )
+            .await
+            .unwrap();
+            decide(User { username: "t".into() }, Default::default(), State(AppState { db: db.clone() }), Path(id), form).await.ok().unwrap().status()
+        };
+        assert_eq!(send("album=&q=x&action=accept").await, 400);
+        assert!(send("album=&q=x&action=skip").await.is_redirection());
+        assert!(sqlx::query_scalar::<_, bool>("SELECT ignored FROM files").fetch_one(&db).await.unwrap());
     }
 
     #[test]
