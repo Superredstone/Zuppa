@@ -2096,38 +2096,60 @@ pub(crate) async fn unchecked_albums(db: &PgPool) -> Result<Vec<(i64, String, Ta
         .collect())
 }
 
-static FILLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// (tracklists done, to fetch) while `fill_tracklists_now` runs.
+static TRACKLIST_PROGRESS: std::sync::Mutex<Option<(usize, usize)>> = std::sync::Mutex::new(None);
 
-/// True while `fill_tracklists` runs.
-pub(crate) fn filling_tracklists() -> bool {
-    FILLING.load(std::sync::atomic::Ordering::Relaxed)
+struct ClearTracklists;
+
+impl Drop for ClearTracklists {
+    fn drop(&mut self) {
+        *TRACKLIST_PROGRESS.lock().unwrap() = None;
+    }
 }
 
-/// In the background, stores tracklists of monitored albums whose tag totals don't prove them complete:
-/// albums the tags say are short first, then those without totals. Does nothing if already running.
+/// True while `fill_tracklists_now` runs.
+pub(crate) fn filling_tracklists() -> bool {
+    TRACKLIST_PROGRESS.lock().unwrap().is_some()
+}
+
+/// Official albums with files whose tracklist is missing or outdated, as (id, mbid). Unmonitored ones too:
+/// renaming needs their disc formats.
+async fn outdated_tracklists(db: &PgPool) -> sqlx::Result<Vec<(i64, String)>> {
+    sqlx::query_as(
+        "SELECT r.id, r.mbid::text FROM release_groups r
+         WHERE NOT r.tracks_fetched AND NOT r.custom AND EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id)
+         ORDER BY r.monitored DESC, r.id",
+    )
+    .fetch_all(db)
+    .await
+}
+
+/// Runs `fill_tracklists_now` in the background.
 pub(crate) fn fill_tracklists(db: PgPool) {
-    use std::sync::atomic::Ordering;
-    if FILLING.swap(true, Ordering::Relaxed) {
-        return;
+    tokio::spawn(async move { fill_tracklists_now(&db).await });
+}
+
+/// Fetches the `outdated_tracklists`, one at a time. Does nothing if already running.
+async fn fill_tracklists_now(db: &PgPool) {
+    {
+        let mut progress = TRACKLIST_PROGRESS.lock().unwrap();
+        if progress.is_some() {
+            return;
+        }
+        *progress = Some((0, 0));
     }
-    tokio::spawn(async move {
-        let result = async {
-            let mut todo: Vec<_> = unchecked_albums(&db).await?.into_iter().filter(|a| a.2 != TagCheck::Complete).collect();
-            todo.sort_by_key(|a| matches!(a.2, TagCheck::Unknown));
-            for (id, mbid, _) in todo {
-                // One failing album must not stop the rest; it is retried after the next scan.
-                if let Err(e) = cached_tracklist(&db, id, &mbid).await {
-                    tracing::warn!("tracklist for {mbid}: {e:#}");
-                }
-            }
-            anyhow::Ok(())
+    let _clear = ClearTracklists;
+    let todo = match outdated_tracklists(db).await {
+        Ok(todo) => todo,
+        Err(e) => return tracing::warn!("filling tracklists: {e:#}"),
+    };
+    for (i, (id, mbid)) in todo.iter().enumerate() {
+        *TRACKLIST_PROGRESS.lock().unwrap() = Some((i, todo.len()));
+        // One failing album must not stop the rest; it is retried after the next scan.
+        if let Err(e) = cached_tracklist(db, *id, mbid).await {
+            tracing::warn!("tracklist for {mbid}: {e:#}");
         }
-        .await;
-        if let Err(e) = result {
-            tracing::warn!("filling tracklists: {e:#}");
-        }
-        FILLING.store(false, Ordering::Relaxed);
-    });
+    }
 }
 
 const DEFAULT_PATH: &str = "/data/music";
@@ -3625,5 +3647,26 @@ mod slug_tests {
         let tracks = cached_tracklist(&db, id, "not-an-mbid").await.unwrap();
         assert_eq!(tracks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Old"]);
         assert!(!fetched(&db, id).await);
+    }
+
+    async fn add_file(db: &PgPool, album: i64) {
+        sqlx::query("INSERT INTO files (path, size, format, release_group_id) VALUES ($1, 1, 'mp3', $2)")
+            .bind(format!("/m/{album}.mp3")).bind(album).execute(db).await.unwrap();
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn outdated_tracklists_include_unmonitored(db: PgPool) {
+        let (_, unmonitored) = add_album(&db, false, false, false).await;
+        let (_, monitored) = add_album(&db, true, false, false).await;
+        let (_, current) = add_album(&db, true, false, true).await;
+        let (_, no_files) = add_album(&db, true, false, false).await;
+        let (_, custom) = add_album(&db, true, true, false).await;
+        for id in [unmonitored, monitored, current, custom] {
+            add_file(&db, id).await;
+        }
+        let ids: Vec<i64> = outdated_tracklists(&db).await.unwrap().into_iter().map(|a| a.0).collect();
+        assert_eq!(ids, [monitored, unmonitored]);
+        assert!(!ids.contains(&no_files));
     }
 }
