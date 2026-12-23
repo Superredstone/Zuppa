@@ -88,16 +88,26 @@ async fn page(user: User, State(s): State<AppState>, axum::extract::Query(lq): a
     render(DownloadsPage { user: Some(user), upgrades, q: lq.q, sort: lq.sort })
 }
 
+/// Held while an import, Replace or Discard works on files, so two can't work on the same ones.
+static IMPORTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn replace(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+    // Spawned so that leaving the page can't stop it halfway.
+    tokio::spawn(async move { replace_files(&s.db, id).await }).await??;
+    Ok(Redirect::to("/downloads").into_response())
+}
+
 /// Confirmed upgrade: deletes the album's current files and moves the staged ones into place.
 /// Nothing is deleted unless every staged file is there and no target belongs to another album.
-async fn replace(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+async fn replace_files(db: &PgPool, id: i64) -> anyhow::Result<()> {
+    let _lock = IMPORTING.lock().await;
     let (rg, staged, targets): (i64, Vec<String>, Vec<String>) =
         sqlx::query_as("SELECT release_group_id, staged, targets FROM downloads WHERE id = $1 AND state = 'upgrade'")
             .bind(id)
-            .fetch_one(&s.db)
+            .fetch_one(db)
             .await?;
-    let old: Vec<String> = sqlx::query_scalar("SELECT path FROM files WHERE release_group_id = $1").bind(rg).fetch_all(&s.db).await?;
-    let stage_dir = staging_dir(&s.db, id).await?;
+    let old: Vec<String> = sqlx::query_scalar("SELECT path FROM files WHERE release_group_id = $1").bind(rg).fetch_all(db).await?;
+    let stage_dir = staging_dir(db, id).await?;
     let (old2, targets2) = (old.clone(), targets.clone());
     tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         for (from, to) in staged.iter().zip(&targets2) {
@@ -120,7 +130,7 @@ async fn replace(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Res
         Ok(())
     })
     .await??;
-    let mut tx = s.db.begin().await?;
+    let mut tx = db.begin().await?;
     sqlx::query("DELETE FROM files WHERE path = ANY($1)").bind(&old).execute(&mut *tx).await?;
     pin(&mut *tx, &targets, rg).await?;
     sqlx::query("UPDATE downloads SET state = 'imported', message = $2, staged = '{}' WHERE id = $1")
@@ -129,13 +139,14 @@ async fn replace(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Res
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    crate::jobs::enqueue_once(&s.db, "library_scan", serde_json::Value::Null).await?;
-    crate::notify::library_changed(&s.db);
-    Ok(Redirect::to("/downloads").into_response())
+    crate::jobs::enqueue_once(db, "library_scan", serde_json::Value::Null).await?;
+    crate::notify::library_changed(db);
+    Ok(())
 }
 
 /// Rejected upgrade: deletes the staged copy only and keeps the release as failed so it isn't grabbed again.
 async fn discard(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+    let _lock = IMPORTING.lock().await;
     let dir = staging_dir(&s.db, id).await?;
     tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&dir) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).with_context(|| format!("deleting {}", dir.display())),
@@ -397,7 +408,8 @@ async fn import_anyway(user: User, State(s): State<AppState>, Path(id): Path<i64
     if !plan_with(&s.db, id, &path, &choices).await.is_ok_and(|p| !p.files.is_empty()) {
         return preview_page(&s.db, user, id, &choices).await;
     }
-    finish(&s.db, id, &path, true, &choices).await?;
+    // Spawned so that leaving the page can't stop it halfway.
+    tokio::spawn(async move { finish(&s.db, id, &path, true, &choices).await }).await??;
     Ok(Redirect::to("/downloads").into_response())
 }
 
@@ -778,8 +790,13 @@ async fn check(db: &PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Imports one download and saves the outcome in its row.
+/// Imports one download and saves the outcome in its row. Does nothing if it was imported or staged meanwhile.
 pub(crate) async fn finish(db: &PgPool, id: i64, content_path: &str, force: bool, choices: &[(String, String)]) -> anyhow::Result<()> {
+    let _lock = IMPORTING.lock().await;
+    let state: Option<String> = sqlx::query_scalar("SELECT state FROM downloads WHERE id = $1").bind(id).fetch_optional(db).await?;
+    if !matches!(state.as_deref(), Some("downloading" | "review" | "failed")) {
+        return Ok(());
+    }
     let (state, message) = match import(db, id, content_path, force, choices).await {
         Ok(Ok((msg, true))) => ("upgrade", msg),
         Ok(Ok((msg, false))) => ("imported", msg),
@@ -818,6 +835,7 @@ async fn record(db: &PgPool, id: i64, state: &str, message: String) -> anyhow::R
 /// With `replace`, an album that has files gets them staged as an upgrade; without, they join the files it has.
 /// Returns the state and message; on an error nothing is kept.
 pub(crate) async fn import_upload(db: &PgPool, album: i64, title: &str, dir: &str, replace: bool) -> anyhow::Result<(&'static str, String)> {
+    let _lock = IMPORTING.lock().await;
     // 'failed' until it's done, so a crash halfway can't leave a row that keeps searches off the album.
     let id: i64 = sqlx::query_scalar("INSERT INTO downloads (release_group_id, title, state) VALUES ($1, $2, 'failed') RETURNING id")
         .bind(album)
@@ -1029,8 +1047,15 @@ async fn import(db: &PgPool, id: i64, content_path: &str, force: bool, choices: 
 }
 
 /// Carries out a plan. Returns the message and whether it was staged as an upgrade.
-async fn place(db: &PgPool, id: i64, Plan { rg, upgrade, files, .. }: Plan) -> anyhow::Result<(String, bool)> {
+async fn place(db: &PgPool, id: i64, Plan { rg, upgrade, stage, files, .. }: Plan) -> anyhow::Result<(String, bool)> {
     let (msg, staged, targets) = tokio::task::spawn_blocking(move || {
+        if upgrade {
+            // Left by an import that was cut off; one waiting for Replace never gets here (see `finish`).
+            match std::fs::remove_dir_all(&stage) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).with_context(|| format!("deleting {}", stage.display())),
+                _ => {}
+            }
+        }
         link_all(&files)?;
         let dir = files[0].target.parent().map(|d| d.display().to_string()).unwrap_or_default();
         let msg = if upgrade {
@@ -1060,8 +1085,13 @@ fn link_all(files: &[Planned]) -> anyhow::Result<()> {
             let dir = f.to.parent().context("no parent folder")?;
             std::fs::create_dir_all(dir).with_context(|| format!("creating folder {}", dir.display()))?;
             // Hardlink so the torrent keeps seeding; copy when downloads and library are on different filesystems.
-            if std::fs::hard_link(&f.from, &f.to).is_err() {
-                std::fs::copy(&f.from, &f.to).with_context(|| format!("copying {} to {}", f.from, f.to.display()))?;
+            match std::fs::hard_link(&f.from, &f.to) {
+                // Never copy over a file: it may be a hardlink to this very download, and the copy would empty both.
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => anyhow::bail!("{} already exists", f.to.display()),
+                Err(_) => {
+                    std::fs::copy(&f.from, &f.to).with_context(|| format!("copying {} to {}", f.from, f.to.display()))?;
+                }
+                Ok(()) => {}
             }
             made.push(&f.to);
             // Fix album and album artist to the MusicBrainz names; apply_one writes to a copy, so the torrent's stays as it was.
@@ -1260,6 +1290,63 @@ mod tests {
         let left = (files[0].to.exists(), files[1].to.exists(), src.join("a.mp3").exists(), src.join("b.mp3").exists());
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(left, (false, false, true, true));
+    }
+
+    /// Staging clears what a cut-off import left, and importing a staged upgrade again changes nothing.
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn finish_stages_once(db: sqlx::PgPool) {
+        let dir = std::env::temp_dir().join(format!("zuppa-stage-{}", std::process::id()));
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        let song = src.join("01 - Song.mp3");
+        std::fs::write(&song, b"music").unwrap();
+        crate::library::set_setting(&db, "library.path", dir.join("lib").to_str().unwrap()).await.unwrap();
+        let artist: i64 = sqlx::query_scalar("INSERT INTO artists (mbid, name, sort_name) VALUES (gen_random_uuid(), 'A', 'A') RETURNING id").fetch_one(&db).await.unwrap();
+        let rg: i64 = sqlx::query_scalar(
+            "INSERT INTO release_groups (artist_id, mbid, title, first_release_date) VALUES ($1, gen_random_uuid(), 'B', '2000') RETURNING id",
+        )
+        .bind(artist)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO files (path, size, format, release_group_id) VALUES ('/old.mp3', 1, 'mp3', $1)").bind(rg).execute(&db).await.unwrap();
+        let id: i64 = sqlx::query_scalar("INSERT INTO downloads (release_group_id, title, state) VALUES ($1, 'T', 'review') RETURNING id").bind(rg).fetch_one(&db).await.unwrap();
+        let path = src.to_str().unwrap();
+
+        // As after a crash: the song is already staged, as a hardlink to the download.
+        let mut plan = super::plan_import(&db, id, path, false).await.unwrap();
+        assert!(plan.upgrade);
+        // No tag fixes, as those would give the staged song a file of its own.
+        plan.files[0].tags.clear();
+        super::link_all(&plan.files).unwrap();
+        let staged = plan.files[0].to.clone();
+        assert!(super::place(&db, id, plan).await.unwrap().1);
+        assert_eq!((std::fs::read(&song).unwrap(), std::fs::read(&staged).unwrap()), (b"music".to_vec(), b"music".to_vec()));
+
+        sqlx::query("UPDATE downloads SET state = 'upgrade', message = 'first' WHERE id = $1").bind(id).execute(&db).await.unwrap();
+        super::finish(&db, id, path, true, &[]).await.unwrap();
+        let row: (String, String) = sqlx::query_as("SELECT state, message FROM downloads WHERE id = $1").bind(id).fetch_one(&db).await.unwrap();
+        let left = (std::fs::read(&song).unwrap(), std::fs::read(&staged).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(row, ("upgrade".to_owned(), "first".to_owned()));
+        assert_eq!(left, (b"music".to_vec(), b"music".to_vec()));
+    }
+
+    /// A target that is already a hardlink to the download must not be copied over: that would empty both.
+    #[test]
+    fn link_all_never_overwrites() {
+        let dir = std::env::temp_dir().join(format!("zuppa-overwrite-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, to) = (dir.join("torrent.mp3"), dir.join("song.mp3"));
+        std::fs::write(&from, b"music").unwrap();
+        std::fs::hard_link(&from, &to).unwrap();
+        let f = super::Planned { from: from.to_string_lossy().into_owned(), to: to.clone(), target: to.clone(), tags: vec![], off: false, renamed: None };
+        let failed = super::link_all(&[f]).is_err();
+        let left = (std::fs::read(&from).unwrap(), std::fs::read(&to).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(failed);
+        assert_eq!(left, (b"music".to_vec(), b"music".to_vec()));
     }
 
     #[test]
