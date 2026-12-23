@@ -11,6 +11,12 @@
     <button class="button is-primary" hx-get="/settings/root-folders/0" hx-target="#root-slot"><span class="icon"><i class="fas fa-plus"></i></span><span>Add root folder</span></button>
   </div></div>
 </div>
+{% if setup %}
+<div class="notification is-info is-light">
+  <p class="mb-3"><strong>Is this where your music is?</strong> If not, edit the path. You can also add more folders, now or later. Next, connect a download client.</p>
+  <a class="button is-primary" href="/setup/clients"><span>Continue to download clients</span><span class="icon"><i class="fas fa-arrow-right"></i></span></a>
+</div>
+{% endif %}
 <div class="table-container">
   <table class="table is-fullwidth is-hoverable">
     <thead><tr><th>Name</th><th>Path</th><th>Artists</th><th>Files</th><th></th></tr></thead>

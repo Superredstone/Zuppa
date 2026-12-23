@@ -66,6 +66,8 @@ struct Page {
     user: Option<User>,
     /// With whether the folder is there now.
     roots: Vec<(Row, bool)>,
+    /// No download client yet: this page is the setup step before that one.
+    setup: bool,
 }
 
 async fn page(user: User, State(s): State<AppState>) -> Result<Response, AppError> {
@@ -79,7 +81,8 @@ async fn page(user: User, State(s): State<AppState>) -> Result<Response, AppErro
         let there = std::path::Path::new(&r.path).is_dir();
         (r, there)
     });
-    render(Page { user: Some(user), roots: roots.collect() })
+    let setup = sqlx::query_scalar("SELECT NOT EXISTS (SELECT 1 FROM download_clients)").fetch_one(&s.db).await?;
+    render(Page { user: Some(user), roots: roots.collect(), setup })
 }
 
 /// The add (id 0) or edit dialog.
