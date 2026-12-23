@@ -118,7 +118,10 @@ async fn main() -> anyhow::Result<()> {
         .layer(header(axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
         .layer(header(axum::http::header::X_FRAME_OPTIONS, "DENY"))
         .layer(header(axum::http::header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"))
-        .layer(tower_http::trace::TraceLayer::new_for_http())
+        // Paths only: a query string can hold an API key or a calendar token.
+        .layer(tower_http::trace::TraceLayer::new_for_http().make_span_with(|r: &axum::extract::Request| {
+            tracing::debug_span!("request", method = %r.method(), path = r.uri().path())
+        }))
         .with_state(state);
 
     let bind = std::env::var("BIND").unwrap_or_else(|_| "0.0.0.0:8080".into());

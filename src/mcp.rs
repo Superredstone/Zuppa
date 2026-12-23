@@ -376,7 +376,7 @@ fn internal(e: impl std::fmt::Display) -> ToolError {
     ToolError::Internal(e.to_string())
 }
 
-fn sort_error(e: anyhow::Error) -> ToolError {
+pub(crate) fn sort_error(e: anyhow::Error) -> ToolError {
     let text = format!("{e:#}");
     if e.chain().any(|c| c.is::<sqlx::Error>()) {
         ToolError::Internal(text)
