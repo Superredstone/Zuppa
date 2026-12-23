@@ -2,6 +2,7 @@
 <nav class="tabs" id="settings-tabs" aria-label="Settings">
   <ul class="is-flex-wrap-wrap is-flex-shrink-1">
     <li{% if tab == "/settings" %} class="is-active"{% endif %}><a href="/settings"{% if tab == "/settings" %} aria-current="page"{% endif %}><span class="icon is-small"><i class="fas fa-gear"></i></span><span>General</span></a></li>
+    <li{% if tab == "/settings/root-folders" %} class="is-active"{% endif %}><a href="/settings/root-folders"{% if tab == "/settings/root-folders" %} aria-current="page"{% endif %}><span class="icon is-small"><i class="fas fa-folder-open"></i></span><span>Root folders</span></a></li>
     <li{% if tab == "/setup/clients" %} class="is-active"{% endif %}><a href="/setup/clients"{% if tab == "/setup/clients" %} aria-current="page"{% endif %}><span class="icon is-small"><i class="fas fa-download"></i></span><span>Download clients</span></a></li>
     <li{% if tab == "/setup/indexers" %} class="is-active"{% endif %}><a href="/setup/indexers"{% if tab == "/setup/indexers" %} aria-current="page"{% endif %}><span class="icon is-small"><i class="fas fa-magnifying-glass"></i></span><span>Indexers</span></a></li>
     <li{% if tab == "/settings/tags" %} class="is-active"{% endif %}><a href="/settings/tags"{% if tab == "/settings/tags" %} aria-current="page"{% endif %}><span class="icon is-small"><i class="fas fa-tags"></i></span><span>Tags</span></a></li>

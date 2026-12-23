@@ -28,25 +28,32 @@ pub fn routes() -> Router<AppState> {
 pub enum On {
     Artist,
     Indexer,
+    RootFolder,
 }
 
-/// Replaces the tags of an artist or indexer.
+/// Replaces the tags of an artist, indexer or root folder.
 pub async fn set(db: &mut PgConnection, on: On, id: i64, tags: &[i64]) -> sqlx::Result<()> {
     let (clear, add) = match on {
         On::Artist => ("DELETE FROM artist_tags WHERE artist_id = $1", "INSERT INTO artist_tags SELECT $1, unnest($2::bigint[]) ON CONFLICT DO NOTHING"),
         On::Indexer => ("DELETE FROM indexer_tags WHERE indexer_id = $1", "INSERT INTO indexer_tags SELECT $1, unnest($2::bigint[]) ON CONFLICT DO NOTHING"),
+        On::RootFolder => {
+            ("DELETE FROM root_folder_tags WHERE root_folder_id = $1", "INSERT INTO root_folder_tags SELECT $1, unnest($2::bigint[]) ON CONFLICT DO NOTHING")
+        }
     };
     sqlx::query(clear).bind(id).execute(&mut *db).await?;
     sqlx::query(add).bind(id).bind(tags).execute(&mut *db).await?;
     Ok(())
 }
 
-/// Whether an artist or indexer has this tag.
+/// Whether an artist, indexer or root folder has this tag.
 pub async fn used(db: &PgPool, tag: i64) -> sqlx::Result<bool> {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM artist_tags WHERE tag_id = $1) OR EXISTS (SELECT 1 FROM indexer_tags WHERE tag_id = $1)")
-        .bind(tag)
-        .fetch_one(db)
-        .await
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM artist_tags WHERE tag_id = $1) OR EXISTS (SELECT 1 FROM indexer_tags WHERE tag_id = $1)
+             OR EXISTS (SELECT 1 FROM root_folder_tags WHERE tag_id = $1)",
+    )
+    .bind(tag)
+    .fetch_one(db)
+    .await
 }
 
 /// Every tag as (id, label, ticked), by label.

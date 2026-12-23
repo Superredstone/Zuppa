@@ -692,7 +692,7 @@ pub(crate) async fn add_official_artist(db: &PgPool, mbid: Uuid, monitor: &str, 
     match_files(db).await?;
     // Re-adding an artist already there keeps the monitoring chosen before.
     if new {
-        settle_roots(db, &[id]).await?;
+        settle_roots(db, &[id], profiles.root()).await?;
         set_monitoring(db, id, monitor, monitor_new, profiles).await?;
     }
     Ok((id, new))
@@ -725,25 +725,44 @@ pub(crate) async fn add_official_album(db: &PgPool, artist: Uuid, mbid: Uuid, mo
         .await?;
     match_files(db).await?;
     if new {
-        settle_roots(db, &[artist]).await?;
+        settle_roots(db, &[artist], None).await?;
     }
     Ok((artist, album))
 }
 
-/// Gives newly added artists the root folder holding most of their files; those without any keep theirs.
+/// Puts newly added artists in `root`, or in the root folder holding most of their files (the first one when they
+/// have none), and gives them its profiles and tags. Its monitoring is only for the dialogs: an artist found by a
+/// scan must not start downloads by itself.
 /// Runs after `match_files`; files that match no album count by the artist ID or name in their tags.
-async fn settle_roots(db: &PgPool, artists: &[i64]) -> sqlx::Result<()> {
+pub(crate) async fn settle_roots(db: &PgPool, artists: &[i64], root: Option<i64>) -> sqlx::Result<()> {
+    let mut tx = db.begin().await?;
     sqlx::query(
-        "UPDATE artists a SET root_folder_id = coalesce(
+        "UPDATE artists a SET root_folder_id = coalesce((SELECT id FROM root_folders WHERE id = $2),
              (SELECT root_folder_of(f.path) FROM files f LEFT JOIN release_groups r ON r.id = f.release_group_id
               WHERE r.artist_id = a.id OR (r.id IS NULL AND (f.mb_artist_id = a.mbid OR norm_name(coalesce(f.album_artist, f.artist)) = norm_name(a.name)))
               GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT 1), root_folder_id)
          WHERE id = ANY($1)",
     )
     .bind(artists)
-    .execute(db)
-    .await
-    .map(drop)
+    .bind(root)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE artists a SET quality_profile_id = coalesce(d.quality_profile_id, a.quality_profile_id),
+                metadata_profile_id = coalesce(d.metadata_profile_id, a.metadata_profile_id)
+         FROM root_folders d WHERE d.id = a.root_folder_id AND a.id = ANY($1)",
+    )
+    .bind(artists)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO artist_tags SELECT a.id, t.tag_id FROM artists a JOIN root_folder_tags t ON t.root_folder_id = a.root_folder_id
+         WHERE a.id = ANY($1) ON CONFLICT DO NOTHING",
+    )
+    .bind(artists)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
 }
 
 /// Adds the artist and its albums unless already added; returns its id and whether it was new.
@@ -779,7 +798,8 @@ macro_rules! type_ok {
 /// Re-applies a monitoring option to the artist's albums and sets whether new albums come in monitored.
 async fn monitor_artist(_: User, State(s): State<AppState>, Path(id): Path<i64>, Form(f): Form<MonitorForm>) -> Result<Response, AppError> {
     set_monitoring(&s.db, id, &f.monitor, f.monitor_new.is_some(), &f.profiles).await?;
-    Ok(Redirect::to(&format!("/artists/{id}")).into_response())
+    let to = if f.profiles.moves() { format!("/library/preview?artist={id}&move=true") } else { format!("/artists/{id}") };
+    Ok(Redirect::to(&to).into_response())
 }
 
 /// Monitors the artist's albums picked by `option` (see `pick_monitored`), unmonitors the rest
@@ -835,7 +855,7 @@ async fn monitor_selected(_: User, State(s): State<AppState>, Form(f): Form<Moni
         apply_monitoring(&mut tx, id, &f.monitor, f.monitor_new.parse().ok(), &f.profiles).await?;
     }
     tx.commit().await?;
-    crate::custom::answer(Ok("/artists".into()))
+    crate::custom::answer(Ok(if f.profiles.moves() { format!("/library/preview?artists={}&move=true", f.ids) } else { "/artists".into() }))
 }
 
 pub(crate) const MONITOR_OPTIONS: &[&str] = &["all", "future", "missing", "existing", "first", "latest", "none"];
@@ -1239,7 +1259,7 @@ async fn add_confident_artists(db: &PgPool) -> anyhow::Result<usize> {
     }
     if !added.is_empty() {
         match_files(db).await?;
-        settle_roots(db, &added).await?;
+        settle_roots(db, &added, None).await?;
     }
     Ok(added.len())
 }
@@ -1314,6 +1334,7 @@ struct ArtistPage {
     monitor_new: bool,
     /// Option the monitor dialog opens on (see `current_option`).
     monitor_option: &'static str,
+    root_folder: i64,
     quality_profile: i64,
     metadata_profile: i64,
     profiles: Choices,
@@ -1414,9 +1435,9 @@ pub(crate) async fn refresh_one(db: &PgPool, id: i64) -> anyhow::Result<Option<(
 
 async fn artist(user: User, State(s): State<AppState>, Path(id): Path<String>, Query(refreshed): Query<Refreshed>) -> Result<Response, AppError> {
     let Some(id) = slug_id(&id) else { return Ok(Redirect::to("/artists").into_response()) };
-    let Some((mbid, name, custom, disambiguation, monitor_new, quality_profile, metadata_profile)) =
-        sqlx::query_as::<_, (String, String, bool, String, bool, i64, i64)>(
-            "SELECT mbid::text, name, custom, disambiguation, monitor_new, coalesce(quality_profile_id, 0), metadata_profile_id
+    let Some((mbid, name, custom, disambiguation, monitor_new, root_folder, quality_profile, metadata_profile)) =
+        sqlx::query_as::<_, (String, String, bool, String, bool, i64, i64, i64)>(
+            "SELECT mbid::text, name, custom, disambiguation, monitor_new, root_folder_id, coalesce(quality_profile_id, 0), metadata_profile_id
              FROM artists WHERE id = $1",
         )
         .bind(id)
@@ -1461,6 +1482,7 @@ async fn artist(user: User, State(s): State<AppState>, Path(id): Path<String>, Q
         refreshed,
         monitor_new,
         monitor_option,
+        root_folder,
         quality_profile,
         metadata_profile,
         profiles: Choices::load(&s.db).await?,
@@ -2125,7 +2147,7 @@ async fn add_tagged_artists(db: &PgPool) -> anyhow::Result<usize> {
     }
     if !added.is_empty() {
         match_files(db).await?;
-        settle_roots(db, &added).await?;
+        settle_roots(db, &added, None).await?;
     }
     Ok(added.len())
 }
@@ -2311,7 +2333,7 @@ pub(crate) fn refetch_progress() -> Option<(&'static str, usize, usize)> {
 }
 
 /// The first root folder: the default for artists, where uploads wait, and the one `LIBRARY_PATH` sets.
-const MAIN_ROOT: i64 = 1;
+pub(crate) const MAIN_ROOT: i64 = 1;
 
 /// Path of the first root folder.
 pub(crate) async fn library_path(db: &PgPool) -> Result<String, sqlx::Error> {
@@ -2330,18 +2352,21 @@ pub(crate) async fn set_library_path(db: &PgPool, path: &str) -> anyhow::Result<
         "" => "/",
         p => p,
     };
-    let others: Vec<String> = sqlx::query_scalar("SELECT path FROM root_folders WHERE id <> $1").bind(MAIN_ROOT).fetch_all(db).await?;
-    if others.iter().any(|o| nested(path, o)) {
-        return crate::custom::refuse("This folder is, holds or is inside another root folder. Pick a separate one.");
+    if overlaps(db, MAIN_ROOT, path).await? {
+        return crate::custom::refuse(OVERLAPS);
     }
     sqlx::query("UPDATE root_folders SET path = $2 WHERE id = $1").bind(MAIN_ROOT).bind(path).execute(db).await?;
     Ok(())
 }
 
-/// One folder is the other or is inside it.
-fn nested(a: &str, b: &str) -> bool {
-    let (a, b) = (std::path::Path::new(a), std::path::Path::new(b));
-    a.starts_with(b) || b.starts_with(a)
+pub(crate) const OVERLAPS: &str = "This folder is, holds or is inside another root folder. Pick a separate one.";
+
+/// Whether `path` is, holds or is inside a root folder other than `id`, also through links.
+pub(crate) async fn overlaps(db: &PgPool, id: i64, path: &str) -> sqlx::Result<bool> {
+    let others: Vec<String> = sqlx::query_scalar("SELECT path FROM root_folders WHERE id <> $1").bind(id).fetch_all(db).await?;
+    let nested = |a: &std::path::Path, b: &std::path::Path| a.starts_with(b) || b.starts_with(a);
+    let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
+    Ok(others.iter().any(|o| nested(path.as_ref(), o.as_ref()) || nested(&real(path), &real(o))))
 }
 
 /// Creates the library folder at startup so a fresh install can scan right away.
@@ -4313,7 +4338,10 @@ mod slug_tests {
     #[ignore = "needs DATABASE_URL"]
     async fn migration_keeps_the_library_path(db: PgPool) {
         for (old, new) in [(Some("/srv/music/"), "/srv/music"), (Some("/"), "/"), (None, "/data/music")] {
-            sqlx::raw_sql("ALTER TABLE artists DROP COLUMN root_folder_id; DROP FUNCTION root_folder_of; DROP TABLE root_folders").execute(&db).await.unwrap();
+            sqlx::raw_sql("ALTER TABLE artists DROP COLUMN root_folder_id; DROP FUNCTION root_folder_of; DROP TABLE root_folders CASCADE")
+                .execute(&db)
+                .await
+                .unwrap();
             if let Some(old) = old {
                 set_setting(&db, "library.path", old).await.unwrap();
             }
@@ -4341,9 +4369,27 @@ mod slug_tests {
             .await
             .unwrap();
         }
-        settle_roots(&db, &[matched, tagged, without]).await.unwrap();
-        let roots: Vec<i64> = sqlx::query_scalar("SELECT root_folder_id FROM artists ORDER BY id").fetch_all(&db).await.unwrap();
-        assert_eq!(roots, [2, 2, 1]);
+        sqlx::raw_sql(
+            "INSERT INTO quality_profiles (id, name) VALUES (9, 'Other'); INSERT INTO tags (id, label) VALUES (9, 'two');
+             UPDATE root_folders SET quality_profile_id = 9 WHERE id = 2; INSERT INTO root_folder_tags VALUES (2, 9);",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        // (root folder, has its quality profile, has its tag, monitors new albums)
+        let state = async || -> Vec<(i64, bool, bool, bool)> {
+            sqlx::query_as(
+                "SELECT root_folder_id, quality_profile_id = 9, EXISTS (SELECT 1 FROM artist_tags WHERE artist_id = a.id AND tag_id = 9), monitor_new
+                 FROM artists a ORDER BY id",
+            )
+            .fetch_all(&db)
+            .await
+            .unwrap()
+        };
+        settle_roots(&db, &[matched, tagged, without], None).await.unwrap();
+        assert_eq!(state().await, [(2, true, true, false), (2, true, true, false), (1, false, false, false)]);
+        settle_roots(&db, &[without], Some(2)).await.unwrap();
+        assert_eq!(state().await[2], (2, true, true, false));
     }
 
     #[sqlx::test]
@@ -4679,7 +4725,7 @@ mod slug_tests {
         .unwrap();
         sqlx::query("UPDATE artists SET monitor_new = true, metadata_profile_id = 8 WHERE id = $1").bind(a).execute(&db).await.unwrap();
         let post = async |monitor: &str, new: &str, quality: &str, metadata: &str| {
-            let profiles = Picked { quality_profile: quality.into(), metadata_profile: metadata.into() };
+            let profiles = Picked { quality_profile: quality.into(), metadata_profile: metadata.into(), ..Default::default() };
             let form = MonitorSelected { ids: format!("{b},{a}"), monitor: monitor.into(), monitor_new: new.into(), profiles };
             assert!(monitor_selected(User { username: "u".into() }, State(AppState { db: db.clone() }), Form(form)).await.is_ok());
         };

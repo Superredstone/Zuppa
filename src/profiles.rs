@@ -1,4 +1,4 @@
-//! Metadata profiles, which say what release types an artist's monitoring can pick, and the profile pickers of the dialogs.
+//! Metadata profiles, which say what release types an artist's monitoring can pick, and the pickers of the dialogs.
 use askama::Template;
 use axum::{
     Form, Router,
@@ -14,6 +14,7 @@ use crate::{
     auth::User,
     library::{SECONDARY_TYPES, TYPES, set_setting},
     render,
+    root_folders::Root,
 };
 
 pub fn routes() -> Router<AppState> {
@@ -23,45 +24,57 @@ pub fn routes() -> Router<AppState> {
 /// Id of the metadata profile new artists get; `default_metadata_profile()` in SQL reads it.
 const DEFAULT: &str = "monitor.profile";
 
-/// The profiles a dialog offers, as (id, name), and what it opens on for a new artist.
+/// The profiles a dialog offers, as (id, name), and the root folders with what it opens on for a new artist.
 pub struct Choices {
     pub quality: Vec<(i64, String)>,
     pub metadata: Vec<(i64, String)>,
-    pub default_quality: i64,
-    pub default_metadata: i64,
+    pub roots: Vec<Root>,
 }
 
 impl Choices {
     pub async fn load(db: &PgPool) -> sqlx::Result<Self> {
-        let (default_quality, default_metadata) =
-            sqlx::query_as("SELECT coalesce(default_quality_profile(), 0), default_metadata_profile()").fetch_one(db).await?;
         Ok(Self {
             quality: sqlx::query_as("SELECT id, name FROM quality_profiles ORDER BY id").fetch_all(db).await?,
             metadata: sqlx::query_as("SELECT id, name FROM metadata_profiles ORDER BY id").fetch_all(db).await?,
-            default_quality,
-            default_metadata,
+            roots: crate::root_folders::all(db).await?,
         })
     }
 }
 
-/// The profile fields of a form, as text because they are flattened into others; absent, empty or unknown keeps the artist's.
+/// The profile and root folder fields of a form, as text because they are flattened into others; absent, empty or unknown keeps the artist's.
 #[derive(Deserialize, Default, Clone)]
 pub struct Picked {
     #[serde(default)]
     pub quality_profile: String,
     #[serde(default)]
     pub metadata_profile: String,
+    #[serde(default)]
+    pub root_folder: String,
+    /// Checkbox: present only when ticked.
+    pub move_files: Option<String>,
 }
 
 impl Picked {
+    /// The root folder; None to keep it, or to find one for a new artist.
+    pub fn root(&self) -> Option<i64> {
+        self.root_folder.parse().ok()
+    }
+
+    /// Whether the user asked to see the preview that moves the files along.
+    pub fn moves(&self) -> bool {
+        self.move_files.is_some() && self.root().is_some()
+    }
+
     pub async fn save(&self, db: &mut sqlx::PgConnection, artist: i64) -> sqlx::Result<()> {
         sqlx::query(
             "UPDATE artists SET quality_profile_id = coalesce((SELECT id FROM quality_profiles WHERE id = $2), quality_profile_id),
-                    metadata_profile_id = coalesce((SELECT id FROM metadata_profiles WHERE id = $3), metadata_profile_id) WHERE id = $1",
+                    metadata_profile_id = coalesce((SELECT id FROM metadata_profiles WHERE id = $3), metadata_profile_id),
+                    root_folder_id = coalesce((SELECT id FROM root_folders WHERE id = $4), root_folder_id) WHERE id = $1",
         )
         .bind(artist)
         .bind(self.quality_profile.parse::<i64>().ok())
         .bind(self.metadata_profile.parse::<i64>().ok())
+        .bind(self.root())
         .execute(db)
         .await
         .map(drop)
@@ -173,7 +186,7 @@ mod tests {
         sqlx::raw_sql(
             "ALTER TABLE artists DROP COLUMN quality_profile_id, DROP COLUMN metadata_profile_id,
                  ADD COLUMN monitor_types TEXT[], ADD COLUMN exclude_secondary TEXT[];
-             DROP FUNCTION default_quality_profile; DROP FUNCTION default_metadata_profile; DROP TABLE metadata_profiles;
+             DROP FUNCTION default_quality_profile; DROP FUNCTION default_metadata_profile; DROP TABLE metadata_profiles CASCADE;
              INSERT INTO settings VALUES ('monitor.types', 'EP,Album'), ('monitor.exclude', '') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
              INSERT INTO settings SELECT 'search.profile', max(id) FROM quality_profiles ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
              INSERT INTO artists (mbid, name, sort_name, monitor_types, exclude_secondary) VALUES
