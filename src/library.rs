@@ -3385,12 +3385,26 @@ fn copy_over(from: &std::path::Path, to: &std::path::Path) -> anyhow::Result<()>
         copy.sync_all()?;
         anyhow::ensure!(same_content(from, &tmp)?, "the copy differs from the file");
         // Unlike a rename, fails when something took the name meanwhile.
-        std::fs::hard_link(&tmp, to)?;
+        match std::fs::hard_link(&tmp, to) {
+            // Some file systems have no hardlinks (exFAT, many network shares).
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => rename_new(&tmp, to)?,
+            r => r?,
+        }
         Ok(())
     })();
     let _ = std::fs::remove_file(&tmp);
     res?;
     std::fs::remove_file(from).with_context(|| format!("copied to {}, but deleting the original failed", to.display()))
+}
+
+/// Renames a file unless something, even a dangling symlink, has the new name.
+fn rename_new(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    match to.symlink_metadata() {
+        // shortcut: a file created between this check and the rename is overwritten, use renameat2(RENAME_NOREPLACE) if that matters.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::rename(from, to),
+        Err(e) => Err(e),
+        Ok(_) => Err(std::io::ErrorKind::AlreadyExists.into()),
+    }
 }
 
 fn same_content(a: &std::path::Path, b: &std::path::Path) -> std::io::Result<bool> {
@@ -4467,6 +4481,27 @@ mod slug_tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(refused && untouched && moved && differs);
         assert_eq!(left, 2, "no temporary file stays");
+    }
+
+    /// What `copy_over` uses where there are no hardlinks.
+    #[test]
+    fn rename_new_never_overwrites() {
+        let dir = std::env::temp_dir().join(format!("zuppa-rename-new-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, to, taken, dangling) = (dir.join("a"), dir.join("b"), dir.join("c"), dir.join("d"));
+        std::fs::write(&from, b"music").unwrap();
+        std::fs::write(&taken, b"other").unwrap();
+        std::os::unix::fs::symlink(dir.join("missing"), &dangling).unwrap();
+        let refused = [&taken, &dangling].map(|p| rename_new(&from, p).map_err(|e| e.kind()));
+        // The check itself fails: "c" is not a folder.
+        let unchecked = rename_new(&from, &taken.join("x")).map_err(|e| e.kind());
+        let untouched = std::fs::read(&from).unwrap() == b"music" && std::fs::read(&taken).unwrap() == b"other" && dangling.is_symlink();
+        rename_new(&from, &to).unwrap();
+        let moved = std::fs::read(&to).unwrap() == b"music" && !from.exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(refused, [Err(std::io::ErrorKind::AlreadyExists); 2]);
+        assert_eq!(unchecked, Err(std::io::ErrorKind::NotADirectory));
+        assert!(untouched && moved);
     }
 
     /// Files in a folder that can't be read keep their rows; deleted ones elsewhere don't, even in a folder with a similar name.
