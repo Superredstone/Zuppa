@@ -24,7 +24,7 @@
     <thead><tr><th>File</th><th>Tags</th><th>Match</th><th>Album</th></tr></thead>
     <tbody>
       {% for r in rows %}
-      <tr>
+      <tr id="file-{{ r.id }}"{% if let Some((folder, album)) = r.group() %} data-folder="{{ folder }}" data-album="{{ album }}"{% endif %}>
         <td class="text-break is-family-monospace is-size-7">{{ r.path }}</td>
         <td class="is-size-7">
           <div><strong>Artist</strong>: {% if let Some(v) = r.file_artist %}{{ v }}{% else %}<span class="has-text-grey">(none)</span>{% endif %}</div>
@@ -56,6 +56,7 @@
                 </div></div>
               </div>
               <div class="control"><button class="button is-small is-primary" name="action" value="accept"><span class="icon"><i class="fas fa-check"></i></span><span>Confirm</span></button></div>
+              {% if r.group().is_some() %}<div class="control is-hidden"><button type="button" class="button is-small confirm-all" title="Confirm every file here with the same folder and album tag" disabled hx-post="/library/review/{{ r.id }}{% if let Some(s) = scope %}{{ s.query }}{% endif %}" hx-vals='{"action": "accept_all"}' hx-confirm="Confirm all?" hx-disabled-elt="this"><span class="icon"><i class="fas fa-check-double"></i></span><span></span></button></div>{% endif %}
               <div class="control"><button class="button is-small" name="action" value="skip" formnovalidate><span class="icon"><i class="fas fa-ban"></i></span><span>Skip</span></button></div>
             </div>
             {% if r.artist_ids.is_empty() %}<p class="help">Artist not in Zuppa yet? <a href="/artists{% if let Some(v) = r.file_artist %}?q={{ v|urlencode }}{% endif %}">Add the artist</a> first, then come back.</p>{% endif %}
@@ -70,6 +71,20 @@
 <script>
 // Searchable album picker: the text box filters the file's own artists and htmx adds the other artists' albums below;
 // picking an item fills the hidden album field.
+// "Confirm all" counts the rows left with the same folder and album tag, and is hidden for a single one.
+const rows = document.querySelector('tbody');
+const countAll = () => {
+  const key = r => r.dataset.album && JSON.stringify([r.dataset.folder, r.dataset.album]), counts = {};
+  for (const r of rows?.children ?? []) counts[key(r)] = (counts[key(r)] ?? 0) + 1;
+  for (const b of document.querySelectorAll('.confirm-all')) {
+    const row = b.closest('tr'), form = b.closest('form'), n = counts[key(row)];
+    b.closest('.control').classList.toggle('is-hidden', n < 2);
+    b.lastElementChild.textContent = `Confirm all ${n}`;
+    b.disabled = !form.elements.album.value;
+    b.setAttribute('hx-confirm', `Confirm all ${n} files tagged “${row.dataset.album}” in ${row.dataset.folder} as ${form.elements.q.value}? No files are changed.`);
+  }
+};
+if (rows) new MutationObserver(countAll).observe(rows, { childList: true });
 for (const combo of document.querySelectorAll('.combo')) {
   const [hidden, input] = combo.querySelectorAll('input');
   const more = combo.querySelector('.combo-more'), empty = combo.querySelector('.combo-empty'), hint = combo.querySelector('.combo-hint');
@@ -79,7 +94,7 @@ for (const combo of document.querySelectorAll('.combo')) {
   const open = on => { combo.classList.toggle('is-active', on); input.setAttribute('aria-expanded', on); };
   const shown = () => items().filter(a => !a.classList.contains('is-hidden'));
   const mark = a => { items().forEach(i => i.classList.toggle('is-active', i === a)); a?.scrollIntoView({ block: 'nearest' }); };
-  const pick = a => { hidden.value = a.dataset.id; input.value = a.textContent; valid(); open(false); };
+  const pick = a => { hidden.value = a.dataset.id; input.value = a.textContent; valid(); countAll(); open(false); };
   const filter = q => {
     more.replaceChildren();
     for (const a of own) a.classList.toggle('is-hidden', !a.textContent.toLowerCase().includes(q));
@@ -92,7 +107,7 @@ for (const combo of document.querySelectorAll('.combo')) {
   const show = () => { filter(''); mark(own.find(a => a.dataset.id === hidden.value)); open(true); };
   input.addEventListener('focus', () => { input.select(); show(); });
   input.addEventListener('click', () => combo.classList.contains('is-active') || show());
-  input.addEventListener('input', () => { hidden.value = ''; valid(); filter(input.value.trim().toLowerCase()); open(true); });
+  input.addEventListener('input', () => { hidden.value = ''; valid(); countAll(); filter(input.value.trim().toLowerCase()); open(true); });
   input.addEventListener('keydown', e => {
     const list = shown(), i = list.findIndex(a => a.classList.contains('is-active'));
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); open(true); mark(list[Math.max(0, Math.min(list.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))]); }
@@ -106,5 +121,6 @@ for (const combo of document.querySelectorAll('.combo')) {
   });
   combo.addEventListener('mousedown', e => { const a = e.target.closest('[data-id]'); if (a) { e.preventDefault(); pick(a); } });
 }
+countAll();
 </script>
 {% endblock %}

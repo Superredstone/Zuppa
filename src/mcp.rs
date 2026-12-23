@@ -566,7 +566,7 @@ async fn upkeep_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, To
             if !library::in_review(db, file).await.map_err(sql)? {
                 return Err("This file isn't waiting for review.".into());
             }
-            if library::record_review(db, file, album).await.map_err(sql)? { Ok(json!("Saved.")) } else { Err("The file or album is gone.".into()) }
+            if library::record_review(db, &[file], album).await.map_err(sql)? { Ok(json!("Saved.")) } else { Err("The file or album is gone.".into()) }
         }
         _ => import_tool(s, name, args).await,
     }

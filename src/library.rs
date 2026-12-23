@@ -2857,6 +2857,20 @@ struct ReviewRow {
     match_confidence: Option<f32>,
 }
 
+impl ReviewRow {
+    /// Folder and album tag: files sharing both can be confirmed together. None without a tag, as loose songs aren't an album.
+    fn group(&self) -> Option<(&str, &str)> {
+        let folder = std::path::Path::new(&self.path).parent()?.to_str()?;
+        Some((folder, self.file_album.as_deref().filter(|a| !a.trim().is_empty())?))
+    }
+}
+
+/// The queued files that share the file's group, itself included.
+fn review_group(rows: &[ReviewRow], file: i64) -> Vec<i64> {
+    let group = rows.iter().find(|r| r.id == file).and_then(ReviewRow::group);
+    rows.iter().filter(|r| group.is_some() && r.group() == group).map(|r| r.id).collect()
+}
+
 #[derive(Template)]
 #[template(path = "library_review.html")]
 struct ReviewPage {
@@ -2997,23 +3011,23 @@ async fn other_albums(db: &PgPool, q: &str, not: &[i64]) -> Result<Vec<external:
 
 #[derive(Deserialize)]
 struct DecideForm {
-    /// "accept" (with `album`) or "skip".
+    /// "accept" (with `album`), "accept_all" (the same for the file's whole group) or "skip".
     action: String,
     /// Empty while no album is picked, which an `Option<i64>` would refuse.
     #[serde(default)]
     album: String,
 }
 
-/// Records a review decision: the file's album, or None to skip it. It survives rescans (see `match_files`) and
-/// touches no files. False if the file or album doesn't exist.
-pub(crate) async fn record_review(db: &PgPool, file: i64, album: Option<i64>) -> Result<bool, sqlx::Error> {
+/// Records a review decision: the files' album, or None to skip them. It survives rescans (see `match_files`) and
+/// touches no files. False if no such file or album exists.
+pub(crate) async fn record_review(db: &PgPool, files: &[i64], album: Option<i64>) -> Result<bool, sqlx::Error> {
     let done = match album {
         Some(rg) => {
             sqlx::query(
                 "UPDATE files SET manual_release_group_id = $2, release_group_id = $2, match_confidence = 1.0, ignored = false
-                 WHERE id = $1 AND EXISTS (SELECT 1 FROM release_groups WHERE id = $2)",
+                 WHERE id = ANY($1) AND EXISTS (SELECT 1 FROM release_groups WHERE id = $2)",
             )
-            .bind(file)
+            .bind(files)
             .bind(rg)
             .execute(db)
             .await?
@@ -3021,14 +3035,21 @@ pub(crate) async fn record_review(db: &PgPool, file: i64, album: Option<i64>) ->
         None => {
             sqlx::query(
                 "UPDATE files SET ignored = true, manual_release_group_id = NULL, release_group_id = NULL, match_confidence = NULL
-                 WHERE id = $1",
+                 WHERE id = ANY($1)",
             )
-            .bind(file)
+            .bind(files)
             .execute(db)
             .await?
         }
     };
-    Ok(done.rows_affected() == 1)
+    Ok(done.rows_affected() > 0)
+}
+
+/// Takes the other confirmed files off the page; the clicked row is swapped for what's left, nothing.
+#[derive(Template)]
+#[template(source = r#"{% for id in files %}<tr id="file-{{ id }}" hx-swap-oob="delete"></tr>{% endfor %}"#, ext = "html")]
+struct ReviewDone {
+    files: Vec<i64>,
 }
 
 async fn decide(
@@ -3036,11 +3057,19 @@ async fn decide(
     headers: axum::http::HeaderMap,
     State(s): State<AppState>,
     Path(id): Path<i64>,
+    Query(only): Query<Scope>,
     Form(f): Form<DecideForm>,
 ) -> Result<Response, AppError> {
     match (f.action.as_str(), f.album.parse().ok()) {
-        ("accept", Some(rg)) => record_review(&s.db, id, Some(rg)).await?,
-        ("skip", _) => record_review(&s.db, id, None).await?,
+        ("accept", Some(rg)) => record_review(&s.db, &[id], Some(rg)).await?,
+        ("accept_all", Some(rg)) => {
+            let files = review_group(&review_rows(&s.db, only).await?, id);
+            if !record_review(&s.db, &files, Some(rg)).await? {
+                return Ok((axum::http::StatusCode::CONFLICT, "Nothing was saved: these files or the album changed. Reload the page.").into_response());
+            }
+            return render(ReviewDone { files: files.into_iter().filter(|f| *f != id).collect() });
+        }
+        ("skip", _) => record_review(&s.db, &[id], None).await?,
         _ => return Ok((axum::http::StatusCode::BAD_REQUEST, "unknown action").into_response()),
     };
     if headers.contains_key("hx-request") {
@@ -4142,11 +4171,52 @@ mod slug_tests {
             )
             .await
             .unwrap();
-            decide(User { username: "t".into() }, Default::default(), State(AppState { db: db.clone() }), Path(id), form).await.ok().unwrap().status()
+            decide(User { username: "t".into() }, Default::default(), State(AppState { db: db.clone() }), Path(id), Query(Scope::default()), form)
+                .await
+                .ok()
+                .unwrap()
+                .status()
         };
         assert_eq!(send("album=&q=x&action=accept").await, 400);
         assert!(send("album=&q=x&action=skip").await.is_redirection());
         assert!(sqlx::query_scalar::<_, bool>("SELECT ignored FROM files").fetch_one(&db).await.unwrap());
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn confirming_an_album_keeps_to_its_folder_and_tag(db: PgPool) {
+        let (_, album) = add_album(&db, true, false, true).await;
+        let mut ids = Vec::new();
+        // Two of the album, one with another guess; then a subfolder, another tag, no tag twice and one confirmed before.
+        for (path, tag, confidence) in [
+            ("/m/a/1", Some("X"), None),
+            ("/m/a/2", Some("X"), None),
+            ("/m/a/3", Some("X"), Some(0.5f32)),
+            ("/m/a/b/4", Some("X"), None),
+            ("/m/a/5", Some("Y"), None),
+            ("/m/a/6", None, None),
+            ("/m/a/7", Some(" "), None),
+            ("/m/a/8", Some("X"), Some(1.0)),
+        ] {
+            let sql = "INSERT INTO files (path, size, format, album, match_confidence, release_group_id)
+                       VALUES ($1, 1, 'mp3', $2, $3, CASE WHEN $3::real IS NOT NULL THEN $4 END) RETURNING id";
+            ids.push(sqlx::query_scalar::<_, i64>(sql).bind(path).bind(tag).bind(confidence).bind(album).fetch_one(&db).await.unwrap());
+        }
+        let send = async |id: i64, album: i64, only: Scope| {
+            let form = Form(DecideForm { action: "accept_all".into(), album: album.to_string() });
+            let res = decide(User { username: "t".into() }, Default::default(), State(AppState { db: db.clone() }), Path(id), Query(only), form).await;
+            res.ok().unwrap().status()
+        };
+        let pinned =
+            async || sqlx::query_scalar::<_, i64>("SELECT id FROM files WHERE manual_release_group_id IS NOT NULL ORDER BY id").fetch_all(&db).await.unwrap();
+        // No such album, no tag, or outside the page's filter: nothing is saved.
+        assert_eq!(send(ids[0], album + 1, Scope::default()).await, 409);
+        assert_eq!(send(ids[5], album, Scope::default()).await, 409);
+        assert_eq!(send(ids[6], album, Scope::default()).await, 409);
+        assert_eq!(send(ids[0], album, Scope { album: Some(album), ..Default::default() }).await, 409);
+        assert_eq!(pinned().await, [] as [i64; 0]);
+        assert_eq!(send(ids[0], album, Scope::default()).await, 200);
+        assert_eq!(pinned().await, ids[..3]);
     }
 
     #[test]
