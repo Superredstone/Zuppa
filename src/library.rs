@@ -4398,6 +4398,11 @@ mod slug_tests {
         };
         settle_roots(&db, &[matched, tagged, without], None).await.unwrap();
         assert_eq!(state().await, [(2, true, true, false), (2, true, true, false), (1, false, false, false)]);
+        // The add dialog sends no profile unless one is picked.
+        set_monitoring(&db, matched, "all", false, &Picked::default()).await.unwrap();
+        assert!(state().await[0].1);
+        set_monitoring(&db, matched, "all", false, &Picked { quality_profile: "1".into(), ..Default::default() }).await.unwrap();
+        assert!(!state().await[0].1, "an explicit pick wins");
         settle_roots(&db, &[without], Some(2)).await.unwrap();
         assert_eq!(state().await[2], (2, true, true, false));
     }
