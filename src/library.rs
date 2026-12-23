@@ -2610,12 +2610,17 @@ fn first_uuid(v: Option<String>) -> Option<Uuid> {
 }
 
 /// Scans every root folder: (files found, why folders were skipped). One that fails keeps its rows and doesn't
-/// stop the others; an error only when all fail.
+/// stop the others; an error only when all fail. One removed meanwhile doesn't count.
 async fn scan_all(db: &PgPool) -> anyhow::Result<(usize, Vec<String>)> {
     let roots: Vec<(i64, String)> = sqlx::query_as("SELECT id, path FROM root_folders ORDER BY id").fetch_all(db).await?;
-    let (mut found, mut failed) = (0, Vec::new());
+    let (mut found, mut failed, mut left) = (0, Vec::new(), 0);
     for (id, path) in &roots {
-        match scan(db, *id, path.into()).await {
+        let scanned = scan(db, *id, path.into()).await;
+        if !sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM root_folders WHERE id = $1)").bind(id).fetch_one(db).await? {
+            continue;
+        }
+        left += 1;
+        match scanned {
             Ok(n) => found += n,
             Err(e) if roots.len() == 1 => return Err(e),
             Err(e) => {
@@ -2624,13 +2629,13 @@ async fn scan_all(db: &PgPool) -> anyhow::Result<(usize, Vec<String>)> {
             }
         }
     }
-    anyhow::ensure!(failed.len() < roots.len(), "{}", failed.join("; "));
+    anyhow::ensure!(failed.len() < left, "{}", failed.join("; "));
     Ok((found, failed))
 }
 
 /// Syncs the `files` table with the audio files and their tags under `root`, the folder of root folder `id`.
 /// Fails when there are none but some were known, as when the drive isn't mounted: deleting the rows would lose
-/// the user's review decisions.
+/// the user's review decisions. Saves nothing when the root folder was removed meanwhile.
 // shortcut: re-reads every file's tags on each scan; skip files whose size/mtime are unchanged once libraries get large.
 async fn scan(db: &PgPool, id: i64, root: std::path::PathBuf) -> anyhow::Result<usize> {
     let started: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT now()").fetch_one(db).await?;
@@ -2683,6 +2688,10 @@ async fn scan(db: &PgPool, id: i64, root: std::path::PathBuf) -> anyhow::Result<
         dtotal.push(t.disc_total);
     }
     let mut tx = db.begin().await?;
+    // Locked, so that the folder isn't removed before its files are saved.
+    if sqlx::query("SELECT 1 FROM root_folders WHERE id = $1 FOR SHARE").bind(id).fetch_optional(&mut *tx).await?.is_none() {
+        return Ok(0);
+    }
     sqlx::query(
         "INSERT INTO files (path, size, format, artist, album_artist, album, title, track, disc, year, mb_recording_id, mb_release_group_id, mb_artist_id, bitrate, bit_depth, track_total, disc_total)
          SELECT * FROM UNNEST($1::text[], $2::bigint[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[],
@@ -4392,6 +4401,33 @@ mod slug_tests {
         assert_eq!(after_missing, after_empty);
         assert!(none.is_err());
         assert_eq!(paths(&db).await, after_empty);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn a_root_folder_removed_during_a_scan_stays_forgotten(db: PgPool) {
+        let roots = two_roots(&db, "removed").await;
+        let seen = roots[0].join("seen.mp3");
+        std::fs::write(&seen, b"x").unwrap();
+        std::fs::write(roots[1].join("late.mp3"), b"x").unwrap();
+        crate::root_folders::remove(&db, 2).await.unwrap();
+        let late = scan(&db, 2, roots[1].clone()).await;
+        let after_late = paths(&db).await;
+        // Removed, along with its directory, while the first folder is scanned.
+        sqlx::raw_sql(
+            "INSERT INTO root_folders (id, name, path) VALUES (2, 'Two', '/nonexistent');
+             CREATE FUNCTION remove_two() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN DELETE FROM root_folders WHERE id = 2; RETURN NULL; END';
+             CREATE TRIGGER remove_two AFTER INSERT ON files EXECUTE FUNCTION remove_two()",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let all = scan_all(&db).await;
+        std::fs::remove_dir_all(roots[0].parent().unwrap()).unwrap();
+        assert_eq!(after_late, [""; 0]);
+        assert_eq!(late.unwrap(), 0);
+        assert_eq!(all.unwrap(), (1, vec![]));
+        assert_eq!(paths(&db).await, [seen.to_str().unwrap()]);
     }
 
     #[sqlx::test]
