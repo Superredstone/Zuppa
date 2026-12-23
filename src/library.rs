@@ -1811,24 +1811,35 @@ pub(crate) async fn send(db: &PgPool, album_id: i64, title: &str, link: &str) ->
     Err(crate::sources::Outside(errors.join("; ")).into())
 }
 
-/// Tracklist from `tracks`, fetched from MusicBrainz and stored on first use.
+/// Tracklist from `tracks`, fetched from the metadata source and stored when there is none or it is outdated.
 pub(crate) async fn cached_tracklist(db: &PgPool, id: i64, mbid: &str) -> anyhow::Result<Vec<mb::Track>> {
     let q = "SELECT disc, position, title, recording_id, length_ms, format FROM tracks WHERE release_group_id = $1 ORDER BY disc, position";
     let fetched: bool = sqlx::query_scalar("SELECT tracks_fetched FROM release_groups WHERE id = $1").bind(id).fetch_one(db).await?;
-    if fetched {
-        return Ok(sqlx::query_as(q).bind(id).fetch_all(db).await?);
-    }
-    let tracks = metadata::tracklist(db, mbid).await?;
-    if tracks.is_empty() {
-        // Songs typed before the album became official stay until the source has its own; asked again next time.
-        let typed: Vec<mb::Track> = sqlx::query_as(q).bind(id).fetch_all(db).await?;
-        if !typed.is_empty() {
-            return Ok(typed);
+    if !fetched {
+        // What is stored (outdated, or typed before the album became official) stays until the source has a tracklist; asked again next time.
+        let stored: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM tracks WHERE release_group_id = $1)").bind(id).fetch_one(db).await?;
+        match metadata::tracklist(db, mbid).await {
+            Ok(tracks) if tracks.is_empty() && stored => {}
+            Ok(tracks) => store_tracklist(db, id, &tracks).await?,
+            Err(e) if stored => tracing::warn!("Could not refetch the tracklist of {mbid}, keeping the stored one: {e:#}"),
+            Err(e) => return Err(e),
         }
     }
+    Ok(sqlx::query_as(q).bind(id).fetch_all(db).await?)
+}
+
+/// Replaces the album's stored tracklist. Songs the user added next to official ones stay; if all were typed
+/// (the album was custom until now), the official tracklist takes their place.
+async fn store_tracklist(db: &PgPool, id: i64, tracks: &[mb::Track]) -> sqlx::Result<()> {
     let mut tx = db.begin().await?;
-    sqlx::query("DELETE FROM tracks WHERE release_group_id = $1").bind(id).execute(&mut *tx).await?;
-    for t in &tracks {
+    sqlx::query(
+        "DELETE FROM tracks WHERE release_group_id = $1 AND (NOT custom OR NOT EXISTS
+             (SELECT 1 FROM tracks o WHERE o.release_group_id = $1 AND NOT o.custom))",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    for t in tracks {
         sqlx::query("INSERT INTO tracks VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING")
             .bind(id)
             .bind(t.disc)
@@ -1841,8 +1852,7 @@ pub(crate) async fn cached_tracklist(db: &PgPool, id: i64, mbid: &str) -> anyhow
             .await?;
     }
     sqlx::query("UPDATE release_groups SET tracks_fetched = true WHERE id = $1").bind(id).execute(&mut *tx).await?;
-    tx.commit().await?;
-    Ok(tracks)
+    tx.commit().await
 }
 
 #[derive(Deserialize)]
@@ -3554,5 +3564,66 @@ mod slug_tests {
         assert_eq!(slug_id("42-pink-floyd"), Some(42));
         assert_eq!(slug_id("42"), Some(42));
         assert_eq!(slug_id("pink-floyd"), None);
+    }
+
+    /// Artist and album ids of a new artist and album; `custom` applies to both.
+    async fn add_album(db: &PgPool, monitored: bool, custom: bool, fetched: bool) -> (i64, i64) {
+        let artist: i64 = sqlx::query_scalar("INSERT INTO artists (mbid, name, sort_name, custom, refreshed_at) VALUES ($1, 'A', 'A', $2, now()) RETURNING id")
+            .bind(Uuid::new_v4()).bind(custom).fetch_one(db).await.unwrap();
+        let album = sqlx::query_scalar(
+            "INSERT INTO release_groups (mbid, artist_id, title, monitored, custom, tracks_fetched) VALUES ($1, $2, 'B', $3, $4, $5) RETURNING id",
+        )
+        .bind(Uuid::new_v4()).bind(artist).bind(monitored).bind(custom).bind(fetched).fetch_one(db).await.unwrap();
+        (artist, album)
+    }
+
+    async fn add_track(db: &PgPool, album: i64, position: i32, title: &str, custom: bool) {
+        sqlx::query("INSERT INTO tracks (release_group_id, disc, position, title, recording_id, custom) VALUES ($1, 1, $2, $3, '', $4)")
+            .bind(album).bind(position).bind(title).bind(custom).execute(db).await.unwrap();
+    }
+
+    async fn titles(db: &PgPool, album: i64) -> Vec<String> {
+        sqlx::query_scalar("SELECT title FROM tracks WHERE release_group_id = $1 ORDER BY disc, position").bind(album).fetch_all(db).await.unwrap()
+    }
+
+    fn vinyl_track(title: &str) -> mb::Track {
+        mb::Track { disc: 1, position: 1, title: title.into(), recording_id: "r".into(), length_ms: None, format: Some("12\" Vinyl".into()) }
+    }
+
+    async fn fetched(db: &PgPool, album: i64) -> bool {
+        sqlx::query_scalar("SELECT tracks_fetched FROM release_groups WHERE id = $1").bind(album).fetch_one(db).await.unwrap()
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn refetch_keeps_custom_songs(db: PgPool) {
+        let (_, id) = add_album(&db, true, false, false).await;
+        add_track(&db, id, 1, "Old", false).await;
+        add_track(&db, id, 2, "Mine", true).await;
+        store_tracklist(&db, id, &[vinyl_track("New")]).await.unwrap();
+        assert_eq!(titles(&db, id).await, ["New", "Mine"]);
+        let format: Option<String> = sqlx::query_scalar("SELECT format FROM tracks WHERE release_group_id = $1 AND position = 1").bind(id).fetch_one(&db).await.unwrap();
+        assert_eq!(format.as_deref(), Some("12\" Vinyl"));
+        assert!(fetched(&db, id).await);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn first_tracklist_replaces_typed_songs(db: PgPool) {
+        let (_, id) = add_album(&db, true, false, false).await;
+        add_track(&db, id, 1, "Typed", true).await;
+        store_tracklist(&db, id, &[vinyl_track("Official")]).await.unwrap();
+        assert_eq!(titles(&db, id).await, ["Official"]);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn failed_fetch_keeps_tracklist(db: PgPool) {
+        let (_, id) = add_album(&db, true, false, false).await;
+        add_track(&db, id, 1, "Old", false).await;
+        // Not an MBID, so the request fails online and offline.
+        let tracks = cached_tracklist(&db, id, "not-an-mbid").await.unwrap();
+        assert_eq!(tracks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Old"]);
+        assert!(!fetched(&db, id).await);
     }
 }
