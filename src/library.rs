@@ -16,6 +16,7 @@ use crate::{
     auth::User,
     external,
     metadata::{self, acoustid, musicbrainz as mb, skyhook},
+    profiles::{Choices, Picked},
     render,
 };
 
@@ -143,8 +144,7 @@ struct ArtistsPage {
     album_search: bool,
     error: Option<String>,
     source: &'static str,
-    default_types: String,
-    default_exclude: String,
+    profiles: Choices,
 }
 
 impl ArtistsPage {
@@ -209,7 +209,6 @@ async fn artists(user: User, State(s): State<AppState>, Query(sq): Query<SearchQ
             error = Some(format!("{e:#}"));
         }
     }
-    let (default_types, default_exclude) = default_filter(&s.db).await?;
     let chips = chips(&[("monitored", "Monitored"), ("unmonitored", "Not monitored"), ("missing", "Missing albums")], artists.iter().map(ArtistRow::cats));
     let tags = crate::tags::choices(&s.db, &[]).await?;
     render(ArtistsPage {
@@ -224,8 +223,7 @@ async fn artists(user: User, State(s): State<AppState>, Query(sq): Query<SearchQ
         album_search,
         error,
         source: metadata::source_name(&s.db).await?,
-        default_types,
-        default_exclude,
+        profiles: Choices::load(&s.db).await?,
     })
 }
 
@@ -237,7 +235,7 @@ struct AddForm {
     /// Checkbox: present only when ticked.
     monitor_new: Option<String>,
     #[serde(flatten)]
-    filter: FilterForm,
+    profiles: Picked,
 }
 
 /// Name and albums come from MusicBrainz, not the form.
@@ -684,18 +682,18 @@ async fn keep_image(db: &PgPool, key: String, url: &str) -> anyhow::Result<()> {
 }
 
 async fn add_artist(_: User, State(s): State<AppState>, Form(f): Form<AddForm>) -> Result<Response, AppError> {
-    let (id, _) = add_official_artist(&s.db, f.mbid, &f.monitor, f.monitor_new.is_some(), f.filter.parse()).await?;
+    let (id, _) = add_official_artist(&s.db, f.mbid, &f.monitor, f.monitor_new.is_some(), &f.profiles).await?;
     Ok(Redirect::to(&format!("/artists/{id}")).into_response())
 }
 
 /// Adds an artist from the metadata source; true if it wasn't there yet.
-pub(crate) async fn add_official_artist(db: &PgPool, mbid: Uuid, monitor: &str, monitor_new: bool, filter: Filter) -> anyhow::Result<(i64, bool)> {
+pub(crate) async fn add_official_artist(db: &PgPool, mbid: Uuid, monitor: &str, monitor_new: bool, profiles: &Picked) -> anyhow::Result<(i64, bool)> {
     let (id, new) = insert_artist(db, mbid).await?;
     match_files(db).await?;
     // Re-adding an artist already there keeps the monitoring chosen before.
     if new {
         settle_roots(db, &[id]).await?;
-        set_monitoring(db, id, monitor, monitor_new, filter).await?;
+        set_monitoring(db, id, monitor, monitor_new, profiles).await?;
     }
     Ok((id, new))
 }
@@ -764,94 +762,42 @@ struct MonitorForm {
     monitor: String,
     monitor_new: Option<String>,
     #[serde(flatten)]
-    filter: FilterForm,
-}
-
-/// The dialog's type filter: `filter` is "default" (follow the settings) or "own" (use `types`/`exclude`,
-/// comma-joined); absent or empty keeps the artist's.
-#[derive(Deserialize)]
-struct FilterForm {
-    filter: Option<String>,
-    #[serde(default)]
-    types: String,
-    #[serde(default)]
-    exclude: String,
-}
-
-/// None keeps the artist's filter, Some(None) follows the default, Some(Some(..)) sets its own.
-pub(crate) type Filter = Option<Option<(Vec<String>, Vec<String>)>>;
-
-impl FilterForm {
-    fn parse(&self) -> Filter {
-        match self.filter.as_deref()? {
-            "own" => Some(Some((known(&self.types, TYPES), known(&self.exclude, SECONDARY_TYPES)))),
-            "default" => Some(None),
-            _ => None,
-        }
-    }
+    profiles: Picked,
 }
 
 pub(crate) const TYPES: &[&str] = &["Album", "EP", "Single"];
 pub(crate) const SECONDARY_TYPES: &[&str] =
     &["Live", "Compilation", "Soundtrack", "Remix", "DJ-mix", "Demo", "Interview", "Spokenword", "Audiobook", "Mixtape/Street"];
-pub(crate) const DEFAULT_TYPES: &str = "monitor.types";
-pub(crate) const DEFAULT_EXCLUDE: &str = "monitor.exclude";
-
-/// "Album,EP,bogus" → ["Album", "EP"]: only names from `allowed` reach the database.
-pub(crate) fn known(s: &str, allowed: &[&str]) -> Vec<String> {
-    s.split(',').filter(|t| allowed.contains(t)).map(str::to_owned).collect()
-}
-
-/// The global filter as comma-joined (types, exclude); unset = Album, EP, Single and nothing skipped.
-pub(crate) async fn default_filter(db: &PgPool) -> anyhow::Result<(String, String)> {
-    Ok((setting(db, DEFAULT_TYPES).await?.unwrap_or_else(|| TYPES.join(",")), setting(db, DEFAULT_EXCLUDE).await?.unwrap_or_default()))
-}
-
-/// SQL: whether album types `$t`/`$s` pass artist `a`'s filter: its own, else the settings, else Album, EP, Single.
+/// SQL: whether album types `$t`/`$s` pass artist `a`'s metadata profile.
 /// A macro so queries stay `&'static str` (sqlx refuses runtime-built SQL).
 macro_rules! type_ok {
     ($t:literal, $s:literal) => {
-        concat!(
-            "(",
-            $t,
-            " = ANY(COALESCE(a.monitor_types, string_to_array((SELECT value FROM settings WHERE key = 'monitor.types'), ','), '{Album,EP,Single}'))",
-            " AND NOT ",
-            $s,
-            " && COALESCE(a.exclude_secondary, string_to_array((SELECT value FROM settings WHERE key = 'monitor.exclude'), ','), '{}'))"
-        )
+        concat!("EXISTS (SELECT 1 FROM metadata_profiles m WHERE m.id = a.metadata_profile_id AND ", $t, " = ANY(m.types) AND NOT ", $s, " && m.exclude)")
     };
 }
 
 /// Re-applies a monitoring option to the artist's albums and sets whether new albums come in monitored.
 async fn monitor_artist(_: User, State(s): State<AppState>, Path(id): Path<i64>, Form(f): Form<MonitorForm>) -> Result<Response, AppError> {
-    set_monitoring(&s.db, id, &f.monitor, f.monitor_new.is_some(), f.filter.parse()).await?;
+    set_monitoring(&s.db, id, &f.monitor, f.monitor_new.is_some(), &f.profiles).await?;
     Ok(Redirect::to(&format!("/artists/{id}")).into_response())
 }
 
 /// Monitors the artist's albums picked by `option` (see `pick_monitored`), unmonitors the rest
-/// (an empty or unknown option leaves albums as they are), and sets `monitor_new` and the type filter
-/// (`None` keeps the saved one). Albums failing the type filter are never picked.
-pub(crate) async fn set_monitoring(db: &PgPool, artist: i64, option: &str, monitor_new: bool, filter: Filter) -> anyhow::Result<()> {
+/// (an empty or unknown option leaves albums as they are), and sets `monitor_new` and the picked
+/// profiles. Albums the metadata profile leaves out are never picked.
+pub(crate) async fn set_monitoring(db: &PgPool, artist: i64, option: &str, monitor_new: bool, profiles: &Picked) -> anyhow::Result<()> {
     let mut tx = db.begin().await?;
-    apply_monitoring(&mut tx, artist, option, Some(monitor_new), filter).await?;
+    apply_monitoring(&mut tx, artist, option, Some(monitor_new), profiles).await?;
     tx.commit().await?;
     Ok(())
 }
 
 /// `set_monitoring` inside a transaction; a `monitor_new` of None keeps the saved one too.
-async fn apply_monitoring(tx: &mut sqlx::PgConnection, artist: i64, option: &str, monitor_new: Option<bool>, filter: Filter) -> anyhow::Result<()> {
+async fn apply_monitoring(tx: &mut sqlx::PgConnection, artist: i64, option: &str, monitor_new: Option<bool>, profiles: &Picked) -> anyhow::Result<()> {
     if let Some(new) = monitor_new {
         sqlx::query("UPDATE artists SET monitor_new = $2 WHERE id = $1").bind(artist).bind(new).execute(&mut *tx).await?;
     }
-    if let Some(own) = filter {
-        let (types, exclude) = own.unzip();
-        sqlx::query("UPDATE artists SET monitor_types = $2, exclude_secondary = $3 WHERE id = $1")
-            .bind(artist)
-            .bind(types)
-            .bind(exclude)
-            .execute(&mut *tx)
-            .await?;
-    }
+    profiles.save(&mut *tx, artist).await?;
     if MONITOR_OPTIONS.contains(&option) {
         let albums = pickable_albums(&mut *tx, artist).await?;
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
@@ -879,14 +825,14 @@ struct MonitorSelected {
     /// "true" or "false"; empty keeps each artist's.
     monitor_new: String,
     #[serde(flatten)]
-    filter: FilterForm,
+    profiles: Picked,
 }
 
 /// Changes the monitoring of several artists, all or none.
 async fn monitor_selected(_: User, State(s): State<AppState>, Form(f): Form<MonitorSelected>) -> Result<Response, AppError> {
     let mut tx = s.db.begin().await?;
     for id in id_list(&f.ids) {
-        apply_monitoring(&mut tx, id, &f.monitor, f.monitor_new.parse().ok(), f.filter.parse()).await?;
+        apply_monitoring(&mut tx, id, &f.monitor, f.monitor_new.parse().ok(), &f.profiles).await?;
     }
     tx.commit().await?;
     crate::custom::answer(Ok("/artists".into()))
@@ -897,7 +843,7 @@ pub(crate) const MONITOR_OPTIONS: &[&str] = &["all", "future", "missing", "exist
 /// (id, primary type, first release date, has files)
 type Album = (i64, String, String, bool);
 
-/// The artist's albums passing its type filter: the ones a monitoring option can pick.
+/// The artist's albums its metadata profile allows: the ones a monitoring option can pick.
 async fn pickable_albums(db: impl sqlx::PgExecutor<'_>, artist: i64) -> Result<Vec<Album>, sqlx::Error> {
     sqlx::query_as(concat!(
         "SELECT r.id, r.primary_type, r.first_release_date,
@@ -1057,7 +1003,7 @@ pub(crate) async fn refresh(db: &PgPool, mbid: Uuid) -> anyhow::Result<(i64, u64
         keep.push(gid);
         adopt_custom(&mut tx, id, gid, &g.title, g.primary_type.as_deref().unwrap_or_default(), &g.first_release_date).await?;
         // xmax = 0 only on a fresh insert. A group already held by another artist is left alone.
-        // A new album comes in monitored when the artist has monitor_new on and the album passes its type filter.
+        // A new album comes in monitored when the artist has monitor_new on and its metadata profile allows the album.
         let inserted: Option<bool> = sqlx::query_scalar(concat!(
             "INSERT INTO release_groups (mbid, artist_id, title, primary_type, first_release_date, secondary_types, monitored)
              VALUES ($1, $2, $3, $4, $5, $6, (SELECT a.monitor_new AND ",
@@ -1368,12 +1314,9 @@ struct ArtistPage {
     monitor_new: bool,
     /// Option the monitor dialog opens on (see `current_option`).
     monitor_option: &'static str,
-    /// Comma-joined for the monitor dialog; empty `monitor_types` and false `own_filter` = follows the default.
-    own_filter: bool,
-    monitor_types: String,
-    exclude_secondary: String,
-    default_types: String,
-    default_exclude: String,
+    quality_profile: i64,
+    metadata_profile: i64,
+    profiles: Choices,
     monitored: usize,
     /// Files waiting in the review queue.
     to_review: usize,
@@ -1471,10 +1414,9 @@ pub(crate) async fn refresh_one(db: &PgPool, id: i64) -> anyhow::Result<Option<(
 
 async fn artist(user: User, State(s): State<AppState>, Path(id): Path<String>, Query(refreshed): Query<Refreshed>) -> Result<Response, AppError> {
     let Some(id) = slug_id(&id) else { return Ok(Redirect::to("/artists").into_response()) };
-    let Some((mbid, name, custom, disambiguation, monitor_new, own_filter, monitor_types, exclude_secondary)) =
-        sqlx::query_as::<_, (String, String, bool, String, bool, bool, String, String)>(
-            "SELECT mbid::text, name, custom, disambiguation, monitor_new, monitor_types IS NOT NULL,
-                    COALESCE(array_to_string(monitor_types, ','), ''), COALESCE(array_to_string(exclude_secondary, ','), '')
+    let Some((mbid, name, custom, disambiguation, monitor_new, quality_profile, metadata_profile)) =
+        sqlx::query_as::<_, (String, String, bool, String, bool, i64, i64)>(
+            "SELECT mbid::text, name, custom, disambiguation, monitor_new, coalesce(quality_profile_id, 0), metadata_profile_id
              FROM artists WHERE id = $1",
         )
         .bind(id)
@@ -1494,7 +1436,6 @@ async fn artist(user: User, State(s): State<AppState>, Path(id): Path<String>, Q
     let monitored: Vec<i64> = albums.iter().filter(|a| a.monitored).map(|a| a.id).collect();
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let monitor_option = current_option(&monitored, &pickable_albums(&s.db, id).await?, &today);
-    let (default_types, default_exclude) = default_filter(&s.db).await?;
     let cats: Vec<String> = albums.iter().map(|a| a.cats(&today)).collect();
     let chips = chips(
         &[("monitored", "Monitored"), ("unmonitored", "Not monitored"), ("files", "Have files"), ("missing", "Missing")],
@@ -1520,11 +1461,9 @@ async fn artist(user: User, State(s): State<AppState>, Path(id): Path<String>, Q
         refreshed,
         monitor_new,
         monitor_option,
-        own_filter,
-        monitor_types,
-        exclude_secondary,
-        default_types,
-        default_exclude,
+        quality_profile,
+        metadata_profile,
+        profiles: Choices::load(&s.db).await?,
         monitored: monitored.len(),
         to_review,
         has_files,
@@ -1830,7 +1769,7 @@ async fn search_source(_: User, State(s): State<AppState>, Path(id): Path<i64>, 
         });
     };
     let (label, found) = source.search(&format!("{artist} {album}")).await;
-    let formats = crate::settings::active_quality(&s.db).await?;
+    let formats = crate::settings::album_quality(&s.db, id).await?;
     let (results, error) = match found {
         Ok(f) => (f.into_iter().map(|r| (crate::sources::torznab::score(&r, &artist, &album, &formats), r)).collect(), None),
         Err(e) => (vec![], Some(format!("{e:#}"))),
@@ -1850,7 +1789,7 @@ pub(crate) async fn search_album(db: &PgPool, id: i64) -> anyhow::Result<(Vec<(R
         jobs.spawn(async move { source.search(&query).await });
     }
     let mut results = vec![];
-    let formats = crate::settings::active_quality(db).await?;
+    let formats = crate::settings::album_quality(db, id).await?;
     collect(&mut jobs, &mut results, &mut errors, &artist, &album, &formats).await?;
     Ok((results, errors))
 }
@@ -3021,8 +2960,7 @@ struct ReviewPage {
     /// (artist id, release group id, "title (year)") for the album pickers.
     albums: Vec<(i64, i64, String)>,
     scope: Option<ScopeView>,
-    default_types: String,
-    default_exclude: String,
+    profiles: Choices,
 }
 
 /// Files whose match is unsure or missing, waiting for a decision. An artist's include the unmatched ones credited to them.
@@ -3121,8 +3059,7 @@ async fn review(user: User, State(s): State<AppState>, Query(only): Query<Scope>
     .bind(&artist_ids)
     .fetch_all(&s.db)
     .await?;
-    let (default_types, default_exclude) = default_filter(&s.db).await?;
-    render(ReviewPage { user: Some(user), rows, artists, albums, scope, default_types, default_exclude })
+    render(ReviewPage { user: Some(user), rows, artists, albums, scope, profiles: Choices::load(&s.db).await? })
 }
 
 #[derive(Template)]
@@ -3167,7 +3104,7 @@ async fn review_add_artist(
     Query(t): Query<ReviewTag>,
     Form(f): Form<AddForm>,
 ) -> Result<Response, AppError> {
-    add_official_artist(&s.db, f.mbid, &f.monitor, f.monitor_new.is_some(), f.filter.parse()).await?;
+    add_official_artist(&s.db, f.mbid, &f.monitor, f.monitor_new.is_some(), &f.profiles).await?;
     // The official name may differ from the tag, which would keep it suggested (see `bulk_add`).
     sqlx::query("INSERT INTO ignored_artist_names SELECT norm_name($1) WHERE norm_name($1) <> '' ON CONFLICT DO NOTHING").bind(&t.tag).execute(&s.db).await?;
     let query = scope_view(&s.db, &only).await?.map(|v| v.query).unwrap_or_default();
@@ -3628,7 +3565,7 @@ pub(crate) mod tests {
         assert_eq!(c(&[1, 3]), "existing");
         assert_eq!(c(&[1]), "first");
         assert_eq!(c(&[3]), "latest");
-        // Picked by hand, or a monitored album (9) the type filter leaves out.
+        // Picked by hand, or a monitored album (9) the metadata profile leaves out.
         assert_eq!(c(&[1, 2]), "");
         assert_eq!(c(&[1, 2, 3, 4, 9]), "");
     }
@@ -4686,8 +4623,7 @@ mod slug_tests {
         // Already added, so nothing is fetched and its monitoring stays.
         let (artist, album) = add_album(&db, false, false, true).await;
         let mbid: Uuid = sqlx::query_scalar("SELECT mbid FROM artists WHERE id = $1").bind(artist).fetch_one(&db).await.unwrap();
-        let form =
-            AddForm { mbid, monitor: "all".into(), monitor_new: None, filter: FilterForm { filter: None, types: String::new(), exclude: String::new() } };
+        let form = AddForm { mbid, monitor: "all".into(), monitor_new: None, profiles: Picked::default() };
         let only = Scope { artist: Some(artist), ..Default::default() };
         let state = State(AppState { db: db.clone() });
         let res =
@@ -4734,34 +4670,40 @@ mod slug_tests {
         let (b, _) = add_album(&db, false, false, true).await;
         let (other, _) = add_album(&db, false, false, true).await;
         sqlx::query("UPDATE release_groups SET primary_type = 'Album'").execute(&db).await.unwrap();
-        sqlx::query("UPDATE artists SET monitor_new = true, monitor_types = '{Album}', exclude_secondary = '{}' WHERE id = $1")
-            .bind(a)
-            .execute(&db)
-            .await
-            .unwrap();
-        let post = async |monitor: &str, new: &str, filter: &str| {
-            let filter = FilterForm { filter: Some(filter.into()), types: "Album,EP".into(), exclude: String::new() };
-            let form = MonitorSelected { ids: format!("{b},{a}"), monitor: monitor.into(), monitor_new: new.into(), filter };
+        sqlx::raw_sql(
+            "INSERT INTO metadata_profiles (id, name, types, exclude) VALUES (8, 'Albums', '{Album}', '{}'), (9, 'Nothing', '{}', '{}');
+             INSERT INTO quality_profiles (id, name) VALUES (9, 'Other');",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE artists SET monitor_new = true, metadata_profile_id = 8 WHERE id = $1").bind(a).execute(&db).await.unwrap();
+        let post = async |monitor: &str, new: &str, quality: &str, metadata: &str| {
+            let profiles = Picked { quality_profile: quality.into(), metadata_profile: metadata.into() };
+            let form = MonitorSelected { ids: format!("{b},{a}"), monitor: monitor.into(), monitor_new: new.into(), profiles };
             assert!(monitor_selected(User { username: "u".into() }, State(AppState { db: db.clone() }), Form(form)).await.is_ok());
         };
-        let state = async |id: i64| -> (bool, Option<Vec<String>>, bool) {
+        // (monitor_new, quality profile, metadata profile, an album is monitored)
+        let state = async |id: i64| -> (bool, i64, i64, bool) {
             sqlx::query_as(
-                "SELECT monitor_new, monitor_types, (SELECT bool_or(monitored) FROM release_groups WHERE artist_id = a.id) FROM artists a WHERE id = $1",
+                "SELECT monitor_new, quality_profile_id, metadata_profile_id, (SELECT bool_or(monitored) FROM release_groups WHERE artist_id = a.id)
+                 FROM artists a WHERE id = $1",
             )
             .bind(id)
             .fetch_one(&db)
             .await
             .unwrap()
         };
-        let own = |types: &[&str]| Some(types.iter().map(|t| t.to_string()).collect::<Vec<_>>());
         let untouched = state(other).await;
-        let b_new = state(b).await.0;
-        post("all", "", "").await;
-        assert_eq!((state(a).await, state(b).await), ((true, own(&["Album"]), true), (b_new, None, true)));
-        post("", "false", "own").await;
-        assert_eq!((state(a).await, state(b).await), ((false, own(&["Album", "EP"]), true), (false, own(&["Album", "EP"]), true)));
-        post("none", "", "default").await;
-        assert_eq!((state(a).await, state(b).await), ((false, None, false), (false, None, false)));
+        let (new, quality, metadata, _) = untouched;
+        post("all", "", "", "").await;
+        assert_eq!((state(a).await, state(b).await), ((true, quality, 8, true), (new, quality, metadata, true)));
+        // Unknown profiles are kept out too.
+        post("", "false", "9", "999").await;
+        assert_eq!((state(a).await, state(b).await), ((false, 9, 8, true), (false, 9, metadata, true)));
+        // The new profile counts at once: it allows no album.
+        post("all", "", "", "9").await;
+        assert_eq!((state(a).await, state(b).await), ((false, 9, 9, false), (false, 9, 9, false)));
         assert_eq!(state(other).await, untouched);
     }
 

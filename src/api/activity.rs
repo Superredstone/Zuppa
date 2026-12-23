@@ -94,7 +94,7 @@ fn item(d: &DownloadRow, t: Option<&Torrent>, offline: bool, q: &Quality) -> Val
 /// Downloads in progress or waiting for the user, oldest first.
 async fn items(db: &PgPool) -> Result<Vec<Value>, Fail> {
     let (held, gone, errors) = downloads::tracked(db).await?;
-    let quality = crate::settings::active_quality(db).await?;
+    let quality = crate::settings::default_quality(db).await?;
     let rows = held.into_iter().filter_map(|(t, d)| Some((d?, Some(t)))).chain(gone.into_iter().map(|d| (d, None)));
     let mut rows: Vec<_> = rows.filter(|(d, _)| d.needs_check || ["downloading", "upgrade"].contains(&d.state.as_str())).collect();
     rows.sort_by_key(|(d, _)| d.id);
@@ -226,7 +226,7 @@ async fn events(db: &PgPool, q: &Q, artists: &[i64], since: Option<DateTime<Utc>
             .bind(page.2)
             .fetch_all(db)
             .await?;
-    let quality = crate::settings::active_quality(db).await?;
+    let quality = crate::settings::default_quality(db).await?;
     let mut records: Vec<Value> = rows
         .iter()
         .map(|e| {

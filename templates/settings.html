@@ -76,15 +76,7 @@
           <div class="control"><input class="input" style="width: 6rem" id="search-hours" name="search_hours" type="number" min="1" value="{{ search_hours }}" required></div>
           <div class="control"><span class="button is-static">hours</span></div>
         </div>
-        <p class="help"><a href="/settings/quality">Quality profiles</a> decide which formats searches pick.</p>
-      </section>
-      <section class="box">
-        <h2 class="title is-5"><span class="icon-text"><span class="icon has-text-primary"><i class="fas fa-compact-disc"></i></span><span>Release types</span></span></h2>
-        <div class="field" id="default-types">
-          {% include "type_filter.html" %}
-          <p class="help mt-3">Which albums to monitor, unless an artist has its own choice. Applies on the next Monitor apply and to albums found later.</p>
-        </div>
-        <script>setTypeFilter(document.getElementById("default-types"), "{{ default_types }}", "{{ default_exclude }}");</script>
+        <p class="help"><a href="/settings/quality">Quality profiles</a> decide which formats searches pick, <a href="/settings/metadata">metadata profiles</a> which releases can be monitored.</p>
       </section>
       <section class="box">
         <h2 class="title is-5"><span class="icon-text"><span class="icon has-text-primary"><i class="fas fa-rotate"></i></span><span>Updates</span></span></h2>

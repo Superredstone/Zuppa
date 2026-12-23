@@ -50,8 +50,6 @@ struct SettingsPage {
     search_hours: u64,
     check_secs: u64,
     review_below: f32,
-    default_types: String,
-    default_exclude: String,
     saved: bool,
 }
 
@@ -63,7 +61,6 @@ struct Saved {
 
 async fn page(user: User, State(s): State<AppState>, axum::extract::Query(q): axum::extract::Query<Saved>) -> Result<Response, AppError> {
     let source = setting(&s.db, SOURCE_KEY).await?.unwrap_or_else(|| "skyhook".into());
-    let (default_types, default_exclude) = crate::library::default_filter(&s.db).await?;
     render(SettingsPage {
         user: Some(user),
         source,
@@ -75,8 +72,6 @@ async fn page(user: User, State(s): State<AppState>, axum::extract::Query(q): ax
         update_check: setting(&s.db, crate::version::CHECK).await?.as_deref() != Some("off"),
         check_secs: setting_num(&s.db, CHECK_SECS, 30).await?,
         review_below: review_below(&s.db).await?,
-        default_types,
-        default_exclude,
         saved: q.saved,
     })
 }
@@ -94,11 +89,6 @@ struct SettingsForm {
     search_hours: u64,
     check_secs: u64,
     review_below: f32,
-    /// Comma-joined default release-type filter.
-    #[serde(default)]
-    types: String,
-    #[serde(default)]
-    exclude: String,
 }
 
 async fn save(_: User, State(s): State<AppState>, Form(f): Form<SettingsForm>) -> Result<Response, AppError> {
@@ -127,9 +117,6 @@ async fn save(_: User, State(s): State<AppState>, Form(f): Form<SettingsForm>) -
     set_setting(&s.db, SEARCH_HOURS, &f.search_hours.max(1).to_string()).await?;
     set_setting(&s.db, CHECK_SECS, &f.check_secs.max(5).to_string()).await?;
     set_setting(&s.db, REVIEW_BELOW, &f.review_below.clamp(0.0, 1.0).to_string()).await?;
-    use crate::library::{DEFAULT_EXCLUDE, DEFAULT_TYPES, SECONDARY_TYPES, TYPES, known};
-    set_setting(&s.db, DEFAULT_TYPES, &known(&f.types, TYPES).join(",")).await?;
-    set_setting(&s.db, DEFAULT_EXCLUDE, &known(&f.exclude, SECONDARY_TYPES).join(",")).await?;
     let overriding = setting(&s.db, OVERRIDE_IMAGES).await?.as_deref() == Some("on");
     set_setting(&s.db, OVERRIDE_IMAGES, if f.override_images.is_some() { "on" } else { "off" }).await?;
     if f.override_images.is_some() && !overriding {
@@ -172,22 +159,44 @@ async fn all_formats(db: &sqlx::PgPool) -> Result<Vec<Format>, sqlx::Error> {
 /// (id, name, allowed format ids, upgrade target)
 type Profile = (i64, String, Vec<i64>, Option<i64>);
 
-/// The active profile: the first one if none is set.
-pub(crate) async fn active_profile(db: &sqlx::PgPool) -> Result<Option<Profile>, sqlx::Error> {
-    let id: i64 = setting_num(db, PROFILE, 0).await?;
-    sqlx::query_as("SELECT id, name, format_ids, upgrade_until FROM quality_profiles ORDER BY id = $1 DESC, id LIMIT 1").bind(id).fetch_optional(db).await
+/// The profile new artists get; the first one if none is set.
+pub(crate) async fn default_profile(db: &sqlx::PgPool) -> Result<Option<Profile>, sqlx::Error> {
+    sqlx::query_as("SELECT id, name, format_ids, upgrade_until FROM quality_profiles WHERE id = default_quality_profile()").fetch_optional(db).await
 }
 
-/// Every format plus the active profile's allowed ones (the first profile if none is set).
-pub(crate) async fn active_quality(db: &sqlx::PgPool) -> Result<Quality, sqlx::Error> {
-    let (allowed, upgrade_until) = active_profile(db).await?.map(|(_, _, allowed, until)| (allowed, until)).unwrap_or_default();
+/// Every format plus the default profile's allowed ones.
+pub(crate) async fn default_quality(db: &sqlx::PgPool) -> Result<Quality, sqlx::Error> {
+    let (allowed, upgrade_until) = default_profile(db).await?.map(|(_, _, allowed, until)| (allowed, until)).unwrap_or_default();
     Ok(Quality { formats: all_formats(db).await?, allowed, upgrade_until })
+}
+
+/// The profile of the album's artist.
+pub(crate) async fn album_quality(db: &sqlx::PgPool, album: i64) -> Result<Quality, sqlx::Error> {
+    let (allowed, upgrade_until) = sqlx::query_as(
+        "SELECT p.format_ids, p.upgrade_until FROM release_groups r JOIN artists a ON a.id = r.artist_id JOIN quality_profiles p ON p.id = a.quality_profile_id
+         WHERE r.id = $1",
+    )
+    .bind(album)
+    .fetch_optional(db)
+    .await?
+    .unwrap_or_default();
+    Ok(Quality { formats: all_formats(db).await?, allowed, upgrade_until })
+}
+
+/// Every profile by id, for work on many albums.
+pub(crate) async fn qualities(db: &sqlx::PgPool) -> Result<std::collections::HashMap<i64, Quality>, sqlx::Error> {
+    let formats = all_formats(db).await?;
+    let rows: Vec<Profile> = sqlx::query_as("SELECT id, name, format_ids, upgrade_until FROM quality_profiles").fetch_all(db).await?;
+    Ok(rows.into_iter().map(|(id, _, allowed, upgrade_until)| (id, Quality { formats: formats.clone(), allowed, upgrade_until })).collect())
 }
 
 struct ProfileView {
     id: i64,
     name: String,
-    active: bool,
+    /// What new artists get.
+    is_default: bool,
+    /// Artists using it.
+    artists: i64,
     /// (format id, name, allowed): allowed ones in profile order, then the rest greyed out.
     rows: Vec<(i64, String, bool)>,
     allowed: usize,
@@ -210,19 +219,23 @@ struct QualityList {
 
 async fn profiles(db: &sqlx::PgPool) -> Result<Vec<ProfileView>, sqlx::Error> {
     let formats = all_formats(db).await?;
-    let rows: Vec<(i64, String, Vec<i64>, Option<i64>)> =
-        sqlx::query_as("SELECT id, name, format_ids, upgrade_until FROM quality_profiles ORDER BY id").fetch_all(db).await?;
-    let active: i64 = setting_num(db, PROFILE, 0).await?;
-    let active = rows.iter().find(|r| r.0 == active).or(rows.first()).map(|r| r.0);
+    // `Profile`, then whether it is the default, and how many artists use it.
+    type Row = (i64, String, Vec<i64>, Option<i64>, bool, i64);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT id, name, format_ids, upgrade_until, id = default_quality_profile(), (SELECT count(*) FROM artists WHERE quality_profile_id = p.id)
+         FROM quality_profiles p ORDER BY id",
+    )
+    .fetch_all(db)
+    .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, name, ids, upgrade_until)| {
+        .map(|(id, name, ids, upgrade_until, is_default, artists)| {
             let mut rows: Vec<_> = ids.iter().filter_map(|i| formats.iter().find(|f| f.id == *i)).map(|f| (f.id, f.name.clone(), true)).collect();
             let allowed = rows.len();
             rows.extend(formats.iter().filter(|f| !ids.contains(&f.id)).map(|f| (f.id, f.name.clone(), false)));
             // An upgrade target the profile no longer allows means nothing; show it as off.
             let upgrade_until = upgrade_until.filter(|u| ids.contains(u));
-            ProfileView { id, name, active: Some(id) == active, rows, allowed, upgrade_until }
+            ProfileView { id, name, is_default, artists, rows, allowed, upgrade_until }
         })
         .collect())
 }
@@ -242,9 +255,9 @@ async fn insert_unique(db: &sqlx::PgPool, base: &str, sql: &'static str, ids: &[
     unreachable!()
 }
 
-/// New profile: a copy of the active one, so the user edits a working setup.
+/// New profile: a copy of the default one, so the user edits a working setup.
 async fn quality_new(_: User, State(s): State<AppState>) -> Result<Response, AppError> {
-    let allowed = active_quality(&s.db).await?.allowed;
+    let allowed = default_quality(&s.db).await?.allowed;
     let sql = "INSERT INTO quality_profiles (name, format_ids) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING RETURNING id";
     insert_unique(&s.db, "New profile", sql, &allowed).await?;
     render(QualityList { profiles: profiles(&s.db).await? })
@@ -265,7 +278,6 @@ struct EditForm {
 async fn quality_edit(_: User, State(s): State<AppState>, Path((id, action)): Path<(i64, String)>, Form(f): Form<EditForm>) -> Result<Response, AppError> {
     let mut ids: Vec<i64> =
         sqlx::query_scalar("SELECT format_ids FROM quality_profiles WHERE id = $1").bind(id).fetch_optional(&s.db).await?.unwrap_or_default();
-    let is_active = profiles(&s.db).await?.iter().any(|p| p.id == id && p.active);
     let pos = ids.iter().position(|x| *x == f.format);
     match (action.as_str(), pos) {
         ("rename", _) => {
@@ -277,9 +289,15 @@ async fn quality_edit(_: User, State(s): State<AppState>, Path((id, action)): Pa
             let until = f.until.parse::<i64>().ok().filter(|u| ids.contains(u));
             sqlx::query("UPDATE quality_profiles SET upgrade_until = $2 WHERE id = $1").bind(id).bind(until).execute(&s.db).await?;
         }
-        // The active profile stays, so searches always have one.
-        ("delete", _) if !is_active => {
-            sqlx::query("DELETE FROM quality_profiles WHERE id = $1").bind(id).execute(&s.db).await?;
+        // One in use or for new artists stays, so every artist has one.
+        ("delete", _) => {
+            sqlx::query(
+                "DELETE FROM quality_profiles p WHERE id = $1 AND id <> default_quality_profile()
+                   AND NOT EXISTS (SELECT 1 FROM artists WHERE quality_profile_id = p.id)",
+            )
+            .bind(id)
+            .execute(&s.db)
+            .await?;
         }
         // Keep at least one allowed format, or the profile would never grab anything.
         ("toggle", Some(i)) if ids.len() > 1 => {
@@ -434,7 +452,7 @@ async fn format_test(_: User, State(s): State<AppState>, axum::extract::Query(q)
     if q.title.trim().is_empty() {
         return Ok(axum::response::Html("").into_response());
     }
-    let quality = active_quality(&s.db).await?;
+    let quality = default_quality(&s.db).await?;
     let r = Release {
         title: q.title.clone(),
         link: String::new(),
@@ -446,9 +464,9 @@ async fn format_test(_: User, State(s): State<AppState>, axum::extract::Query(q)
     let (class, text) = match quality.detect(&q.title) {
         None => ("is-warning", "No format matches and there is no fallback format.".to_string()),
         Some(f) => match (quality.allowed.iter().position(|id| *id == f.id), Quality::size_check(f, &r)) {
-            (None, _) => ("is-warning", format!("Matches {}, but the active profile doesn't allow it.", f.name)),
+            (None, _) => ("is-warning", format!("Matches {}, but the default profile doesn't allow it.", f.name)),
             (_, Err(e)) => ("is-danger", format!("Matches {}. Rejected: {e}.", f.name)),
-            (Some(i), Ok(())) => ("is-success", format!("Matches {}: choice #{} in the active profile.", f.name, i + 1)),
+            (Some(i), Ok(())) => ("is-success", format!("Matches {}: choice #{} in the default profile.", f.name, i + 1)),
         },
     };
     let html = format!(

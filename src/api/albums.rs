@@ -8,7 +8,6 @@ use crate::{
         self,
         musicbrainz::{AlbumHit, Artist, Track},
     },
-    sources::torznab::Quality,
 };
 
 pub(super) fn routes() -> Router<AppState> {
@@ -392,6 +391,7 @@ struct FileRow {
     id: i64,
     album_id: Option<i64>,
     artist_id: Option<i64>,
+    quality_profile_id: Option<i64>,
     path: String,
     size: i64,
     format: String,
@@ -401,10 +401,10 @@ struct FileRow {
 
 /// Files of an artist, of albums, or by id; with none of them, the ones without an album.
 async fn file_resources(db: &PgPool, artist: Option<i64>, albums: &[i64], ids: &[i64]) -> sqlx::Result<Vec<Value>> {
-    let q: Quality = crate::settings::active_quality(db).await?;
+    let (default, profiles) = (crate::settings::default_quality(db).await?, crate::settings::qualities(db).await?);
     let rows: Vec<FileRow> = sqlx::query_as(
-        "SELECT f.id, r.id AS album_id, r.artist_id, f.path, f.size, f.format, f.bitrate, f.bit_depth
-         FROM files f LEFT JOIN release_groups r ON r.id = f.release_group_id
+        "SELECT f.id, r.id AS album_id, r.artist_id, a.quality_profile_id, f.path, f.size, f.format, f.bitrate, f.bit_depth
+         FROM files f LEFT JOIN release_groups r ON r.id = f.release_group_id LEFT JOIN artists a ON a.id = r.artist_id
          WHERE CASE WHEN $1::bigint IS NOT NULL THEN r.artist_id = $1 WHEN $2 <> '{}'::bigint[] THEN r.id = ANY($2)
                     WHEN $3 <> '{}'::bigint[] THEN f.id = ANY($3) ELSE r.id IS NULL END
          ORDER BY f.path",
@@ -414,12 +414,12 @@ async fn file_resources(db: &PgPool, artist: Option<i64>, albums: &[i64], ids: &
     .bind(ids)
     .fetch_all(db)
     .await?;
-    let cutoff = q.upgrade_until.and_then(|u| q.formats.iter().find(|f| f.id == u)).map(|f| q.rank(f));
     Ok(rows
         .into_iter()
         .map(|f| {
+            let q = f.quality_profile_id.and_then(|p| profiles.get(&p)).unwrap_or(&default);
             let format = q.file_format(&f.format, f.bitrate, f.bit_depth);
-            let below = cutoff.zip(format).is_some_and(|(c, f)| q.rank(f) > c);
+            let below = q.cutoff().zip(format).is_some_and(|(c, f)| q.rank(f) > c);
             json!({
                 "id": f.id, "artistId": f.artist_id.unwrap_or(0), "albumId": f.album_id.unwrap_or(0), "path": f.path, "size": f.size,
                 "quality": quality(format), "qualityCutoffNotMet": below, "customFormats": [],

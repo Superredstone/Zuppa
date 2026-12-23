@@ -505,7 +505,7 @@ async fn read_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, Tool
         "list_files" => {
             let album = id(args, "album_id")?;
             album_exists(db, album).await?;
-            let quality = crate::settings::active_quality(db).await.map_err(sql)?;
+            let quality = crate::settings::default_quality(db).await.map_err(sql)?;
             let files: Vec<FileRow> = sqlx::query_as(
                 "SELECT path, size, format, bitrate, bit_depth, disc, track, title, match_confidence, manual_release_group_id IS NOT NULL AS confirmed
                  FROM files WHERE release_group_id = $1 ORDER BY disc, track, path",
@@ -655,7 +655,7 @@ async fn official_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, 
         "add_official_artist" => {
             let (artist, monitor) = (mbid(args, "artist_mbid")?, monitor_option(args)?);
             let monitor_new = flag(args, "monitor_new")?.unwrap_or(false);
-            let (id, new) = library::add_official_artist(db, artist, &monitor, monitor_new, None).await.map_err(e)?;
+            let (id, new) = library::add_official_artist(db, artist, &monitor, monitor_new, &Default::default()).await.map_err(e)?;
             Ok(json!({ "artist_id": id, "already_in_library": !new }))
         }
         "add_official_album" => {
@@ -676,7 +676,7 @@ async fn official_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, 
             let (artist, monitor, new) = (id(args, "artist_id")?, monitor_option(args)?, flag(args, "monitor_new")?);
             let now: Option<bool> = sqlx::query_scalar("SELECT monitor_new FROM artists WHERE id = $1").bind(artist).fetch_optional(db).await.map_err(sql)?;
             let now = now.ok_or(NO_ARTIST)?;
-            library::set_monitoring(db, artist, &monitor, new.unwrap_or(now), None).await.map_err(e)?;
+            library::set_monitoring(db, artist, &monitor, new.unwrap_or(now), &Default::default()).await.map_err(e)?;
             Ok(json!("Saved."))
         }
         "list_releases" => {

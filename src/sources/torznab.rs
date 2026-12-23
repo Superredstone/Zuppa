@@ -162,7 +162,7 @@ pub struct Format {
     pub fallback: bool,
 }
 
-/// Every format in match order, plus the active profile's allowed format ids, best first.
+/// Every format in match order, plus a profile's allowed format ids, best first.
 #[derive(Debug, Default)]
 pub struct Quality {
     pub formats: Vec<Format>,
@@ -184,6 +184,11 @@ impl Quality {
     /// Place of a format in the profile, 0 = best; formats the profile doesn't allow rank last.
     pub fn rank(&self, format: &Format) -> usize {
         self.allowed.iter().position(|id| *id == format.id).unwrap_or(self.allowed.len())
+    }
+
+    /// Rank of the "upgrade until" format: albums with a worse file get upgraded. None = upgrades off.
+    pub fn cutoff(&self) -> Option<usize> {
+        self.formats.iter().find(|f| Some(f.id) == self.upgrade_until).map(|f| self.rank(f))
     }
 
     /// Format of a library file, from its extension, bitrate (kbps) and bit depth, matched against the

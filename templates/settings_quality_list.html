@@ -9,10 +9,10 @@
         </div>
       </div>
       <div class="mb-4">
-        {% if p.active %}
-        <span class="tag is-primary is-medium"><span class="icon"><i class="fas fa-star"></i></span><span>Active</span></span>
+        {% if p.is_default %}
+        <span class="tag is-primary is-medium"><span class="icon"><i class="fas fa-star"></i></span><span>Default for new artists</span></span>
         {% else %}
-        <button class="button is-small is-primary is-outlined" hx-post="/settings/quality/{{ p.id }}/use" hx-target="#profiles"><span class="icon"><i class="fas fa-check"></i></span><span>Use this</span></button>
+        <button class="button is-small is-primary is-outlined" hx-post="/settings/quality/{{ p.id }}/use" hx-target="#profiles"><span class="icon"><i class="fas fa-check"></i></span><span>Make default</span></button>
         {% endif %}
       </div>
       <p class="heading mb-2">Best first</p>
@@ -49,7 +49,8 @@
         </div></div>
         <p class="help">Albums below this get searched again; each upgrade waits for you to confirm on the Downloads page.</p>
       </div>
-      {% if !p.active %}
+      <p class="is-size-7 has-text-grey">Used by {{ p.artists }} artist{% if p.artists != 1 %}s{% endif %}.{% if p.artists > 0 && !p.is_default %} Give them another profile to delete this one.{% endif %}</p>
+      {% if !p.is_default && p.artists == 0 %}
       <div class="buttons is-right mt-4">
         <button class="button is-small is-danger is-light" hx-post="/settings/quality/{{ p.id }}/delete" hx-target="#profiles"
                 hx-confirm="Delete {{ p.name }}?"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete</span></button>
