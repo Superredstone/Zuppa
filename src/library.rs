@@ -2315,14 +2315,18 @@ async fn identify(db: &PgPool) -> anyhow::Result<()> {
             .await?;
     }
     let Some(key) = setting(db, "acoustid.key").await?.filter(|k| !k.is_empty()) else { return Ok(()) };
-    let todo: Vec<(i64, i32, String)> = sqlx::query_as(
-        "SELECT id, duration, fingerprint FROM files
+    let todo: Vec<(i64, String, i32, String)> = sqlx::query_as(
+        "SELECT id, path, duration, fingerprint FROM files
          WHERE fingerprint <> '' AND acoustid_score IS NULL AND match_confidence IS DISTINCT FROM 1.0 ORDER BY path",
     )
     .fetch_all(db)
     .await?;
-    for (id, duration, fp) in todo {
-        let (score, groups) = acoustid::lookup(&key, duration, &fp).await?;
+    for (id, path, duration, fp) in todo {
+        let (score, groups) = acoustid::lookup(&key, duration, &fp).await?.unwrap_or_else(|reason| {
+            // Saved as "no match": the same fingerprint would be rejected on every scan.
+            tracing::warn!("AcoustID rejected {path}: {reason}");
+            (0.0, vec![])
+        });
         sqlx::query("UPDATE files SET acoustid_score = $2, acoustid_release_groups = $3 WHERE id = $1")
             .bind(id)
             .bind(score)
