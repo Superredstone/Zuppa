@@ -12,7 +12,8 @@ Zuppa: self-hosted music organizer (Lidarr-like). One Rust binary (Axum + Askama
 docker compose up -d --build      # full stack, app on http://localhost:8080
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build   # dev: auto-rebuild on src/templates change
 cargo build
-cargo clippy
+cargo fmt                         # CI checks this, clippy and all tests (.github/workflows/test.yml)
+cargo clippy --all-targets -- -D warnings
 cargo test                        # unit tests in src/; single test: cargo test <name>
 DATABASE_URL=... cargo test -- --ignored --test-threads=8   # tests that need a (throwaway) Postgres; sqlx shares 20 connections between them
 DATABASE_URL=postgres://zuppa:zuppa@localhost/zuppa cargo run

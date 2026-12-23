@@ -3425,7 +3425,7 @@ pub(crate) mod tests {
         const RG: &str = "48117b90-a16e-34ca-a514-19c702df1158";
         let dir = std::env::temp_dir().join(format!("zuppa-every-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let cases: [(&str, fn(&std::path::Path)); 3] = [("x.flac", write_flac), ("x.mp3", write_mp3), ("x.wav", write_wav)];
+        let cases: [(&str, WriteFixture); 3] = [("x.flac", write_flac), ("x.mp3", write_mp3), ("x.wav", write_wav)];
         for (name, write) in cases {
             let p = dir.join(name);
             write(&p);
@@ -3603,6 +3603,8 @@ pub(crate) mod tests {
         std::fs::write(p, wav).unwrap();
     }
 
+    type WriteFixture = fn(&std::path::Path);
+
     /// Tagless FLAC: magic + a lone STREAMINFO block (44.1 kHz, mono, 16-bit, no frames).
     pub(crate) fn write_flac(p: &std::path::Path) {
         let mut f = b"fLaC".to_vec();
@@ -3655,7 +3657,7 @@ pub(crate) mod tests {
     fn retag_flac_and_mp3_fixtures() {
         let dir = std::env::temp_dir().join(format!("zuppa-fmt-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let cases: [(&str, fn(&std::path::Path), lofty::tag::TagType); 2] =
+        let cases: [(&str, WriteFixture, lofty::tag::TagType); 2] =
             [("x.flac", write_flac, lofty::tag::TagType::VorbisComments), ("x.mp3", write_mp3, lofty::tag::TagType::Id3v2)];
         for (name, write, tag_type) in cases {
             let p = dir.join(name);

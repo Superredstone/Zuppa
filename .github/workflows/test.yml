@@ -1,0 +1,35 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: postgres:17
+        env:
+          POSTGRES_USER: zuppa
+          POSTGRES_PASSWORD: zuppa
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U zuppa" --health-interval 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://zuppa:zuppa@localhost/zuppa
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      # --include-ignored adds the tests that need Postgres; sqlx shares 20 connections between them
+      - run: cargo test --locked -- --include-ignored --test-threads=8
