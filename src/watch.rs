@@ -12,8 +12,9 @@ const RETRY: Duration = Duration::from_secs(300);
 
 pub fn start(db: PgPool) {
     tokio::spawn(async move {
+        let mut missing = Vec::new();
         loop {
-            if let Err(e) = watch(&db).await {
+            if let Err(e) = watch(&db, &mut missing).await {
                 tracing::warn!("library watcher: {e:#}");
                 tokio::time::sleep(Duration::from_secs(60)).await;
             }
@@ -48,8 +49,13 @@ fn add(watcher: &mut impl Watcher, pending: &mut Vec<String>, warn: bool) -> boo
 }
 
 /// Watches the root folders until one is added, changed, or comes or goes (checked each minute).
-async fn watch(db: &PgPool) -> anyhow::Result<()> {
+/// `missing` carries the folders not watched to the next call, which queues a scan if one is back.
+async fn watch(db: &PgPool, missing: &mut Vec<String>) -> anyhow::Result<()> {
+    let all = crate::library::root_paths(db).await?;
     let roots = present(db).await?;
+    let back = roots.iter().any(|r| missing.contains(r));
+    // All of them until the watch is on, as an error below leaves none watched.
+    *missing = all;
     anyhow::ensure!(!roots.is_empty(), "no root folder can be read");
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let mut watcher = notify::recommended_watcher(move |e: notify::Result<Event>| {
@@ -59,6 +65,11 @@ async fn watch(db: &PgPool) -> anyhow::Result<()> {
     })?;
     let mut failed = roots.clone();
     anyhow::ensure!(add(&mut watcher, &mut failed, true), "no root folder can be watched");
+    if back {
+        tracing::info!("a root folder is back, queueing a scan");
+        crate::jobs::enqueue_once(db, "library_scan", serde_json::Value::Null).await?;
+    }
+    missing.retain(|r| !roots.contains(r));
     let mut tried = Instant::now();
     let mut dirty = false;
     loop {
@@ -129,6 +140,35 @@ mod tests {
             std::fs::write(&song, "").unwrap();
             while !rx.recv_timeout(Duration::from_secs(5)).unwrap().is_ok_and(|e| relevant(&e) && e.paths.contains(&song)) {}
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn returning_folder_is_scanned(db: PgPool) {
+        let dir = std::env::temp_dir().join(format!("zuppa-watch-back-{}", std::process::id()));
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        sqlx::query("DELETE FROM root_folders").execute(&db).await.unwrap();
+        for path in [&a, &b] {
+            sqlx::query("INSERT INTO root_folders (name, path) VALUES ('Test', $1)").bind(path.to_str()).execute(&db).await.unwrap();
+        }
+        let mut missing = Vec::new();
+        // Watches for a second; returns how many scans that queued.
+        let mut scans = async || {
+            let _ = tokio::time::timeout(Duration::from_secs(1), watch(&db, &mut missing)).await;
+            sqlx::query("DELETE FROM jobs WHERE kind = 'library_scan'").execute(&db).await.unwrap().rows_affected()
+        };
+        assert_eq!(scans().await, 0, "one is missing from the start");
+        std::fs::create_dir(&b).unwrap();
+        assert_eq!(scans().await, 1, "it is back");
+        assert_eq!(scans().await, 0, "nothing changed");
+        std::fs::remove_dir(&b).unwrap();
+        assert_eq!(scans().await, 0, "it is gone");
+        std::fs::remove_dir(&a).unwrap();
+        assert_eq!(scans().await, 0, "all are gone");
+        std::fs::create_dir(&a).unwrap();
+        assert_eq!(scans().await, 1, "one is back after an error");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
