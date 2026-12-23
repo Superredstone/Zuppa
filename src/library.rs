@@ -761,8 +761,8 @@ pub(crate) async fn settle_roots(db: &PgPool, artists: &[i64], root: Option<i64>
 }
 
 /// Puts a newly added artist in `root`, or in the root folder holding most of its files (the first one when it
-/// has none), and gives it its profiles and tags, instead of the tags of the folder it was in. Its monitoring is only
-/// for the dialogs: an artist found by a scan must not start downloads by itself.
+/// has none), and gives it its profiles (the default where the folder has none) and tags, instead of those of the folder
+/// it was in. Its monitoring is only for the dialogs: an artist found by a scan must not start downloads by itself.
 /// Files not matched yet count when their tags name the artist, or when `match_files` would match them to its albums.
 async fn settle_root(tx: &mut sqlx::PgConnection, artist: i64, root: Option<i64>) -> sqlx::Result<()> {
     sqlx::query(
@@ -794,8 +794,8 @@ async fn settle_root(tx: &mut sqlx::PgConnection, artist: i64, root: Option<i64>
     .execute(&mut *tx)
     .await?;
     sqlx::query(
-        "UPDATE artists a SET quality_profile_id = coalesce(d.quality_profile_id, a.quality_profile_id),
-                metadata_profile_id = coalesce(d.metadata_profile_id, a.metadata_profile_id)
+        "UPDATE artists a SET quality_profile_id = coalesce(d.quality_profile_id, default_quality_profile()),
+                metadata_profile_id = coalesce(d.metadata_profile_id, default_metadata_profile())
          FROM root_folders d WHERE d.id = a.root_folder_id AND a.id = $1",
     )
     .bind(artist)
@@ -4467,6 +4467,26 @@ mod slug_tests {
         assert!(!state().await[0].1, "an explicit pick wins");
         settle_roots(&db, &[without], Some(2)).await.unwrap();
         assert_eq!(state().await[2], (2, true, true, false));
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn a_root_folder_without_profiles_gives_the_defaults(db: PgPool) {
+        sqlx::raw_sql(
+            "INSERT INTO quality_profiles (id, name) VALUES (8, 'Eight'); INSERT INTO metadata_profiles (id, name, types, exclude) VALUES (8, 'Eight', '{EP}', '{}');
+             INSERT INTO root_folders (id, name, path, quality_profile_id, metadata_profile_id) VALUES (2, 'Two', '/two', 8, 8), (3, 'Three', '/three', NULL, NULL)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let (artist, _) = add_album(&db, true, false, true).await;
+        // The folder with its files, then the one the user picked.
+        for (root, profile) in [(2, 8), (3, 1)] {
+            settle_roots(&db, &[artist], Some(root)).await.unwrap();
+            let state: (i64, i64, i64) =
+                sqlx::query_as("SELECT root_folder_id, quality_profile_id, metadata_profile_id FROM artists").fetch_one(&db).await.unwrap();
+            assert_eq!(state, (root, profile, profile));
+        }
     }
 
     /// A scan and a user add the same artist at once: `save_artist` is what each does after its fetch.
