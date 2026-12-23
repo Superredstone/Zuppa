@@ -64,7 +64,8 @@ function askMonitor(b) {
   document.getElementById("monitor-profiles").classList.toggle("is-hidden", albumOnly);
   document.getElementById("monitor-new").checked = d.monitorNew === "true";
   const root = f.elements.root_folder;
-  root.options[0].hidden = root.options[0].disabled = !adding;
+  // "Automatic" and "The root folder's" only make sense for a new artist.
+  for (const s of [root, f.elements.quality_profile, f.elements.metadata_profile]) s.options[0].hidden = s.options[0].disabled = !adding;
   root.value = d.root || "";
   root.dataset.current = d.root || "";
   root.dataset.adding = adding && !albumOnly;
