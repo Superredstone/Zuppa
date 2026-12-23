@@ -42,7 +42,7 @@ Find music, download it through torrents (qBittorrent) or Soulseek (slskd), then
 docker compose up -d --build
 ```
 
-Open <http://localhost:8080> and follow the setup wizard (admin account, then download clients and indexers).
+Open <http://localhost:8080> and follow the setup wizard (admin account, music folders, then download clients and indexers).
 
 > [!IMPORTANT]
 > Download clients must see finished files at the **same path** Zuppa does, and downloads and library must share one filesystem so hardlinks work. Zuppa adds torrents to the `zuppa` category in qBittorrent; if you give that category its own save path with Automatic Torrent Management on, keep it on that shared path.

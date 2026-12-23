@@ -203,7 +203,7 @@ async fn setup(State(s): State<AppState>, jar: CookieJar, Form(c): Form<Credenti
     .fetch_optional(&s.db)
     .await?;
     match id {
-        Some(id) => start_session(&s, jar, id, "/setup/clients").await,
+        Some(id) => start_session(&s, jar, id, "/settings/root-folders").await,
         None => Ok(Redirect::to("/login").into_response()),
     }
 }
