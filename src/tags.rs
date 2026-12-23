@@ -113,6 +113,8 @@ struct TagRow {
     artists: i64,
     /// Names.
     indexers: Vec<String>,
+    /// Names.
+    root_folders: Vec<String>,
 }
 
 #[derive(Template)]
@@ -125,7 +127,8 @@ struct TagsPage {
 async fn page(user: User, State(s): State<AppState>) -> Result<Response, AppError> {
     let tags = sqlx::query_as(
         "SELECT id, label, (SELECT count(*) FROM artist_tags WHERE tag_id = t.id) AS artists,
-                ARRAY(SELECT i.name FROM indexers i JOIN indexer_tags x ON x.indexer_id = i.id WHERE x.tag_id = t.id ORDER BY i.name) AS indexers
+                ARRAY(SELECT i.name FROM indexers i JOIN indexer_tags x ON x.indexer_id = i.id WHERE x.tag_id = t.id ORDER BY i.name) AS indexers,
+                ARRAY(SELECT r.name FROM root_folders r JOIN root_folder_tags x ON x.root_folder_id = r.id WHERE x.tag_id = t.id ORDER BY r.name) AS root_folders
          FROM tags t ORDER BY label",
     )
     .fetch_all(&s.db)
@@ -157,7 +160,7 @@ async fn rename_tag(_: User, State(s): State<AppState>, Path(id): Path<i64>, For
     })
 }
 
-/// Deletes a tag, also from the artists and indexers that have it.
+/// Deletes a tag, also from the artists, indexers and root folders that have it.
 async fn delete(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
     sqlx::query("DELETE FROM tags WHERE id = $1").bind(id).execute(&s.db).await?;
     Ok(Redirect::to("/settings/tags").into_response())
@@ -249,6 +252,25 @@ mod tests {
         }
         let jazz: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM tags WHERE label = 'jazz')").fetch_one(&db).await.unwrap();
         assert!(!jazz);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn page_names_the_root_folders_of_a_tag(db: PgPool) {
+        add_tags(&db).await;
+        sqlx::raw_sql("INSERT INTO root_folders (id, name, path) VALUES (9, 'Two', '/two'); INSERT INTO root_folder_tags VALUES (9, 3);")
+            .execute(&db)
+            .await
+            .unwrap();
+        let Ok(res) = page(user(), State(AppState { db })).await else { panic!("page failed") };
+        let html = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let html = std::str::from_utf8(&html).unwrap();
+        assert!(html.contains("<td>Two</td>"));
+        assert!(
+            html.contains("Delete unused? It is taken off every artist, indexer and root folder that has it. Artists added to Two later no longer get it.")
+        );
+        // The other tags are on no root folder.
+        assert_eq!(html.matches("later no longer get it").count(), 1);
     }
 
     #[sqlx::test]
