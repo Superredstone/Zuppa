@@ -8,6 +8,7 @@
 
 Find music, download it through torrents (qBittorrent) or Soulseek (slskd), then sort, rename and tag your library: automatically, or with your help when a match is uncertain.
 
+[![Build](https://github.com/Superredstone/Zuppa/actions/workflows/container.yml/badge.svg?branch=main)](https://github.com/Superredstone/Zuppa/actions/workflows/container.yml)
 ![Rust](https://img.shields.io/badge/Rust-Axum-orange?logo=rust)
 ![Postgres](https://img.shields.io/badge/PostgreSQL-17-336791?logo=postgresql&logoColor=white)
 ![htmx](https://img.shields.io/badge/htmx-Bulma-3366cc)
@@ -48,7 +49,7 @@ Open <http://localhost:8080> and follow the setup wizard (admin account, then do
 
 ## 📦 Deployment
 
-Prebuilt images are on [GitHub Packages](https://github.com/Superredstone/Zuppa/pkgs/container/zuppa): `ghcr.io/superredstone/zuppa:nightly` (built daily from `main`) or `ghcr.io/superredstone/zuppa:latest` (last release).
+Prebuilt images are on [GitHub Packages](https://github.com/Superredstone/Zuppa/pkgs/container/zuppa): `ghcr.io/superredstone/zuppa:nightly` (built on every push to `main`) or `ghcr.io/superredstone/zuppa:latest` (last release).
 
 Mount downloads and library under one `/data` volume:
 

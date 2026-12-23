@@ -1,8 +1,8 @@
 name: container
 
 on:
-  schedule:
-    - cron: "0 3 * * *"
+  push:
+    branches: [main]
   release:
     types: [published]
   workflow_dispatch:
@@ -11,8 +11,15 @@ permissions:
   contents: read
   packages: write
 
+# a newer push replaces a running build, so an older one can't overwrite nightly
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
+    # manual runs can be started from any branch
+    if: github.event_name == 'release' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
