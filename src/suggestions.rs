@@ -19,11 +19,15 @@ use crate::{
     library::{detached, setting},
     profiles::Choices,
     render,
-    similar::{self, SOURCES, Similar},
+    similar::{self, SOURCES, Similar, Song},
 };
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/suggestions", get(page)).route("/suggestions/{mbid}", post(hide)).route("/artists/{id}/similar", get(similar_to))
+    Router::new()
+        .route("/suggestions", get(page))
+        .route("/suggestions/{mbid}", post(hide))
+        .route("/artists/{id}/similar", get(similar_to))
+        .route("/artists/{id}/top-songs", get(top_songs))
 }
 
 /// SQL: whether artist `a` counts for suggestions. Custom ones have an ID no source knows.
@@ -230,12 +234,19 @@ struct SimilarList {
     failed: bool,
 }
 
+const NOT_ASKABLE: (StatusCode, &str) = (StatusCode::NOT_FOUND, "Suggestions are off, or this artist has none.");
+
+/// The ID to ask the sources about; None for custom artists and while suggestions are off.
+async fn askable(db: &PgPool, id: i64) -> Result<Option<Uuid>, sqlx::Error> {
+    if !enabled(db).await? {
+        return Ok(None);
+    }
+    sqlx::query_scalar("SELECT mbid FROM artists WHERE id = $1 AND NOT custom").bind(id).fetch_optional(db).await
+}
+
 /// Artists similar to one artist, monitored or not; sources without a recent answer are asked now.
 async fn similar_to(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
-    let mbid: Option<Uuid> = sqlx::query_scalar("SELECT mbid FROM artists WHERE id = $1 AND NOT custom").bind(id).fetch_optional(&s.db).await?;
-    let (Some(mbid), true) = (mbid, enabled(&s.db).await?) else {
-        return Ok((StatusCode::NOT_FOUND, "Suggestions are off, or this artist has none.").into_response());
-    };
+    let Some(mbid) = askable(&s.db, id).await? else { return Ok(NOT_ASKABLE.into_response()) };
     let db = s.db.clone();
     let failed = detached(async move { ask_now(&db, id, &mbid).await }).await?;
     let artists: Vec<SimilarRow> = sqlx::query_as(
@@ -268,6 +279,65 @@ async fn ask_now(db: &PgPool, artist: i64, mbid: &Uuid) -> anyhow::Result<bool> 
         }
     }
     Ok(failed)
+}
+
+#[derive(sqlx::FromRow)]
+struct SongRow {
+    title: String,
+    /// The album in the library, or the source's title when there is none like it.
+    album: String,
+    album_id: Option<i64>,
+    /// "1991 · Album + Live"
+    about: String,
+    monitored: bool,
+}
+
+#[derive(Template)]
+#[template(path = "artist_top_songs.html")]
+struct TopSongs {
+    id: i64,
+    songs: Vec<SongRow>,
+    failed: bool,
+}
+
+/// The artist's top songs from the first source that has some, each with the album to monitor for it.
+async fn top_songs(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+    let Some(mbid) = askable(&s.db, id).await? else { return Ok(NOT_ASKABLE.into_response()) };
+    let mut failed = false;
+    for (source, label) in SOURCES {
+        match similar::top_songs(source, &s.db, &mbid).await {
+            Ok(songs) if songs.is_empty() => {}
+            Ok(songs) => return render(TopSongs { id, songs: match_albums(&s.db, id, &songs).await?, failed: false }),
+            Err(e) => {
+                tracing::warn!("Top songs from {label}: {e:#}");
+                failed = true;
+            }
+        }
+    }
+    render(TopSongs { id, songs: Vec::new(), failed })
+}
+
+/// Finds each song's album among the artist's by title, as it is or without an ending like "(Remastered)" or
+/// "- Deluxe". Of several, a studio album wins over singles and compilations, then the oldest.
+async fn match_albums(db: &PgPool, artist: i64, songs: &[Song]) -> Result<Vec<SongRow>, sqlx::Error> {
+    sqlx::query_as(
+        r"SELECT s.title, coalesce(r.title, s.album) AS album, r.id AS album_id, coalesce(r.monitored, false) AS monitored,
+                 concat_ws(' · ', nullif(left(r.first_release_date, 4), ''), nullif(array_to_string(r.primary_type || r.secondary_types, ' + '), '')) AS about
+          FROM unnest($2::text[], $3::text[]) WITH ORDINALITY s(title, album, n)
+          LEFT JOIN LATERAL (
+              SELECT * FROM release_groups g
+              WHERE g.artist_id = $1 AND norm_name(g.title) <> ''
+                AND norm_name(g.title) IN (norm_name(s.album), norm_name(regexp_replace(s.album, '\s*[(\[].*$|\s+-\s.*$', '')))
+              ORDER BY norm_name(g.title) = norm_name(s.album) DESC, g.primary_type = 'Album' DESC, cardinality(g.secondary_types),
+                       nullif(g.first_release_date, '') NULLS LAST, g.id
+              LIMIT 1) r ON true
+          ORDER BY s.n",
+    )
+    .bind(artist)
+    .bind(songs.iter().map(|s| s.title.as_str()).collect::<Vec<_>>())
+    .bind(songs.iter().map(|s| s.album.as_str()).collect::<Vec<_>>())
+    .fetch_all(db)
+    .await
 }
 
 #[cfg(test)]
@@ -327,6 +397,36 @@ mod tests {
         let page = String::from_utf8(axum::body::to_bytes(open().await.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
         assert!(page.contains(r#"aria-label="Add New""#) && page.contains(&format!(r#"href="/artists/{b}""#)), "{page}");
         assert!(!page.contains(r#"aria-label="Add B""#) && !page.contains("Unwanted"), "{page}");
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn finds_the_album_of_a_top_song(db: PgPool) {
+        let (a, _) = artist(&db, "A", true, false).await;
+        let (other, _) = artist(&db, "B", true, false).await;
+        for (artist, title, kind, secondary, date) in [
+            (a, "Nevermind", "Single", "{}", "1990"),
+            (a, "Nevermind", "Album", "{Compilation}", "1989"),
+            (a, "Nevermind", "Album", "{}", "1991-09-24"),
+            (a, "Live (Deluxe)", "Album", "{}", "2000"),
+            (a, "Live", "Album", "{Live}", "1999"),
+            (other, "Elsewhere", "Album", "{}", "2001"),
+        ] {
+            let q = "INSERT INTO release_groups (mbid, artist_id, title, primary_type, secondary_types, first_release_date) VALUES ($1, $2, $3, $4, $5::text[], $6)";
+            sqlx::query(q).bind(Uuid::new_v4()).bind(artist).bind(title).bind(kind).bind(secondary).bind(date).execute(&db).await.unwrap();
+        }
+        let song = |album: &str| Song { title: "S".into(), album: album.into() };
+        let songs = ["NEVERMIND (Remastered)", "Nevermind - 30th Anniversary", "Live (Deluxe)", "Live [Remastered]", "Elsewhere", "(???)"].map(song);
+        let found: Vec<(String, String)> = match_albums(&db, a, &songs).await.unwrap().into_iter().map(|r| (r.album, r.about)).collect();
+        let expected = [
+            ("Nevermind", "1991 · Album"),
+            ("Nevermind", "1991 · Album"),
+            ("Live (Deluxe)", "2000 · Album"),
+            ("Live", "1999 · Album + Live"),
+            ("Elsewhere", ""),
+            ("(???)", ""),
+        ];
+        assert_eq!(found, expected.map(|(a, b)| (a.to_string(), b.to_string())));
     }
 
     #[sqlx::test]
