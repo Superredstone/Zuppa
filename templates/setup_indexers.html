@@ -11,7 +11,7 @@
     <tbody>
       {% for i in indexers %}
       <tr>
-        <td>{{ i.name }}{% if i.prowlarr.is_some() %} <span class="tag is-info is-light">From Prowlarr</span>{% endif %}</td>
+        <td>{{ i.name }}{% if i.prowlarr.is_some() %} <span class="tag is-info is-light">From Prowlarr</span>{% endif %}{% for label in self.labels(i) %} <span class="tag"><span class="icon"><i class="fas fa-tag"></i></span><span>{{ label }}</span></span>{% endfor %}</td>
         <td>{{ i.url }}</td>
         <td>{% if i.enabled %}<span class="tag is-success">Enabled</span>{% else %}<span class="tag">Disabled</span>{% endif %}</td>
         <td>
@@ -62,6 +62,8 @@
         </div>
         {% endif %}
         </div>
+        {% include "tag_fields.html" %}
+        <p class="help mb-3">With tags, it is only searched for artists sharing one. Leave empty to search it for every artist.</p>
         <div class="field">
           <label class="checkbox"><input type="checkbox" name="enabled" value="on"{% if form.enabled %} checked{% endif %}> Enabled</label>
         </div>

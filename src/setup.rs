@@ -16,6 +16,7 @@ use crate::{
         ClientRow, KINDS,
         torznab::{self, IndexerRow},
     },
+    tags,
 };
 
 pub fn routes() -> Router<AppState> {
@@ -155,8 +156,17 @@ struct IndexersPage {
     form: IndexerRow,
     /// Prowlarr indexers behind the form's feed as (id, name, ticked); empty for other feeds.
     sources: Vec<(i64, String, bool)>,
+    /// (id, label, ticked in the form)
+    tags: Vec<(i64, String, bool)>,
+    new_tags: String,
     ok: Option<String>,
     error: Option<String>,
+}
+
+impl IndexersPage {
+    fn labels(&self, i: &IndexerRow) -> Vec<&str> {
+        self.tags.iter().filter(|t| i.tags.contains(&t.0)).map(|t| t.1.as_str()).collect()
+    }
 }
 
 fn blank_indexer() -> IndexerRow {
@@ -166,7 +176,8 @@ fn blank_indexer() -> IndexerRow {
 async fn indexers_page(user: User, State(s): State<AppState>, Query(q): Query<EditQuery>) -> Result<Response, AppError> {
     let indexers = IndexerRow::all(&s.db).await?;
     let form = q.edit.and_then(|id| indexers.iter().find(|i| i.id == id).cloned()).unwrap_or_else(blank_indexer);
-    let mut page = IndexersPage { user: Some(user), indexers, form, sources: vec![], ok: None, error: None };
+    let tags = tags::choices(&s.db, &form.tags).await?;
+    let mut page = IndexersPage { user: Some(user), indexers, form, sources: vec![], tags, new_tags: String::new(), ok: None, error: None };
     list_sources(&mut page).await;
     render(page)
 }
@@ -202,7 +213,7 @@ async fn indexers_save(user: User, State(s): State<AppState>, Form(form): Form<V
         },
         enabled: !field("enabled").is_empty(),
         ids: if listed { Some(ids.join(",")) } else { stored.as_ref().and_then(|i| i.ids.clone()) },
-        tags: stored.as_ref().map(|i| i.tags.clone()).unwrap_or_default(),
+        tags: form.iter().filter(|(n, _)| n == "tags").filter_map(|(_, v)| v.parse().ok()).collect(),
         prowlarr: stored.and_then(|i| i.prowlarr),
     };
     let (mut ok, mut error) = (None, None);
@@ -214,10 +225,11 @@ async fn indexers_save(user: User, State(s): State<AppState>, Form(form): Form<V
             Err(e) => error = Some(format!("{e:#}")),
         }
     } else {
-        let saved = sqlx::query(
+        let mut tx = s.db.begin().await?;
+        let saved = sqlx::query_scalar(
             "INSERT INTO indexers (id, name, url, api_key, enabled, ids)
              VALUES (CASE WHEN $1 = 0 THEN nextval('indexers_id_seq') ELSE $1 END, $2, $3, $4, $5, $6)
-             ON CONFLICT (id) DO UPDATE SET name = $2, url = $3, api_key = $4, enabled = $5, ids = $6",
+             ON CONFLICT (id) DO UPDATE SET name = $2, url = $3, api_key = $4, enabled = $5, ids = $6 RETURNING id",
         )
         .bind(form_row.id)
         .bind(&form_row.name)
@@ -225,16 +237,22 @@ async fn indexers_save(user: User, State(s): State<AppState>, Form(form): Form<V
         .bind(&form_row.api_key)
         .bind(form_row.enabled)
         .bind(&form_row.ids)
-        .execute(&s.db)
+        .fetch_one(&mut *tx)
         .await;
         match saved {
-            Ok(_) => return Ok(Redirect::to("/setup/indexers").into_response()),
+            Ok(id) => {
+                let picked = tags::from_form(&mut tx, &form).await?;
+                tags::set(&mut tx, tags::On::Indexer, id, &picked).await?;
+                tx.commit().await?;
+                return Ok(Redirect::to("/setup/indexers").into_response());
+            }
             Err(sqlx::Error::Database(e)) if e.is_unique_violation() => error = Some("Another indexer has that name.".into()),
             Err(e) => return Err(e.into()),
         }
     }
     let indexers = IndexerRow::all(&s.db).await?;
-    let mut page = IndexersPage { user: Some(user), indexers, form: form_row, sources: vec![], ok, error };
+    let tags = tags::choices(&s.db, &form_row.tags).await?;
+    let mut page = IndexersPage { user: Some(user), indexers, form: form_row, sources: vec![], tags, new_tags: field("new_tags").to_owned(), ok, error };
     list_sources(&mut page).await;
     render(page)
 }
@@ -242,4 +260,42 @@ async fn indexers_save(user: User, State(s): State<AppState>, Form(form): Form<V
 async fn indexers_delete(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
     sqlx::query("DELETE FROM indexers WHERE id = $1").bind(id).execute(&s.db).await?;
     Ok(Redirect::to("/setup/indexers").into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Posts the indexer form; the page it answers with, empty for a redirect.
+    async fn post_form(db: &sqlx::PgPool, fields: &[(&str, &str)]) -> String {
+        let form = fields.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let user = User { username: "u".into() };
+        let Ok(res) = indexers_save(user, State(AppState { db: db.clone() }), Form(form)).await else { panic!("the form failed") };
+        String::from_utf8(axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap()
+    }
+
+    async fn labels(db: &sqlx::PgPool) -> Vec<String> {
+        sqlx::query_scalar("SELECT label FROM tags ORDER BY label").fetch_all(db).await.unwrap()
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn indexer_form_saves_tags(db: sqlx::PgPool) {
+        let new = [("id", "0"), ("name", "I"), ("url", "http://127.0.0.1:1/api"), ("enabled", "on")];
+        post_form(&db, &[&new[..], &[("action", "save"), ("new_tags", "Rock")]].concat()).await;
+        let saved = IndexerRow::all(&db).await.unwrap().remove(0);
+        assert_eq!((labels(&db).await, saved.tags.len()), (vec!["rock".to_string()], 1));
+
+        // Neither a test nor a refused name creates tags, and the form keeps what was ticked and typed.
+        let tag = saved.tags[0].to_string();
+        for action in ["test", "save"] {
+            let page = post_form(&db, &[&new[..], &[("action", action), ("tags", &tag), ("new_tags", "Jazz")]].concat()).await;
+            assert!(page.contains(r#"value="Jazz""#) && page.contains(&format!(r#"name="tags" value="{tag}" checked"#)), "{action}: {page}");
+            assert_eq!(labels(&db).await, ["rock"], "{action}");
+        }
+
+        let id = saved.id.to_string();
+        post_form(&db, &[("id", &id), ("name", "I"), ("url", "http://127.0.0.1:1/api"), ("action", "save"), ("new_tags", "")]).await;
+        assert!(IndexerRow::all(&db).await.unwrap()[0].tags.is_empty());
+    }
 }

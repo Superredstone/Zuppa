@@ -1,16 +1,17 @@
 //! Tags of artists and indexers: an indexer with tags is only searched for artists sharing one.
+use askama::Template;
 use axum::{
     Form, Router,
     extract::{Path, State},
     response::{IntoResponse, Redirect, Response},
-    routing::post,
+    routing::{get, post},
 };
 use sqlx::{PgConnection, PgPool};
 
-use crate::{AppError, AppState, auth::User};
+use crate::{AppError, AppState, auth::User, render};
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/artists/{id}/tags", post(save_artist))
+    Router::new().route("/artists/{id}/tags", post(save_artist)).route("/settings/tags", get(page)).route("/settings/tags/{id}/delete", post(delete))
 }
 
 #[derive(Clone, Copy)]
@@ -65,6 +66,45 @@ async fn save_artist(_: User, State(s): State<AppState>, Path(id): Path<i64>, Fo
     Ok(Redirect::to(&format!("/artists/{id}")).into_response())
 }
 
+#[derive(sqlx::FromRow)]
+struct TagRow {
+    id: i64,
+    label: String,
+    artists: i64,
+    /// Names.
+    indexers: Vec<String>,
+}
+
+#[derive(Template)]
+#[template(path = "settings_tags.html")]
+struct TagsPage {
+    user: Option<User>,
+    tags: Vec<TagRow>,
+}
+
+async fn page(user: User, State(s): State<AppState>) -> Result<Response, AppError> {
+    let tags = sqlx::query_as(
+        "SELECT id, label, (SELECT count(*) FROM artist_tags WHERE tag_id = t.id) AS artists,
+                ARRAY(SELECT i.name FROM indexers i JOIN indexer_tags x ON x.indexer_id = i.id WHERE x.tag_id = t.id ORDER BY i.name) AS indexers
+         FROM tags t ORDER BY label",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    render(TagsPage { user: Some(user), tags })
+}
+
+/// Deletes a tag nothing has; one given to something since the page loaded stays.
+async fn delete(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+    sqlx::query(
+        "DELETE FROM tags WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM artist_tags WHERE tag_id = $1)
+         AND NOT EXISTS (SELECT 1 FROM indexer_tags WHERE tag_id = $1)",
+    )
+    .bind(id)
+    .execute(&s.db)
+    .await?;
+    Ok(Redirect::to("/settings/tags").into_response())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,5 +138,26 @@ mod tests {
         expected.sort_unstable();
         assert_eq!(ids, expected);
         assert_eq!(all.iter().map(|t| t.2).collect::<Vec<_>>(), [true, false, false]);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn only_unused_tags_are_deleted(db: PgPool) {
+        sqlx::raw_sql(
+            "INSERT INTO tags (id, label) VALUES (1, 'on artist'), (2, 'on indexer'), (3, 'unused');
+             INSERT INTO artists (id, mbid, name, sort_name) VALUES (1, gen_random_uuid(), 'A', 'A');
+             INSERT INTO indexers (id, name, url) VALUES (1, 'I', 'x');
+             INSERT INTO artist_tags VALUES (1, 1);
+             INSERT INTO indexer_tags VALUES (1, 2);",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        for id in 1..=3 {
+            let user = User { username: "u".into() };
+            assert!(delete(user, State(AppState { db: db.clone() }), Path(id)).await.is_ok());
+        }
+        let left: Vec<i64> = sqlx::query_scalar("SELECT id FROM tags ORDER BY id").fetch_all(&db).await.unwrap();
+        assert_eq!(left, [1, 2]);
     }
 }
