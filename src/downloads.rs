@@ -75,14 +75,19 @@ struct Upgrade {
     targets: Vec<String>,
     /// The album's files now, deleted on Replace.
     old: Vec<String>,
+    album_id: i64,
+    /// Files only guessed to be the album's; they wait in the review queue and Replace keeps them.
+    unsure: i64,
 }
 
 async fn page(user: User, State(s): State<AppState>, axum::extract::Query(lq): axum::extract::Query<ListQuery>) -> Result<Response, AppError> {
     let upgrades = sqlx::query_as(
         "SELECT d.id, r.title AS album, d.title, d.targets,
-                ARRAY(SELECT f.path FROM files f WHERE f.release_group_id = r.id ORDER BY f.path) AS old
+                ARRAY(SELECT f.path FROM files f WHERE f.release_group_id = r.id AND f.match_confidence >= $1 ORDER BY f.path) AS old,
+                r.id AS album_id, (SELECT count(*) FROM files f WHERE f.release_group_id = r.id AND f.match_confidence < $1) AS unsure
          FROM downloads d JOIN release_groups r ON r.id = d.release_group_id WHERE d.state = 'upgrade' ORDER BY d.id",
     )
+    .bind(library::review_below(&s.db).await?)
     .fetch_all(&s.db)
     .await?;
     render(DownloadsPage { user: Some(user), upgrades, q: lq.q, sort: lq.sort })
@@ -97,13 +102,17 @@ async fn replace(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Res
     Ok(Redirect::to("/downloads").into_response())
 }
 
-/// Confirmed upgrade: puts the staged files in place of the album's current ones, which are only deleted
+/// Confirmed upgrade: puts the staged files in place of the album's current ones (not its unsure matches), which are only deleted
 /// once the new ones are in place and saved. On an error everything goes back to where it was.
 async fn replace_files(db: &PgPool, id: i64) -> anyhow::Result<()> {
     let _lock = IMPORTING.lock().await;
     let (rg, staged, targets): (i64, Vec<String>, Vec<String>) =
         sqlx::query_as("SELECT release_group_id, staged, targets FROM downloads WHERE id = $1 AND state = 'upgrade'").bind(id).fetch_one(db).await?;
-    let old: Vec<String> = sqlx::query_scalar("SELECT path FROM files WHERE release_group_id = $1").bind(rg).fetch_all(db).await?;
+    let old: Vec<String> = sqlx::query_scalar("SELECT path FROM files WHERE release_group_id = $1 AND match_confidence >= $2")
+        .bind(rg)
+        .bind(library::review_below(db).await?)
+        .fetch_all(db)
+        .await?;
     let stage_dir = staged_dir(db, id).await?;
     let roots = library::mounted_roots(db).await?;
     // Committed after the files have moved, so that only the commit itself can still fail then.
@@ -168,7 +177,7 @@ fn swap(id: i64, old: &[String], staged: &[String], targets: &[String], roots: &
         }
         for (from, to) in staged.iter().zip(targets) {
             let (from, to) = (PathBuf::from(from), PathBuf::from(to));
-            anyhow::ensure!(!to.exists(), "{} exists and is not part of this album", to.display());
+            anyhow::ensure!(!to.exists(), "{} exists and is not a confirmed file of this album", to.display());
             let dir = to.parent().context("no parent folder")?;
             library::create_folder(roots, dir)?;
             std::fs::rename(&from, &to).with_context(|| format!("moving {} to {}", from.display(), to.display()))?;
@@ -896,9 +905,14 @@ fn nothing_usable(total: usize, best_rejected: Option<(&str, &str)>, upgrade: bo
 }
 
 /// Rank of the album's worst file in the profile (0 = best); None if it has no files or one isn't rescanned yet.
+/// Unsure matches don't count: Replace keeps them, so they would ask for the same upgrade forever.
 pub(crate) async fn album_rank(db: &PgPool, q: &crate::sources::torznab::Quality, album: i64) -> anyhow::Result<Option<usize>> {
     let files: Vec<(String, Option<i32>, Option<i32>)> =
-        sqlx::query_as("SELECT format, bitrate, bit_depth FROM files WHERE release_group_id = $1").bind(album).fetch_all(db).await?;
+        sqlx::query_as("SELECT format, bitrate, bit_depth FROM files WHERE release_group_id = $1 AND match_confidence >= $2")
+            .bind(album)
+            .bind(library::review_below(db).await?)
+            .fetch_all(db)
+            .await?;
     let mut worst = None;
     for (ext, br, bd) in &files {
         let Some(f) = q.file_format(ext, *br, *bd) else { return Ok(None) };
@@ -1727,6 +1741,63 @@ mod tests {
         assert_eq!(rows, [row(1, "failed", 0), row(2, "failed", 0), row(3, "upgrade", 1), row(4, "upgrade", 1)]);
     }
 
+    /// Replace leaves unsure matches alone, and fails without touching anything when one is in the way (#79).
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn replace_keeps_unsure_matches(db: sqlx::PgPool) {
+        let root = std::env::temp_dir().join(format!("zuppa-replace-unsure-{}", std::process::id()));
+        crate::library::set_library_path(&db, root.to_str().unwrap()).await.unwrap();
+        let rg: i64 = sqlx::query_scalar(
+            "WITH a AS (INSERT INTO artists (mbid, name, sort_name) VALUES (gen_random_uuid(), 'A', 'A') RETURNING id)
+             INSERT INTO release_groups (artist_id, mbid, title) SELECT id, gen_random_uuid(), 'B' FROM a RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let id: i64 = sqlx::query_scalar("INSERT INTO downloads (release_group_id, title, state) VALUES ($1, 'T', 'upgrade') RETURNING id")
+            .bind(rg)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let stage = super::staging_dir(&db, id).await.unwrap();
+        std::fs::create_dir_all(&stage).unwrap();
+        let (staged, sure, guess) = (stage.join("new.mp3"), root.join("sure.mp3"), root.join("guess.mp3"));
+        std::fs::write(&staged, b"new").unwrap();
+        for (path, confidence) in [(&sure, 1.0f32), (&guess, 0.5)] {
+            std::fs::write(path, b"old").unwrap();
+            sqlx::query("INSERT INTO files (path, size, format, release_group_id, match_confidence) VALUES ($1, 1, 'mp3', $2, $3)")
+                .bind(path.to_str().unwrap())
+                .bind(rg)
+                .bind(confidence)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+        let aim = async |target: &std::path::Path| {
+            sqlx::query("UPDATE downloads SET staged = ARRAY[$2], targets = ARRAY[$3] WHERE id = $1")
+                .bind(id)
+                .bind(staged.to_str().unwrap())
+                .bind(target.to_str().unwrap())
+                .execute(&db)
+                .await
+                .unwrap();
+        };
+        let read = |p: &std::path::Path| std::fs::read(p).ok();
+        aim(&guess).await;
+        let refused = super::replace_files(&db, id).await.is_err();
+        let untouched = (read(&staged), read(&sure), read(&guess));
+        aim(&sure).await;
+        super::replace_files(&db, id).await.unwrap();
+        let replaced = (read(&sure), read(&guess));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(refused);
+        assert_eq!(untouched, (Some(b"new".to_vec()), Some(b"old".to_vec()), Some(b"old".to_vec())));
+        assert_eq!(replaced, (Some(b"new".to_vec()), Some(b"old".to_vec())));
+        let rows: Vec<(String, f32)> =
+            sqlx::query_as("SELECT path, match_confidence FROM files WHERE release_group_id = $1 ORDER BY path").bind(rg).fetch_all(&db).await.unwrap();
+        assert_eq!(rows, [(guess.to_str().unwrap().to_owned(), 0.5), (sure.to_str().unwrap().to_owned(), 1.0)]);
+    }
+
     /// A Replace that fails, on a move or on saving, puts everything back, and works once the cause is gone (#72).
     #[sqlx::test]
     #[ignore = "needs DATABASE_URL"]
@@ -1757,7 +1828,12 @@ mod tests {
         std::fs::write(&blocker, b"in the way").unwrap();
         for p in &old {
             std::fs::write(p, format!("old {p}")).unwrap();
-            sqlx::query("INSERT INTO files (path, size, format, release_group_id) VALUES ($1, 1, 'mp3', $2)").bind(p).bind(rg).execute(&db).await.unwrap();
+            sqlx::query("INSERT INTO files (path, size, format, release_group_id, match_confidence) VALUES ($1, 1, 'mp3', $2, 1.0)")
+                .bind(p)
+                .bind(rg)
+                .execute(&db)
+                .await
+                .unwrap();
         }
         for p in &staged {
             std::fs::write(p, format!("new {p}")).unwrap();

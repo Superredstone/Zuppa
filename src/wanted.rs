@@ -176,16 +176,18 @@ fn ago(now: DateTime<Utc>, at: DateTime<Utc>) -> String {
     }
 }
 
-/// Albums with files below the "upgrade until" format of their artist's profile: id → description.
+/// Albums with files (unsure matches aside, see `downloads::album_rank`) below the "upgrade until" format of their
+/// artist's profile: id → description.
 async fn below_target(db: &PgPool, ids: &[i64]) -> anyhow::Result<HashMap<i64, String>> {
     let profiles = crate::settings::qualities(db).await?;
     // (album, profile, extension, bitrate, bit depth)
     type FileRow = (i64, i64, String, Option<i32>, Option<i32>);
     let files: Vec<FileRow> = sqlx::query_as(
         "SELECT r.id, a.quality_profile_id, f.format, f.bitrate, f.bit_depth FROM files f JOIN release_groups r ON r.id = f.release_group_id
-         JOIN artists a ON a.id = r.artist_id WHERE r.id = ANY($1) AND a.quality_profile_id IS NOT NULL",
+         JOIN artists a ON a.id = r.artist_id WHERE r.id = ANY($1) AND a.quality_profile_id IS NOT NULL AND f.match_confidence >= $2",
     )
     .bind(ids)
+    .bind(crate::library::review_below(db).await?)
     .fetch_all(db)
     .await?;
     let mut by_album: HashMap<(i64, i64), Vec<_>> = HashMap::new();
@@ -640,7 +642,7 @@ mod tests {
                  FROM unnest(ARRAY[90, 91, 92]) p;
              INSERT INTO artists (id, mbid, name, sort_name, quality_profile_id) SELECT p, gen_random_uuid(), 'A', 'A', p FROM unnest(ARRAY[90, 91, 92]) p;
              INSERT INTO release_groups (id, mbid, artist_id, title) SELECT id, gen_random_uuid(), id, 'B' FROM artists;
-             INSERT INTO files (path, size, format, bitrate, release_group_id) SELECT id::text, 1, 'mp3', 320, id FROM artists;",
+             INSERT INTO files (path, size, format, bitrate, release_group_id, match_confidence) SELECT id::text, 1, 'mp3', 320, id, 1.0 FROM artists;",
         )
         .execute(&db)
         .await
