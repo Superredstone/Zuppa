@@ -201,12 +201,7 @@ async fn discard(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Res
 /// Rejected upgrade: deletes the staged copy only and keeps the release as failed so it isn't grabbed again.
 async fn discard_files(db: &PgPool, id: i64) -> anyhow::Result<()> {
     let _lock = IMPORTING.lock().await;
-    let dir = staged_dir(db, id).await?;
-    tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&dir) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).with_context(|| format!("deleting {}", dir.display())),
-        _ => Ok(()),
-    })
-    .await??;
+    delete_staged(db, id).await?;
     sqlx::query("UPDATE downloads SET state = 'failed', message = 'Upgrade discarded', staged = '{}' WHERE id = $1 AND state = 'upgrade'")
         .bind(id)
         .execute(db)
@@ -214,6 +209,16 @@ async fn discard_files(db: &PgPool, id: i64) -> anyhow::Result<()> {
     // An upload has no release to avoid and no client that lists it, so its row would never go away.
     sqlx::query("DELETE FROM downloads WHERE id = $1 AND state = 'failed' AND client_id IS NULL AND link = '' AND hash = ''").bind(id).execute(db).await?;
     Ok(())
+}
+
+/// Deletes a download's staging folder, if it has one. The caller holds `IMPORTING`.
+async fn delete_staged(db: &PgPool, id: i64) -> anyhow::Result<()> {
+    let dir = staged_dir(db, id).await?;
+    tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).with_context(|| format!("deleting {}", dir.display())),
+        _ => Ok(()),
+    })
+    .await?
 }
 
 /// Root folder of the download's artist.
@@ -569,13 +574,15 @@ struct RemoveForm {
 }
 
 async fn remove(_: User, State(s): State<AppState>, Path(id): Path<i64>, axum::Form(f): axum::Form<RemoveForm>) -> Result<Response, AppError> {
-    forget(&s.db, id, f.keep, f.ignore, f.delete_files).await?;
+    // Spawned so that leaving the page can't stop it halfway.
+    tokio::spawn(async move { forget(&s.db, id, f.keep, f.ignore, f.delete_files).await }).await??;
     Ok(Redirect::to("/downloads").into_response())
 }
 
 /// Takes a download off its client (optionally with its data, or not at all with `keep`) and forgets it, so auto-search may grab the album again;
 /// with `ignore` it is kept as failed and "Ignored" instead, so that torrent is never sent again. Already imported library files are hardlinks and stay.
 pub(crate) async fn forget(db: &PgPool, id: i64, keep: bool, ignore: bool, delete_files: bool) -> anyhow::Result<()> {
+    let _lock = IMPORTING.lock().await;
     if keep {
         if let Some((c, _)) = client_of(db, id).await? {
             c.connect().await?.release(db, c.id, id).await?;
@@ -583,25 +590,32 @@ pub(crate) async fn forget(db: &PgPool, id: i64, keep: bool, ignore: bool, delet
     } else {
         take_off(db, id, delete_files).await?;
     }
-    let sql = if ignore { "UPDATE downloads SET state = 'failed', message = 'Ignored' WHERE id = $1" } else { "DELETE FROM downloads WHERE id = $1" };
+    // After the client, so that an error there keeps the upgrade usable.
+    delete_staged(db, id).await?;
+    let sql =
+        if ignore { "UPDATE downloads SET state = 'failed', message = 'Ignored', staged = '{}' WHERE id = $1" } else { "DELETE FROM downloads WHERE id = $1" };
     sqlx::query(sql).bind(id).execute(db).await?;
     Ok(())
 }
 
 /// Takes a download off its client, marks it failed (so its release is never picked again) and searches the album anew.
 async fn retry(_: User, State(s): State<AppState>, Path(id): Path<i64>, axum::Form(f): axum::Form<RemoveForm>) -> Result<Response, AppError> {
-    retry_search(&s.db, id, f.delete_files).await?;
+    // Spawned so that leaving the page can't stop it halfway.
+    tokio::spawn(async move { retry_search(&s.db, id, f.delete_files).await }).await??;
     Ok(Redirect::to("/downloads").into_response())
 }
 
 /// Takes a download off its client, marks it failed so searches skip it, and searches its album again in the background.
 pub(crate) async fn retry_search(db: &PgPool, id: i64, delete_files: bool) -> anyhow::Result<()> {
+    let _lock = IMPORTING.lock().await;
     take_off(db, id, delete_files).await?;
-    let album: i64 =
-        sqlx::query_scalar("UPDATE downloads SET state = 'failed', message = 'Retried with a new search' WHERE id = $1 RETURNING release_group_id")
-            .bind(id)
-            .fetch_one(db)
-            .await?;
+    delete_staged(db, id).await?;
+    let album: i64 = sqlx::query_scalar(
+        "UPDATE downloads SET state = 'failed', message = 'Retried with a new search', staged = '{}' WHERE id = $1 RETURNING release_group_id",
+    )
+    .bind(id)
+    .fetch_one(db)
+    .await?;
     let db = db.clone();
     tokio::spawn(async move {
         // Not `search_wanted`: it does nothing while another run is going.
@@ -1538,6 +1552,55 @@ mod tests {
         }
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(results, [true; 5]);
+    }
+
+    /// Remove and Retry delete a waiting upgrade's staged copy, but nobody else's, and not if the client fails (#81).
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn remove_and_retry_delete_staged_files(db: sqlx::PgPool) {
+        let root = std::env::temp_dir().join(format!("zuppa-forget-{}", std::process::id()));
+        crate::library::set_library_path(&db, root.to_str().unwrap()).await.unwrap();
+        let rg: i64 = sqlx::query_scalar(
+            "WITH a AS (INSERT INTO artists (mbid, name, sort_name) VALUES (gen_random_uuid(), 'A', 'A') RETURNING id)
+             INSERT INTO release_groups (artist_id, mbid, title) SELECT id, gen_random_uuid(), 'B' FROM a RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let mut ups = Vec::new();
+        for _ in 0..5 {
+            let id: i64 = sqlx::query_scalar("INSERT INTO downloads (release_group_id, title, state) VALUES ($1, 'T', 'upgrade') RETURNING id")
+                .bind(rg)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+            let stage = super::staging_dir(&db, id).await.unwrap();
+            std::fs::create_dir_all(&stage).unwrap();
+            let song = stage.join("1.mp3");
+            std::fs::write(&song, b"music").unwrap();
+            sqlx::query("UPDATE downloads SET staged = ARRAY[$2] WHERE id = $1").bind(id).bind(song.to_str().unwrap()).execute(&db).await.unwrap();
+            ups.push((id, stage));
+        }
+        super::forget(&db, ups[0].0, false, false, false).await.unwrap();
+        super::forget(&db, ups[1].0, false, true, false).await.unwrap();
+        super::retry_search(&db, ups[2].0, false).await.unwrap();
+        // Nothing listens there.
+        sqlx::query(
+            "WITH c AS (INSERT INTO download_clients (kind, name, url) VALUES ('qbittorrent', 'Q', 'http://127.0.0.1:1') RETURNING id)
+             UPDATE downloads SET client_id = (SELECT id FROM c) WHERE id = $1",
+        )
+        .bind(ups[3].0)
+        .execute(&db)
+        .await
+        .unwrap();
+        let refused = super::forget(&db, ups[3].0, false, false, false).await.is_err();
+        let left: Vec<bool> = ups.iter().map(|(_, d)| d.exists()).collect();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(refused);
+        assert_eq!(left, [false, false, false, true, true]);
+        let rows: Vec<(i64, String, i32)> = sqlx::query_as("SELECT id, state, cardinality(staged) FROM downloads ORDER BY id").fetch_all(&db).await.unwrap();
+        let row = |i: usize, state: &str, staged| (ups[i].0, state.to_owned(), staged);
+        assert_eq!(rows, [row(1, "failed", 0), row(2, "failed", 0), row(3, "upgrade", 1), row(4, "upgrade", 1)]);
     }
 
     /// A Replace that fails, on a move or on saving, puts everything back, and works once the cause is gone (#72).
