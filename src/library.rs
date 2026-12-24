@@ -2073,8 +2073,8 @@ async fn remove_files(db: &PgPool, ids: &[i64]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The album's files "Delete files" deletes: not the unsure matches in the review queue, which may be another album's.
-async fn sure_files(db: &PgPool, album: i64) -> Result<Vec<i64>, sqlx::Error> {
+/// The album's files that surely are its own, which "Delete files" deletes: not the unsure matches in the review queue, which may be another album's.
+pub(crate) async fn sure_files(db: &PgPool, album: i64) -> Result<Vec<i64>, sqlx::Error> {
     sqlx::query_scalar("SELECT id FROM files WHERE release_group_id = $1 AND match_confidence >= $2")
         .bind(album)
         .bind(review_below(db).await?)

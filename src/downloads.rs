@@ -773,19 +773,21 @@ async fn search_if_wanted(db: &PgPool, id: i64, unmonitored: bool) -> anyhow::Re
 }
 
 /// What `search_wanted` searches, as (album, title, rank of its worst file; None = not an upgrade).
-/// `unmonitored` includes albums that aren't monitored.
+/// `unmonitored`, for an album the user asked for, includes albums that aren't monitored and those with only unsure matches.
+/// Otherwise unsure matches hold an album back: every file matched by name is one until it is reviewed.
 async fn to_search(db: &PgPool, artist: Option<i64>, album: Option<i64>, unmonitored: bool) -> anyhow::Result<Vec<(i64, String, Option<usize>)>> {
     let wanted: Vec<(i64, String)> = sqlx::query_as(
         "SELECT r.id, r.title FROM release_groups r
          WHERE (r.monitored OR $3) AND ($1::bigint IS NULL OR r.artist_id = $1) AND ($2::bigint IS NULL OR r.id = $2)
            AND r.first_release_date <> '' AND r.first_release_date <= to_char(now(), 'YYYY-MM-DD')
-           AND NOT EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id)
+           AND NOT EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id AND (NOT $3 OR f.match_confidence >= $4))
            AND NOT EXISTS (SELECT 1 FROM downloads d WHERE d.release_group_id = r.id AND d.state <> 'failed')
          ORDER BY r.id",
     )
     .bind(artist)
     .bind(album)
     .bind(unmonitored)
+    .bind(library::review_below(db).await?)
     .fetch_all(db)
     .await?;
     let have: Vec<(i64, String, Option<i64>)> = sqlx::query_as(
@@ -838,10 +840,10 @@ pub(crate) async fn search_album_now(db: &PgPool, id: i64) -> anyhow::Result<Str
     if busy {
         return Ok("Already downloading or waiting for you on the Downloads page".into());
     }
-    let files: i64 = sqlx::query_scalar("SELECT count(*) FROM files WHERE release_group_id = $1").bind(id).fetch_one(db).await?;
     let quality = crate::settings::album_quality(db, id).await?;
     let mut worst = None;
-    if files > 0 {
+    // Only unsure matches: searched as if it had no files.
+    if !library::sure_files(db, id).await?.is_empty() {
         match (quality.cutoff(), album_rank(db, &quality, id).await?) {
             (Some(c), Some(w)) if w > c => worst = Some(w),
             _ => return Ok("Its files already meet your quality profile".into()),
@@ -1519,6 +1521,26 @@ mod tests {
         assert!(super::search_if_wanted(&db, 4, false).await.unwrap().is_some());
         // Asked for by hand, an unmonitored album is searched too.
         assert!(super::search_if_wanted(&db, 2, true).await.unwrap().is_some());
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn unsure_matches_only_hold_back_auto_search(db: sqlx::PgPool) {
+        sqlx::raw_sql(
+            "INSERT INTO artists (id, mbid, name, sort_name) VALUES (1, gen_random_uuid(), 'A', 'A');
+             INSERT INTO release_groups (id, artist_id, mbid, title, monitored, first_release_date)
+             SELECT i, 1, gen_random_uuid(), 'Album ' || i, true, '2000' FROM generate_series(1, 2) i;
+             INSERT INTO files (path, size, format, release_group_id, match_confidence) VALUES ('/m/1', 1, 'flac', 1, 0.8), ('/m/2', 1, 'flac', 2, 1.0);",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        assert!(super::to_search(&db, None, None, false).await.unwrap().is_empty());
+        assert_eq!(super::to_search(&db, None, Some(1), true).await.unwrap(), [(1, "Album 1".to_owned(), None)]);
+        assert!(super::to_search(&db, None, Some(2), true).await.unwrap().is_empty());
+        let meets = "Its files already meet your quality profile";
+        assert_ne!(super::search_album_now(&db, 1).await.unwrap(), meets);
+        assert_eq!(super::search_album_now(&db, 2).await.unwrap(), meets);
     }
 
     /// After an album's files are deleted its torrent is still in qBittorrent, which refuses to add it twice.
