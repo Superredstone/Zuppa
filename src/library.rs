@@ -2100,22 +2100,32 @@ async fn delete_artist(_: User, State(s): State<AppState>, Path(id): Path<i64>, 
 
 /// Deletes the album's files, except unsure matches, and unmonitors it; the album itself comes from MusicBrainz and stays listed.
 async fn delete_album(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
-    remove_files(&s.db, &sure_files(&s.db, id).await?).await?;
-    crate::downloads::forget_imported(&s.db, id).await?;
-    sqlx::query("UPDATE release_groups SET monitored = false WHERE id = $1").bind(id).execute(&s.db).await?;
+    // Spawned so that leaving the page can't stop it halfway.
+    tokio::spawn(async move {
+        remove_files(&s.db, &sure_files(&s.db, id).await?).await?;
+        // Before the import is forgotten, or a search in between would grab the album again.
+        sqlx::query("UPDATE release_groups SET monitored = false WHERE id = $1").bind(id).execute(&s.db).await?;
+        crate::downloads::forget_imported(&s.db, id).await
+    })
+    .await??;
     Ok(Redirect::to(&format!("/albums/{id}")).into_response())
 }
 
 async fn delete_song(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
-    let album: Option<i64> = sqlx::query_scalar("SELECT coalesce(manual_release_group_id, release_group_id) FROM files WHERE id = $1")
-        .bind(id)
-        .fetch_optional(&s.db)
-        .await?
-        .flatten();
-    remove_files(&s.db, &[id]).await?;
-    if let Some(album) = album {
-        crate::downloads::forget_imported(&s.db, album).await?;
-    }
+    // Spawned so that leaving the page can't stop it halfway.
+    let album = tokio::spawn(async move {
+        let album: Option<i64> = sqlx::query_scalar("SELECT coalesce(manual_release_group_id, release_group_id) FROM files WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&s.db)
+            .await?
+            .flatten();
+        remove_files(&s.db, &[id]).await?;
+        if let Some(album) = album {
+            crate::downloads::forget_imported(&s.db, album).await?;
+        }
+        anyhow::Ok(album)
+    })
+    .await??;
     Ok(Redirect::to(&album.map_or("/library".into(), |a| format!("/albums/{a}"))).into_response())
 }
 
@@ -5361,6 +5371,29 @@ mod slug_tests {
         sqlx::query(files).bind(album).execute(&db).await.unwrap();
         assert!(delete_album(user(), state(), Path(album)).await.is_ok());
         assert_eq!(states().await, ["failed", "failed"]);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn leaving_the_page_does_not_stop_a_deletion(db: PgPool) {
+        let (_, album) = add_album(&db, true, false, true).await;
+        add_file(&db, album).await;
+        sqlx::query("UPDATE files SET match_confidence = 1.0").execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO downloads (release_group_id, title, state) VALUES ($1, 't', 'imported')").bind(album).execute(&db).await.unwrap();
+        // An import is running, and the user leaves while the deletion waits for it.
+        let import = crate::downloads::IMPORTING.lock().await;
+        let request = delete_album(User { username: "u".into() }, State(AppState { db: db.clone() }), Path(album));
+        assert!(tokio::time::timeout(std::time::Duration::from_secs(1), request).await.is_err());
+        let monitored: bool = sqlx::query_scalar("SELECT monitored FROM release_groups WHERE id = $1").bind(album).fetch_one(&db).await.unwrap();
+        assert!(!monitored);
+        drop(import);
+        for _ in 0..100 {
+            if sqlx::query_scalar::<_, i64>("SELECT count(*) FROM downloads").fetch_one(&db).await.unwrap() == 0 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the import was not forgotten");
     }
 
     #[sqlx::test]
