@@ -598,6 +598,27 @@ pub(crate) async fn forget(db: &PgPool, id: i64, keep: bool, ignore: bool, delet
     Ok(())
 }
 
+/// Forgets the imports of an album whose files were deleted, or it would count as still being imported and never be
+/// searched again. Does nothing while the album has files; uncertain matches don't count.
+pub(crate) async fn forget_imported(db: &PgPool, album: i64) -> anyhow::Result<()> {
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM downloads WHERE release_group_id = $1 AND state = 'imported' AND NOT EXISTS
+             (SELECT 1 FROM files WHERE coalesce(manual_release_group_id, release_group_id) = $1 AND match_confidence >= $2)",
+    )
+    .bind(album)
+    .bind(library::review_below(db).await?)
+    .fetch_all(db)
+    .await?;
+    for id in ids {
+        // Its torrent stays and moves to the External torrents page, where it can be imported again.
+        if let Err(e) = forget(db, id, true, false, false).await {
+            tracing::warn!("releasing download {id} from its client: {e:#}");
+            sqlx::query("DELETE FROM downloads WHERE id = $1").bind(id).execute(db).await?;
+        }
+    }
+    Ok(())
+}
+
 /// Takes a download off its client, marks it failed (so its release is never picked again) and searches the album anew.
 async fn retry(_: User, State(s): State<AppState>, Path(id): Path<i64>, axum::Form(f): axum::Form<RemoveForm>) -> Result<Response, AppError> {
     // Spawned so that leaving the page can't stop it halfway.

@@ -2076,6 +2076,7 @@ async fn delete_album(_: User, State(s): State<AppState>, Path(id): Path<i64>) -
             .fetch_all(&s.db)
             .await?;
     remove_files(&s.db, &ids).await?;
+    crate::downloads::forget_imported(&s.db, id).await?;
     sqlx::query("UPDATE release_groups SET monitored = false WHERE id = $1").bind(id).execute(&s.db).await?;
     Ok(Redirect::to(&format!("/albums/{id}")).into_response())
 }
@@ -2087,6 +2088,9 @@ async fn delete_song(_: User, State(s): State<AppState>, Path(id): Path<i64>) ->
         .await?
         .flatten();
     remove_files(&s.db, &[id]).await?;
+    if let Some(album) = album {
+        crate::downloads::forget_imported(&s.db, album).await?;
+    }
     Ok(Redirect::to(&album.map_or("/library".into(), |a| format!("/albums/{a}"))).into_response())
 }
 
@@ -5239,6 +5243,32 @@ mod slug_tests {
         left.sort();
         kept.sort();
         assert_eq!(left, kept);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn deleting_files_forgets_imports(db: PgPool) {
+        let (_, album) = add_album(&db, true, false, true).await;
+        // Its client can't be reached, which must not keep the row either.
+        sqlx::query("INSERT INTO download_clients (id, kind, name, url) VALUES (99, 'qbittorrent', 'Gone', 'http://127.0.0.1:1')").execute(&db).await.unwrap();
+        let import = "INSERT INTO downloads (release_group_id, title, state, client_id) VALUES ($1, 't', 'imported', 99), ($1, 't', 'failed', NULL)";
+        let files = "INSERT INTO files (path, size, format, release_group_id, match_confidence)
+                     VALUES ('/m/gone1.mp3', 1, 'mp3', $1, 1.0), ('/m/gone2.mp3', 1, 'mp3', $1, 1.0) RETURNING id";
+        let states = async || sqlx::query_scalar::<_, String>("SELECT state FROM downloads ORDER BY id").fetch_all(&db).await.unwrap();
+        let user = || User { username: "u".into() };
+        let state = || State(AppState { db: db.clone() });
+
+        sqlx::query(import).bind(album).execute(&db).await.unwrap();
+        let ids: Vec<i64> = sqlx::query_scalar(files).bind(album).fetch_all(&db).await.unwrap();
+        assert!(delete_song(user(), state(), Path(ids[0])).await.is_ok());
+        assert_eq!(states().await, ["imported", "failed"], "a song is left");
+        assert!(delete_song(user(), state(), Path(ids[1])).await.is_ok());
+        assert_eq!(states().await, ["failed"]);
+
+        sqlx::query(import).bind(album).execute(&db).await.unwrap();
+        sqlx::query(files).bind(album).execute(&db).await.unwrap();
+        assert!(delete_album(user(), state(), Path(album)).await.is_ok());
+        assert_eq!(states().await, ["failed", "failed"]);
     }
 
     #[sqlx::test]
