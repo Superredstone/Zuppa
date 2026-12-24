@@ -1600,14 +1600,16 @@ mod tests {
     async fn sending_takes_over_a_torrent_the_client_has(db: sqlx::PgPool) {
         use axum::routing::{get, post};
         let hash = "a".repeat(40);
-        let held = serde_json::json!([{ "name": "T", "progress": 1.0, "size": 1, "state": "stalledUP", "dlspeed": 0, "eta": 0, "tags": "mine",
+        let held = serde_json::json!([{ "name": "T", "progress": 1.0, "size": 1, "state": "STATE", "dlspeed": 0, "eta": 0, "tags": "mine",
                                         "content_path": "/x", "hash": hash, "infohash_v1": hash }])
         .to_string();
+        let now = std::sync::Arc::new(std::sync::Mutex::new(""));
+        let now2 = now.clone();
         let tagged = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let tagged2 = tagged.clone();
         let app = axum::Router::new()
             .route("/api/v2/auth/login", post(|| async { "Ok." }))
-            .route("/api/v2/torrents/info", get(move || async move { held }))
+            .route("/api/v2/torrents/info", get(move || async move { held.replace("STATE", *now2.lock().unwrap()) }))
             .route("/api/v2/torrents/addTags", post(move |body: String| async move { tagged2.lock().unwrap().push(body) }))
             .route("/api/v2/torrents/add", post(|| async { "Fails." }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1622,9 +1624,20 @@ mod tests {
         .unwrap();
         sqlx::query("INSERT INTO download_clients (kind, name, url) VALUES ('qbittorrent', 'Q', $1)").bind(&url).execute(&db).await.unwrap();
         let link = format!("magnet:?xt=urn:btih:{hash}");
-        crate::library::send(&db, rg, "T", &link).await.unwrap();
-        assert_eq!(*tagged.lock().unwrap(), [format!("hashes={hash}&tags=zuppa")]);
         let state = async || sqlx::query_scalar::<_, String>("SELECT state FROM downloads").fetch_all(&db).await.unwrap();
+        // One that can't finish by itself is left alone, and the user told why.
+        for (s, why) in [("missingFiles", "missing"), ("error", "error"), ("pausedDL", "stopped"), ("stoppedDL", "stopped")] {
+            *now.lock().unwrap() = s;
+            let e = crate::library::send(&db, rg, "T", &link).await.expect_err(s).to_string();
+            assert!(e.contains(why), "{s}: {e}");
+            assert!(state().await.is_empty() && tagged.lock().unwrap().is_empty(), "{s}");
+        }
+        for s in ["downloading", "queuedDL", "stalledDL", "checkingDL", "metaDL", "pausedUP", "stoppedUP", "stalledUP"] {
+            *now.lock().unwrap() = s;
+            sqlx::query("DELETE FROM downloads").execute(&db).await.unwrap();
+            crate::library::send(&db, rg, "T", &link).await.expect(s);
+            assert_eq!(std::mem::take(&mut *tagged.lock().unwrap()), [format!("hashes={hash}&tags=zuppa")], "{s}");
+        }
         assert_eq!(state().await, ["downloading"]);
         // Now it belongs to that download, so another one can't take it.
         assert!(crate::library::send(&db, rg, "T", &link).await.is_err());
