@@ -737,9 +737,38 @@ pub(crate) async fn search_wanted(db: &PgPool, manual: bool, artist: Option<i64>
     // Shows "searching" on the Wanted page while the album list is still being worked out.
     *PROGRESS.lock().unwrap() = Some((0, 0));
     let _clear = ClearProgress;
-    let wanted: Vec<(i64, String, Option<i64>)> = sqlx::query_as(
-        "SELECT r.id, r.title, a.quality_profile_id FROM release_groups r JOIN artists a ON a.id = r.artist_id
-         WHERE (r.monitored OR $2::bigint IS NOT NULL) AND ($1::bigint IS NULL OR r.artist_id = $1) AND ($2::bigint IS NULL OR r.id = $2)
+    let todo = to_search(db, artist, album, album.is_some()).await?;
+    let total = todo.len();
+    *PROGRESS.lock().unwrap() = Some((0, total));
+    for (i, (id, title, _)) in todo.into_iter().enumerate() {
+        match search_if_wanted(db, id, album.is_some()).await {
+            Ok(Some(note)) => tracing::info!("auto search: {title}: {note}"),
+            Ok(None) => {
+                *PROGRESS.lock().unwrap() = Some((i + 1, total));
+                continue;
+            }
+            Err(e) => tracing::warn!("auto search: {title}: {e:#}"),
+        }
+        *PROGRESS.lock().unwrap() = Some((i + 1, total));
+        // Be gentle with indexers.
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+    Ok(())
+}
+
+/// Searches an album from the list of a `search_wanted` run; None when it was removed, grabbed or unmonitored since.
+async fn search_if_wanted(db: &PgPool, id: i64, unmonitored: bool) -> anyhow::Result<Option<String>> {
+    let Some((_, _, worst)) = to_search(db, None, Some(id), unmonitored).await?.pop() else { return Ok(None) };
+    let quality = crate::settings::album_quality(db, id).await?;
+    search_one(db, &quality, id, worst).await.map(Some)
+}
+
+/// What `search_wanted` searches, as (album, title, rank of its worst file; None = not an upgrade).
+/// `unmonitored` includes albums that aren't monitored.
+async fn to_search(db: &PgPool, artist: Option<i64>, album: Option<i64>, unmonitored: bool) -> anyhow::Result<Vec<(i64, String, Option<usize>)>> {
+    let wanted: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT r.id, r.title FROM release_groups r
+         WHERE (r.monitored OR $3) AND ($1::bigint IS NULL OR r.artist_id = $1) AND ($2::bigint IS NULL OR r.id = $2)
            AND r.first_release_date <> '' AND r.first_release_date <= to_char(now(), 'YYYY-MM-DD')
            AND NOT EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id)
            AND NOT EXISTS (SELECT 1 FROM downloads d WHERE d.release_group_id = r.id AND d.state <> 'failed')
@@ -747,44 +776,36 @@ pub(crate) async fn search_wanted(db: &PgPool, manual: bool, artist: Option<i64>
     )
     .bind(artist)
     .bind(album)
+    .bind(unmonitored)
     .fetch_all(db)
     .await?;
     let have: Vec<(i64, String, Option<i64>)> = sqlx::query_as(
         "SELECT r.id, r.title, a.quality_profile_id FROM release_groups r JOIN artists a ON a.id = r.artist_id
          JOIN quality_profiles p ON p.id = a.quality_profile_id AND p.upgrade_until IS NOT NULL
-         WHERE (r.monitored OR $2::bigint IS NOT NULL) AND ($1::bigint IS NULL OR r.artist_id = $1) AND ($2::bigint IS NULL OR r.id = $2)
+         WHERE (r.monitored OR $3) AND ($1::bigint IS NULL OR r.artist_id = $1) AND ($2::bigint IS NULL OR r.id = $2)
            AND EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id)
            AND NOT EXISTS (SELECT 1 FROM downloads d WHERE d.release_group_id = r.id AND d.state IN ('downloading', 'review', 'upgrade'))
          ORDER BY r.id",
     )
     .bind(artist)
     .bind(album)
+    .bind(unmonitored)
     .fetch_all(db)
     .await?;
     let profiles = crate::settings::qualities(db).await?;
     // Only an install without any profile has artists without one.
     let none = crate::settings::default_quality(db).await?;
     let quality = |profile: Option<i64>| profile.and_then(|p| profiles.get(&p)).unwrap_or(&none);
-    // (album, title, profile, rank of its worst file; None = not an upgrade)
-    let mut todo: Vec<_> = wanted.into_iter().map(|(id, t, p)| (id, t, quality(p), None)).collect();
+    let mut todo: Vec<_> = wanted.into_iter().map(|(id, t)| (id, t, None)).collect();
     for (id, title, profile) in have {
         let q = quality(profile);
         if let (Some(cutoff), Some(worst)) = (q.cutoff(), album_rank(db, q, id).await?)
             && worst > cutoff
         {
-            todo.push((id, title, q, Some(worst)));
+            todo.push((id, title, Some(worst)));
         }
     }
-    let total = todo.len();
-    *PROGRESS.lock().unwrap() = Some((0, total));
-    for (i, (id, title, quality, worst)) in todo.into_iter().enumerate() {
-        let note = search_one(db, quality, id, worst).await?;
-        tracing::info!("auto search: {title}: {note}");
-        *PROGRESS.lock().unwrap() = Some((i + 1, total));
-        // Be gentle with indexers.
-        tokio::time::sleep(Duration::from_secs(10)).await;
-    }
-    Ok(())
+    Ok(todo)
 }
 
 /// (albums searched, albums to search) while a `search_wanted` run is going.
@@ -1444,6 +1465,36 @@ mod tests {
         assert_eq!(super::search_album_now(&db, rg).await.unwrap(), crate::library::NO_FIT);
         let note: Option<String> = sqlx::query_scalar("SELECT last_search_note FROM release_groups WHERE id = $1").bind(rg).fetch_one(&db).await.unwrap();
         assert_eq!(note.as_deref(), Some(crate::library::NO_FIT));
+    }
+
+    /// An album grabbed, unmonitored or removed after the list was made is left out when its turn comes.
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn search_rechecks_each_album(db: sqlx::PgPool) {
+        sqlx::raw_sql(
+            "INSERT INTO artists (id, mbid, name, sort_name) VALUES (1, gen_random_uuid(), 'A', 'A');
+             INSERT INTO release_groups (id, artist_id, mbid, title, monitored, first_release_date)
+             SELECT i, 1, gen_random_uuid(), 'Album ' || i, true, '2000' FROM generate_series(1, 4) i;",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let ids = |todo: Vec<(i64, String, Option<usize>)>| todo.into_iter().map(|t| t.0).collect::<Vec<_>>();
+        assert_eq!(ids(super::to_search(&db, None, None, false).await.unwrap()), [1, 2, 3, 4]);
+        sqlx::raw_sql(
+            "INSERT INTO downloads (release_group_id, title, link) VALUES (1, 'x', 'x');
+             UPDATE release_groups SET monitored = false WHERE id = 2;
+             DELETE FROM release_groups WHERE id = 3;",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        for id in 1..=3 {
+            assert_eq!(super::search_if_wanted(&db, id, false).await.unwrap(), None, "album {id}");
+        }
+        assert!(super::search_if_wanted(&db, 4, false).await.unwrap().is_some());
+        // Asked for by hand, an unmonitored album is searched too.
+        assert!(super::search_if_wanted(&db, 2, true).await.unwrap().is_some());
     }
 
     /// Staging clears what a cut-off import left, and importing a staged upgrade again changes nothing.
