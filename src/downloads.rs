@@ -1808,6 +1808,8 @@ mod tests {
         assert!(super::belongs(&tag(Some("Other"), Some(&mbid.to_uppercase())), "Album", mbid));
         assert!(!super::belongs(&tag(Some("Album (Live)"), None), "Album", mbid));
         assert!(!super::belongs(&tag(None, None), "Album", mbid));
+        assert!(super::belongs(&tag(Some("÷"), None), "÷", mbid));
+        assert!(!super::belongs(&tag(Some("+"), None), "÷", mbid));
     }
 
     #[test]
