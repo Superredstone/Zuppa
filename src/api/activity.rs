@@ -162,12 +162,18 @@ async fn take_out(db: &PgPool, ids: &[i64], q: &Q) -> Answer {
     if rows.iter().any(|r| r.2 == "upgrade") {
         return Ok(bad("id", "An upgrade waits for you: replace or discard it on Zuppa's Downloads page"));
     }
-    for (id, ..) in &rows {
-        downloads::forget(db, *id, !off, block, false).await?;
-    }
-    if block && !no_search {
-        super::commands::search(db.clone(), rows.iter().map(|r| r.1).collect());
-    }
+    // Spawned so that a program hanging up can't stop it halfway.
+    let db = db.clone();
+    tokio::spawn(async move {
+        for (id, ..) in &rows {
+            downloads::forget(&db, *id, !off, block, false).await?;
+        }
+        if block && !no_search {
+            super::commands::search(db, rows.iter().map(|r| r.1).collect());
+        }
+        anyhow::Ok(())
+    })
+    .await??;
     Ok(Json(json!({})).into_response())
 }
 
@@ -406,6 +412,29 @@ mod tests {
         assert_eq!(api.call("DELETE", "queue/bulk", json!({ "ids": [d] })).await.0, 200);
         assert_eq!(rows().await.len(), 1);
         assert_eq!(api.call("DELETE", "queue/999", Value::Null).await.0, 404);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn hanging_up_does_not_stop_a_removal(db: PgPool) {
+        let (_, id) = album(&db, "A", "2019").await;
+        let ids: Vec<i64> = sqlx::query_scalar("INSERT INTO downloads (release_group_id, title) VALUES ($1, 'A'), ($1, 'B'), ($1, 'C') RETURNING id")
+            .bind(id)
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        // An import is running, and the program gives up while the removal waits for it.
+        let import = downloads::IMPORTING.lock().await;
+        let q = Q(vec![("blocklist".into(), "true".into()), ("skipRedownload".into(), "true".into())]);
+        assert!(tokio::time::timeout(std::time::Duration::from_secs(1), take_out(&db, &ids, &q)).await.is_err());
+        drop(import);
+        for _ in 0..100 {
+            if sqlx::query_scalar::<_, i64>("SELECT count(*) FROM downloads WHERE message = 'Ignored'").fetch_one(&db).await.unwrap() == 3 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the downloads were not removed");
     }
 
     #[sqlx::test]

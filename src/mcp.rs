@@ -758,7 +758,9 @@ async fn official_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, 
             if !["downloading", "review", "failed"].contains(&state.as_str()) {
                 return Err("This download is already imported or waits for the user on the Downloads page.".into());
             }
-            downloads::retry_search(db, download, false).await.map_err(e)?;
+            // Spawned so that a client hanging up can't stop it halfway.
+            let db = db.clone();
+            tokio::spawn(async move { downloads::retry_search(&db, download, false).await }).await.map_err(internal)?.map_err(e)?;
             Ok(json!("Taken off the client; searching for another release."))
         }
         "list_covers" => library::covers_overview(db, id(args, "album_id")?).await.map_err(e),
@@ -980,6 +982,31 @@ mod tests {
         let after = get("list_artists").await[0].clone();
         assert_eq!((&after["root_folder_id"], &after["metadata_profile_id"], &after["quality_profile_id"]), (&json!(9), &json!(9), &quality["id"]));
         assert_eq!(get("list_root_folders").await[1]["artists"], 1);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn hanging_up_does_not_stop_a_retry(db: sqlx::PgPool) {
+        let download: i64 = sqlx::query_scalar(
+            "WITH a AS (INSERT INTO artists (mbid, name, sort_name) VALUES (gen_random_uuid(), 'A', 'A') RETURNING id),
+                  r AS (INSERT INTO release_groups (artist_id, mbid, title) SELECT id, gen_random_uuid(), 'B' FROM a RETURNING id)
+             INSERT INTO downloads (release_group_id, title) SELECT id, 'T' FROM r RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        // An import is running, and the client gives up while the retry waits for it.
+        let import = downloads::IMPORTING.lock().await;
+        let (s, args) = (AppState { db: db.clone() }, json!({ "download_id": download }));
+        assert!(tokio::time::timeout(std::time::Duration::from_secs(1), run(&s, "retry_download", &args)).await.is_err());
+        drop(import);
+        for _ in 0..100 {
+            if sqlx::query_scalar::<_, String>("SELECT state FROM downloads").fetch_one(&db).await.unwrap() == "failed" {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the download was not retried");
     }
 
     #[test]
