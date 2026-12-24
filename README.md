@@ -297,6 +297,7 @@ zuppa/
     external.rs    # import torrents added to qBittorrent outside Zuppa
     upload.rs      # music uploaded from the browser
     tags.rs        # tags of artists and indexers
+    theme.rs themes/  # appearance settings, built-in themes
     wanted.rs calendar.rs suggestions.rs logs.rs  # their pages
     mcp.rs rest.rs # MCP server; REST API running the same tools
     api/           # Lidarr's API, for Prowlarr and other Lidarr programs
@@ -313,6 +314,18 @@ zuppa/
 ```
 
 Config from env vars (`DATABASE_URL`, `LIBRARY_PATH`, ...); everything else in the DB settings table, edited from the UI.
+
+### Themes
+
+Pick or make a theme under **Settings > Appearance**. Your own themes are JSON files in `/data/themes` (set `THEMES_PATH` to change it); copy one there to add it, no restart needed. `light` and `dark` each need these 8 colors, as `#rrggbb` (`link` is the secondary color):
+
+```json
+{
+  "name": "My theme",
+  "light": { "background": "#eff1f5", "text": "#4c4f69", "primary": "#8839ef", "link": "#1e66f5", "info": "#04a5e5", "success": "#40a02b", "warning": "#df8e1d", "danger": "#d20f39" },
+  "dark": { "background": "#1e1e2e", "text": "#cdd6f4", "primary": "#cba6f7", "link": "#89b4fa", "info": "#89dceb", "success": "#a6e3a1", "warning": "#f9e2af", "danger": "#f38ba8" }
+}
+```
 
 ## 🗺️ Milestones
 

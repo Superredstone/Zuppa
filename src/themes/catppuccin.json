@@ -1,0 +1,23 @@
+{
+  "name": "Catppuccin",
+  "light": {
+    "background": "#eff1f5",
+    "text": "#4c4f69",
+    "primary": "#8839ef",
+    "link": "#1e66f5",
+    "info": "#04a5e5",
+    "success": "#40a02b",
+    "warning": "#df8e1d",
+    "danger": "#d20f39"
+  },
+  "dark": {
+    "background": "#1e1e2e",
+    "text": "#cdd6f4",
+    "primary": "#cba6f7",
+    "link": "#89b4fa",
+    "info": "#89dceb",
+    "success": "#a6e3a1",
+    "warning": "#f9e2af",
+    "danger": "#f38ba8"
+  }
+}

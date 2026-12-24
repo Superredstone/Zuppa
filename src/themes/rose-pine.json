@@ -1,0 +1,23 @@
+{
+  "name": "Rosé Pine",
+  "light": {
+    "background": "#faf4ed",
+    "text": "#575279",
+    "primary": "#d7827e",
+    "link": "#907aa9",
+    "info": "#286983",
+    "success": "#56949f",
+    "warning": "#ea9d34",
+    "danger": "#b4637a"
+  },
+  "dark": {
+    "background": "#191724",
+    "text": "#e0def4",
+    "primary": "#ebbcba",
+    "link": "#c4a7e7",
+    "info": "#31748f",
+    "success": "#9ccfd8",
+    "warning": "#f6c177",
+    "danger": "#eb6f92"
+  }
+}

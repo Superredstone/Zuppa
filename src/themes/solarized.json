@@ -1,0 +1,23 @@
+{
+  "name": "Solarized",
+  "light": {
+    "background": "#fdf6e3",
+    "text": "#586e75",
+    "primary": "#2aa198",
+    "link": "#268bd2",
+    "info": "#6c71c4",
+    "success": "#859900",
+    "warning": "#b58900",
+    "danger": "#dc322f"
+  },
+  "dark": {
+    "background": "#002b36",
+    "text": "#a6b3b3",
+    "primary": "#2aa198",
+    "link": "#268bd2",
+    "info": "#6c71c4",
+    "success": "#859900",
+    "warning": "#b58900",
+    "danger": "#dc322f"
+  }
+}

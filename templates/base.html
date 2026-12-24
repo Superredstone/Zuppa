@@ -12,6 +12,7 @@
     } catch (e) {}
   </script>
   <link rel="stylesheet" href="/static/css/bulma.min.css">
+  <link rel="stylesheet" href="/theme.css">
   <link rel="stylesheet" href="/static/css/fontawesome.min.css">
   <link rel="stylesheet" href="/static/css/solid.min.css">
   <script src="/static/js/htmx.min.js" defer></script>
@@ -19,6 +20,9 @@
     html { scrollbar-gutter: stable; } /* no sideways jump when a page gains a scrollbar */
     .image img { object-fit: cover; height: 100%; } /* covers fill their square without stretching */
     img[data-src]:not([src]) { visibility: hidden; } /* waiting to load: no empty-image outline */
+    .has-text-grey { color: var(--bulma-text-weak) !important; } /* Bulma's fixed grey is hard to read on some themes */
+    .theme-preview { background-color: var(--bulma-scheme-main); color: var(--bulma-text); border-radius: var(--bulma-radius-large); }
+    .swatch { display: inline-block; width: 1.5rem; height: 1.5rem; border: 1px solid var(--bulma-border); border-radius: 50%; }
     .text-break { word-break: break-all; }
     .card.is-equal { height: 100%; display: flex; flex-direction: column; } .card.is-equal .card-content { flex-grow: 1; } /* same-size cards in a grid row */
     .skip-offscreen { content-visibility: auto; contain-intrinsic-size: auto 22rem; } /* long card grids: the browser skips cards far from view; 22rem is a guess until a card is first shown */
