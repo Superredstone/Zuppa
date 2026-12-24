@@ -165,10 +165,15 @@ pub(crate) fn with_symbols(s: &str) -> String {
     format!(" {} ", s.split(|c: char| c.is_whitespace() || "()[]{}".contains(c)).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "))
 }
 
-/// Whether `text` has `name` as whole words; a name of only symbols must stand on its own ("Ed Sheeran - ÷ (2017)").
+/// Whether `text` has `name` as whole words; a name of only symbols must stand on its own ("Ed Sheeran - ÷ (2017)"), and one that
+/// also separates words in release titles must start the text or follow a dash ("Ed Sheeran - - (2023)").
 pub(crate) fn mentions(text: &str, name: &str) -> bool {
     let text = if name.contains(char::is_alphanumeric) { words(text) } else { with_symbols(text) };
-    text.contains(&words(name))
+    let name = words(name);
+    if ["-", "&", "+", "|", "/", "~", "_", ".", ",", ":", "*", "•", "·"].contains(&name.trim()) {
+        return text.starts_with(&name) || text.contains(&format!(" -{name}"));
+    }
+    text.contains(&name)
 }
 
 /// A `formats` row: title keywords identify it, size limits are MB per file.
@@ -425,6 +430,18 @@ mod tests {
         assert!(super::score(&r, "Ed Sheeran", "+", &all()).is_err());
         assert!(super::score(&r, "Ed Sheeran", "", &all()).is_err());
         assert!(super::score(&rel("!!! - Louden Up Now [FLAC]", Some(1)), "!!!", "Louden Up Now", &all()).is_ok());
+        // Separators aren't names.
+        for (title, album) in [
+            ("Ed Sheeran - Divide (2017) [FLAC]", "-"),
+            ("Ed Sheeran – Divide [FLAC]", "−"),
+            ("Ed Sheeran - Divide + Live & More [FLAC]", "+"),
+            ("Ed Sheeran - Divide + Live & More [FLAC]", "&"),
+        ] {
+            assert!(super::score(&rel(title, Some(1)), "Ed Sheeran", album, &all()).is_err(), "{title}: {album}");
+        }
+        for (title, album) in [("Ed Sheeran - - (2023) [FLAC]", "−"), ("Ed Sheeran - + (2011) [FLAC]", "+")] {
+            assert!(super::score(&rel(title, Some(1)), "Ed Sheeran", album, &all()).is_ok(), "{title}: {album}");
+        }
         assert_eq!(super::words("÷"), super::words(" ÷ "));
         assert_ne!(super::words("÷"), super::words("+"));
         assert_eq!(super::words("…"), super::words("..."));
