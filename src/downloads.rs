@@ -1186,11 +1186,13 @@ fn link_all(files: &[Planned], roots: &[String]) -> anyhow::Result<()> {
                 // Never copy over a file: it may be a hardlink to this very download, and the copy would empty both.
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => anyhow::bail!("{} already exists", f.to.display()),
                 Err(_) => {
+                    // Created first, so a copy that fails halfway is removed below, but never a file that was already there.
+                    std::fs::File::create_new(&f.to).with_context(|| format!("creating {}", f.to.display()))?;
+                    made.push(&f.to);
                     std::fs::copy(&f.from, &f.to).with_context(|| format!("copying {} to {}", f.from, f.to.display()))?;
                 }
-                Ok(()) => {}
+                Ok(()) => made.push(&f.to),
             }
-            made.push(&f.to);
             // Fix album and album artist to the MusicBrainz names; apply_one writes to a copy, so the torrent's stays as it was.
             if !f.tags.is_empty() {
                 let row = library::PreviewRow { from: f.to.to_string_lossy().into_owned(), to: None, tags: f.tags.clone(), confidence: 1.0 };
@@ -1687,6 +1689,25 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(failed);
         assert_eq!(left, (b"music".to_vec(), b"music".to_vec()));
+    }
+
+    /// A copy that fails halfway takes its partial file with it, but never a file that was there before.
+    #[test]
+    fn link_all_removes_a_partial_copy() {
+        let dir = std::env::temp_dir().join(format!("zuppa-partial-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let link = |from: &str, to: &std::path::Path| {
+            let f = super::Planned { from: from.into(), to: to.into(), target: to.into(), tags: vec![], off: false, renamed: None };
+            super::link_all(&[f], &[dir.to_str().unwrap().to_owned()]).is_err()
+        };
+        // On another filesystem, and opens fine but can't be read from the start: the copy fails after creating its target.
+        let (partial, kept) = (dir.join("partial.mp3"), dir.join("kept.mp3"));
+        std::fs::write(&kept, b"music").unwrap();
+        let failed = (link("/proc/self/mem", &partial), link(dir.join("gone.mp3").to_str().unwrap(), &kept));
+        let left = (partial.exists(), std::fs::read(&kept).ok());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(failed, (true, true));
+        assert_eq!(left, (false, Some(b"music".to_vec())));
     }
 
     #[test]
