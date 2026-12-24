@@ -844,25 +844,35 @@ pub(crate) async fn search_album_now(db: &PgPool, id: i64) -> anyhow::Result<Str
 /// Searches one album, sends its best usable result, and saves what happened in plain words on the album.
 async fn search_one(db: &PgPool, quality: &crate::sources::torznab::Quality, id: i64, worst: Option<usize>) -> anyhow::Result<String> {
     let (results, errors) = library::search_album(db, id).await?;
-    let failed: Vec<String> = sqlx::query_scalar("SELECT link FROM downloads WHERE state = 'failed' AND (release_group_id = $1 OR message = 'Ignored')")
-        .bind(id)
-        .fetch_all(db)
-        .await?;
+    let (failed, failed_hashes): (Vec<String>, Vec<String>) =
+        sqlx::query_as::<_, (String, String)>("SELECT link, hash FROM downloads WHERE state = 'failed' AND (release_group_id = $1 OR message = 'Ignored')")
+            .bind(id)
+            .fetch_all(db)
+            .await?
+            .into_iter()
+            .unzip();
     let total = results.len();
     let rejected = results.iter().find_map(|(s, r)| s.as_ref().err().map(|why| (r.title.clone(), why.clone())));
     // Scored means allowed by the artist's quality profile (see torznab::score); skip releases
     // that already failed for this album, and torrents ignored for any album.
-    let best = results
+    let usable = results
         .into_iter()
         .filter(|(_, r)| !failed.contains(&r.link))
         // An upgrade must be strictly better than the album's worst file.
         .filter(|(_, r)| worst.is_none_or(|w| quality.detect(&r.title).is_some_and(|f| quality.rank(f) < w)))
-        .find_map(|(score, r)| score.ok().map(|_| r));
-    let note = match best {
-        Some(r) => match library::send(db, id, &r.title, &r.link).await {
-            Ok(()) => format!("Sent “{}”", r.title),
-            Err(e) => format!("Found “{}” but sending it failed: {e:#}", r.title),
-        },
+        .filter_map(|(score, r)| score.ok().map(|_| r));
+    let mut sent = None;
+    for r in usable {
+        // Another indexer lists the same torrent under another link; only its hash shows that.
+        sent = match library::send_unless(db, id, &r.title, &r.link, &failed_hashes).await {
+            Ok(true) => Some(format!("Sent “{}”", r.title)),
+            Ok(false) => continue,
+            Err(e) => Some(format!("Found “{}” but sending it failed: {e:#}", r.title)),
+        };
+        break;
+    }
+    let note = match sent {
+        Some(note) => note,
         None if errors.iter().any(|e| e == library::NO_FIT) => library::NO_FIT.into(),
         None => nothing_usable(total, rejected.as_ref().map(|(t, w)| (t.as_str(), w.as_str())), worst.is_some(), errors.len()),
     };
@@ -1495,6 +1505,46 @@ mod tests {
         assert!(super::search_if_wanted(&db, 4, false).await.unwrap().is_some());
         // Asked for by hand, an unmonitored album is searched too.
         assert!(super::search_if_wanted(&db, 2, true).await.unwrap().is_some());
+    }
+
+    /// A torrent ignored for any album is not sent again when another indexer lists it under another link (#74).
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn search_skips_known_bad_hashes(db: sqlx::PgPool) {
+        use axum::routing::{get, post};
+        let (bad, good) = ("a".repeat(40), "b".repeat(40));
+        // The bad one has more seeders, so it is tried first.
+        let item = |hash: &str, seeders: i32| {
+            format!(
+                r#"<item><title>Artist Album FLAC</title><link>magnet:?xt=urn:btih:{hash}&amp;tr=new</link><size>300000000</size><attr name="seeders" value="{seeders}"/></item>"#
+            )
+        };
+        let feed = format!("<rss><channel>{}{}</channel></rss>", item(&bad, 9), item(&good, 1));
+        let app = axum::Router::new()
+            .route("/api", get(move || async move { feed }))
+            .route("/api/v2/auth/login", post(|| async { "Ok." }))
+            .route("/api/v2/torrents/add", post(|| async { "Ok." }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let rgs: Vec<i64> = sqlx::query_scalar(
+            "WITH a AS (INSERT INTO artists (mbid, name, sort_name) VALUES (gen_random_uuid(), 'Artist', 'Artist') RETURNING id)
+             INSERT INTO release_groups (artist_id, mbid, title) SELECT id, gen_random_uuid(), t FROM a, unnest(ARRAY['Album', 'Other']) t RETURNING id",
+        )
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO indexers (name, url) VALUES ('I', $1)").bind(format!("{url}/api")).execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO download_clients (kind, name, url) VALUES ('qbittorrent', 'Q', $1)").bind(&url).execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO downloads (release_group_id, title, state, message, link, hash) VALUES ($1, 'T', 'failed', 'Ignored', 'old link', $2)")
+            .bind(rgs[1])
+            .bind(&bad)
+            .execute(&db)
+            .await
+            .unwrap();
+        let note = super::search_album_now(&db, rgs[0]).await.unwrap();
+        let sent: Vec<String> = sqlx::query_scalar("SELECT hash FROM downloads WHERE release_group_id = $1").bind(rgs[0]).fetch_all(&db).await.unwrap();
+        assert_eq!(sent, [good], "{note}");
     }
 
     /// Staging clears what a cut-off import left, and importing a staged upgrade again changes nothing.

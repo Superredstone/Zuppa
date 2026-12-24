@@ -1957,6 +1957,11 @@ async fn grab(_: User, State(s): State<AppState>, Form(f): Form<GrabForm>) -> Re
 /// Sends a release to the first enabled client that takes it, recorded in `downloads` (removed again if a client
 /// refuses, then the next client is tried).
 pub(crate) async fn send(db: &PgPool, album_id: i64, title: &str, link: &str) -> anyhow::Result<()> {
+    send_unless(db, album_id, title, link, &[]).await.map(|_| ())
+}
+
+/// `send`, but false and nothing sent if the torrent's info hash is one of `known_bad`.
+pub(crate) async fn send_unless(db: &PgPool, album_id: i64, title: &str, link: &str, known_bad: &[String]) -> anyhow::Result<bool> {
     let enabled = crate::sources::ClientRow::enabled(db).await?;
     let clients: Vec<_> = match crate::sources::slskd::parse_link(link) {
         // A Soulseek result can only go to the slskd that found it.
@@ -1972,6 +1977,9 @@ pub(crate) async fn send(db: &PgPool, album_id: i64, title: &str, link: &str) ->
         true => Some(crate::sources::torrent_file::resolve(link).await.map_err(crate::sources::Outside::from_error)?),
         false => None,
     };
+    if torrent.as_ref().is_some_and(|t| known_bad.contains(&t.hash)) {
+        return Ok(false);
+    }
     let mut errors = Vec::new();
     for c in clients {
         let id: i64 = sqlx::query_scalar("INSERT INTO downloads (release_group_id, title, client_id, link, hash) VALUES ($1, $2, $3, $4, $5) RETURNING id")
@@ -1986,7 +1994,7 @@ pub(crate) async fn send(db: &PgPool, album_id: i64, title: &str, link: &str) ->
             Ok(()) => {
                 let (artist, album) = album_names(db, album_id).await?;
                 crate::notify::send(db, "grabbed", format!("Grabbed: {artist} – {album}"), format!("{title}\nSent to {}.", c.name));
-                return Ok(());
+                return Ok(true);
             }
             Err(e) => {
                 sqlx::query("DELETE FROM downloads WHERE id = $1").bind(id).execute(db).await?;
