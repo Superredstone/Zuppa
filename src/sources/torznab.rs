@@ -154,9 +154,14 @@ pub(crate) fn words(s: &str) -> String {
     format!(" {} ", s.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
+/// Typographic punctuation in its plain form; tags often have the one where the source has the other. `library::same_symbols!` does the same.
+fn plain_symbols(s: &str) -> String {
+    s.replace('…', "...").replace(['‐', '‑', '‒', '–', '—', '―', '−'], "-").replace(['‘', '’'], "'").replace(['“', '”'], "\"")
+}
+
 /// Like `words`, but only brackets and spaces separate, so symbols stay.
-fn with_symbols(s: &str) -> String {
-    let s = s.to_lowercase();
+pub(crate) fn with_symbols(s: &str) -> String {
+    let s = plain_symbols(s).to_lowercase();
     format!(" {} ", s.split(|c: char| c.is_whitespace() || "()[]{}".contains(c)).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "))
 }
 
@@ -422,6 +427,8 @@ mod tests {
         assert!(super::score(&rel("!!! - Louden Up Now [FLAC]", Some(1)), "!!!", "Louden Up Now", &all()).is_ok());
         assert_eq!(super::words("÷"), super::words(" ÷ "));
         assert_ne!(super::words("÷"), super::words("+"));
+        assert_eq!(super::words("…"), super::words("..."));
+        assert_eq!(super::words("−"), super::words("-"));
         assert_eq!(super::words("(What's the Story)"), " what s the story ");
     }
 
