@@ -10,6 +10,7 @@
     <a class="button" href="/downloads/external"><span class="icon"><i class="fas fa-file-import"></i></span><span>Import from qBittorrent</span></a>
   </div></div>
 </div>
+{% if !error.is_empty() %}<div class="notification is-danger text-break" role="alert">{{ error }} <a href="/library/review">Open the review queue</a></div>{% endif %}
 {% for u in upgrades %}
 <div class="box">
   <p class="heading has-text-success mb-1"><span class="icon"><i class="fas fa-arrow-up"></i></span>Upgrade ready</p>
