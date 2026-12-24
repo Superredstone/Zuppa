@@ -1640,6 +1640,8 @@ struct AlbumPage {
     imported: usize,
     /// Files waiting in the review queue.
     to_review: usize,
+    /// Files "Delete files" deletes.
+    deletable: usize,
     tracklist_error: bool,
     custom_songs: Vec<crate::custom::Song>,
     source: &'static str,
@@ -1732,6 +1734,7 @@ async fn album(user: User, State(s): State<AppState>, Path(id): Path<String>, Qu
         missing,
         imported,
         to_review,
+        deletable: sure_files(&s.db, id).await?.len(),
         tracklist_error,
         custom_songs,
         source: metadata::source_name(&s.db).await?,
@@ -2070,13 +2073,23 @@ async fn remove_files(db: &PgPool, ids: &[i64]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Removes the artist (albums and downloads cascade); its files stay on disk unless asked.
+/// The album's files "Delete files" deletes: not the unsure matches in the review queue, which may be another album's.
+async fn sure_files(db: &PgPool, album: i64) -> Result<Vec<i64>, sqlx::Error> {
+    sqlx::query_scalar("SELECT id FROM files WHERE release_group_id = $1 AND match_confidence >= $2")
+        .bind(album)
+        .bind(review_below(db).await?)
+        .fetch_all(db)
+        .await
+}
+
+/// Removes the artist (albums and downloads cascade); its files stay on disk unless asked, unsure matches always.
 async fn delete_artist(_: User, State(s): State<AppState>, Path(id): Path<i64>, Form(f): Form<DeleteForm>) -> Result<Response, AppError> {
     if f.delete_files {
         let ids: Vec<i64> = sqlx::query_scalar(
-            "SELECT f.id FROM files f JOIN release_groups r ON r.id = coalesce(f.manual_release_group_id, f.release_group_id) WHERE r.artist_id = $1",
+            "SELECT f.id FROM files f JOIN release_groups r ON r.id = f.release_group_id WHERE r.artist_id = $1 AND f.match_confidence >= $2",
         )
         .bind(id)
+        .bind(review_below(&s.db).await?)
         .fetch_all(&s.db)
         .await?;
         remove_files(&s.db, &ids).await?;
@@ -2085,14 +2098,9 @@ async fn delete_artist(_: User, State(s): State<AppState>, Path(id): Path<i64>, 
     Ok(Redirect::to("/artists").into_response())
 }
 
-/// Deletes the album's files and unmonitors it; the album itself comes from MusicBrainz and stays listed.
+/// Deletes the album's files, except unsure matches, and unmonitors it; the album itself comes from MusicBrainz and stays listed.
 async fn delete_album(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
-    let ids: Vec<i64> =
-        sqlx::query_scalar("SELECT f.id FROM files f JOIN release_groups r ON r.id = coalesce(f.manual_release_group_id, f.release_group_id) WHERE r.id = $1")
-            .bind(id)
-            .fetch_all(&s.db)
-            .await?;
-    remove_files(&s.db, &ids).await?;
+    remove_files(&s.db, &sure_files(&s.db, id).await?).await?;
     crate::downloads::forget_imported(&s.db, id).await?;
     sqlx::query("UPDATE release_groups SET monitored = false WHERE id = $1").bind(id).execute(&s.db).await?;
     Ok(Redirect::to(&format!("/albums/{id}")).into_response())
@@ -4365,6 +4373,39 @@ mod slug_tests {
         .execute(db)
         .await
         .unwrap();
+    }
+
+    /// "Delete files" of an album or artist leaves unsure matches on disk and in the review queue (#79).
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn delete_files_keeps_unsure_matches(db: PgPool) {
+        let (artist, album) = add_album(&db, true, false, true).await;
+        let dir = std::env::temp_dir().join(format!("zuppa-delete-unsure-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (sure, guess) = (dir.join("sure.mp3"), dir.join("guess.mp3"));
+        let mut seen = Vec::new();
+        for whole_artist in [false, true] {
+            for (path, confidence) in [(&sure, 1.0f32), (&guess, 0.5)] {
+                std::fs::write(path, b"music").unwrap();
+                sqlx::query("INSERT INTO files (path, size, format, release_group_id, match_confidence) VALUES ($1, 1, 'mp3', $2, $3) ON CONFLICT DO NOTHING")
+                    .bind(path.to_str().unwrap())
+                    .bind(album)
+                    .bind(confidence)
+                    .execute(&db)
+                    .await
+                    .unwrap();
+            }
+            let (user, state) = (User { username: "u".into() }, State(AppState { db: db.clone() }));
+            let res = match whole_artist {
+                true => delete_artist(user, state, Path(artist), Form(DeleteForm { delete_files: true })).await,
+                false => delete_album(user, state, Path(album)).await,
+            };
+            assert!(res.is_ok());
+            let queue: Vec<String> = review_rows(&db, Scope::default()).await.unwrap().into_iter().map(|r| r.path).collect();
+            seen.push((sure.exists(), guess.exists(), queue == [guess.to_str().unwrap()]));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(seen, [(false, true, true); 2]);
     }
 
     async fn found_sources(db: &PgPool, album: i64) -> (Vec<String>, Vec<String>) {

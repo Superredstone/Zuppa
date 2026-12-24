@@ -316,7 +316,7 @@ mod tests {
         let (_, other) = album(&db, "Other", "2019").await;
         sqlx::query("UPDATE quality_profiles SET upgrade_until = (SELECT id FROM formats WHERE name = 'FLAC')").execute(&db).await.unwrap();
         for (id, format) in [(upgradable, "mp3"), (good, "flac"), (other, "mp3")] {
-            sqlx::query("INSERT INTO files (path, size, format, bitrate, release_group_id) VALUES ($1::bigint::text, 1, $2, 320, $1)")
+            sqlx::query("INSERT INTO files (path, size, format, bitrate, release_group_id, match_confidence) VALUES ($1::bigint::text, 1, $2, 320, $1, 1.0)")
                 .bind(id)
                 .bind(format)
                 .execute(&db)

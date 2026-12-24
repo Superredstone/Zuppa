@@ -444,7 +444,7 @@ mod tests {
         assert_eq!(api.valid("wanted/cutoff", "AlbumResourcePagingResource").await["totalRecords"], 0);
         // An MP3 below a FLAC target.
         sqlx::query("UPDATE quality_profiles SET upgrade_until = (SELECT id FROM formats WHERE name = 'FLAC')").execute(&db).await.unwrap();
-        sqlx::query("INSERT INTO files (path, size, format, bitrate, release_group_id) VALUES ('/music/a.mp3', 1, 'mp3', 320, $1)")
+        sqlx::query("INSERT INTO files (path, size, format, bitrate, release_group_id, match_confidence) VALUES ('/music/a.mp3', 1, 'mp3', 320, $1, 1.0)")
             .bind(first)
             .execute(&db)
             .await
