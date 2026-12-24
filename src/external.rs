@@ -20,7 +20,7 @@ use crate::{
         Client, ClientRow,
         qbittorrent::{Qbit, Torrent, link_rows},
         torrent_rows,
-        torznab::{mentions, words},
+        torznab::{mentions, with_symbols, words},
     },
 };
 
@@ -206,8 +206,8 @@ pub(crate) fn search(q: &str, albums: Vec<Album>) -> Vec<Album> {
         .into_iter()
         .filter(|a| {
             let names = format!("{} {} {} {}", a.artist, a.sort_name, a.aliases.join(" "), a.title);
-            // The names as written too, to find a title of only symbols.
-            let text = words(&names) + &names.to_lowercase();
+            // The names with their symbols too, to find a title of only symbols.
+            let text = words(&names) + &with_symbols(&names);
             wanted.split_whitespace().all(|w| text.contains(w))
         })
         .take(30)
@@ -340,10 +340,12 @@ mod tests {
 
     #[test]
     fn finds_titles_of_only_symbols() {
-        let all = || vec![album(1, "Ed Sheeran", "+"), album(2, "Ed Sheeran", "÷")];
+        let all = || vec![album(1, "Ed Sheeran", "+"), album(2, "Ed Sheeran", "÷"), album(3, "Ed Sheeran", "…")];
         let ids = |a: Vec<Album>| a.iter().map(|a| a.id).collect::<Vec<_>>();
         assert_eq!(ids(search("÷", all())), [2]);
-        assert_eq!(ids(search("ed sheeran", all())), [1, 2]);
+        assert_eq!(ids(search("…", all())), [3]);
+        assert_eq!(ids(search("...", all())), [3]);
+        assert_eq!(ids(search("ed sheeran", all())), [1, 2, 3]);
         assert_eq!(ids(suggest("Ed Sheeran - ÷ (2017)", &[], all())), [2]);
         let tags = Tags { artist: Some("Ed Sheeran".into()), album: Some("÷".into()), ..Default::default() };
         assert_eq!(ids(suggest("rip", &[tags], all())), [2]);

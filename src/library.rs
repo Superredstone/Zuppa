@@ -28,10 +28,14 @@ macro_rules! artist_keys {
     };
 }
 
-/// SQL, added to `norm_name(a) = norm_name(b)`: names of only symbols ("÷", "+") all normalize to nothing, so those are compared as written.
+/// SQL, added to `norm_name(a) = norm_name(b)`: names of only symbols ("÷", "+") all normalize to nothing, so those are compared as written,
+/// except that typographic punctuation equals its plain form ("…" and "..."), as in `torznab::plain_symbols`.
 macro_rules! same_symbols {
     ($a:literal, $b:literal) => {
-        concat!("(norm_name(", $a, ") <> '' OR lower(trim(", $a, ")) = lower(trim(", $b, ")))")
+        concat!("(norm_name(", $a, ") <> '' OR ", same_symbols!($a), " = ", same_symbols!($b), ")")
+    };
+    ($name:literal) => {
+        concat!("translate(replace(lower(trim(", $name, ")), '…', '...'), '‐‑‒–—―−‘’“”', '-------''''\"\"')")
     };
 }
 
@@ -5087,9 +5091,11 @@ mod slug_tests {
             .fetch_one(&db)
             .await
             .unwrap();
+        let add = "INSERT INTO release_groups (artist_id, mbid, title) VALUES ($1, gen_random_uuid(), '…'), ($1, gen_random_uuid(), '−') RETURNING id";
+        let [dots, minus] = sqlx::query_scalar::<_, i64>(add).bind(artist).fetch_all(&db).await.unwrap()[..] else { panic!() };
         let mut expected = Vec::new();
         for name in ["Ed", "Sheeran, Ed", "Teddy"] {
-            for (tag, album) in [("+", Some(plus)), ("÷", Some(divide)), ("×", None), ("", None)] {
+            for (tag, album) in [("+", Some(plus)), ("÷", Some(divide)), ("...", Some(dots)), ("-", Some(minus)), ("×", None), ("", None)] {
                 let sql = "INSERT INTO files (path, size, format, artist, album) VALUES ($1 || '/' || $2, 1, 'mp3', $1, $2)";
                 sqlx::query(sql).bind(name).bind(tag).execute(&db).await.unwrap();
                 expected.push((format!("{name}/{tag}"), album));
