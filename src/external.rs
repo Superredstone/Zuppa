@@ -18,7 +18,8 @@ use crate::{
     render,
     sources::{
         Client, ClientRow,
-        qbittorrent::{Qbit, Torrent},
+        qbittorrent::{Qbit, Torrent, link_rows},
+        torrent_rows,
         torznab::{mentions, words},
     },
 };
@@ -59,7 +60,7 @@ async fn all(db: &PgPool) -> anyhow::Result<(Vec<(i64, Torrent)>, Vec<String>)> 
         errors.push("No qBittorrent is set up; add one under Download clients.".into());
     }
     for c in clients {
-        match untracked(&c).await {
+        match untracked(db, &c).await {
             Ok((_, found)) => torrents.extend(found.into_iter().map(|t| (c.id, t))),
             Err(e) => errors.push(format!("{}: {e:#}", c.name)),
         }
@@ -92,20 +93,23 @@ pub(crate) async fn suggestions(db: &PgPool, client: i64, hash: &str) -> anyhow:
         .collect())
 }
 
-/// The client's torrents that the Downloads page doesn't list.
-async fn untracked(c: &ClientRow) -> anyhow::Result<(Qbit, Vec<Torrent>)> {
+/// The client's torrents without the `zuppa` tag, and those with it but no download: its row can be gone while the client
+/// couldn't be reached to take the tag off.
+async fn untracked(db: &PgPool, c: &ClientRow) -> anyhow::Result<(Qbit, Vec<Torrent>)> {
     let Client::Qbit(q) = c.connect().await? else { anyhow::bail!("{} is not a qBittorrent", c.name) };
+    // Torrents first: a grab saves its row before the torrent is added.
     let mut torrents = q.all().await?;
+    link_rows(&mut torrents, &torrent_rows(db, c.id).await?);
     torrents.retain_mut(|t| {
         t.client = c.name.clone();
-        !t.listed()
+        !t.listed() || t.download_id.is_none()
     });
     Ok((q, torrents))
 }
 
 async fn find(db: &PgPool, client: i64, hash: &str) -> anyhow::Result<(Qbit, Torrent)> {
     let c = ClientRow::enabled(db).await?.into_iter().find(|c| c.id == client).context("This download client is gone or disabled.")?;
-    let (q, torrents) = untracked(&c).await?;
+    let (q, torrents) = untracked(db, &c).await?;
     let t = torrents.into_iter().find(|t| t.hash == hash).context("This torrent is gone, or already on the Downloads page.")?;
     Ok((q, t))
 }
@@ -355,6 +359,30 @@ mod tests {
         assert_eq!(ids("mth"), [1]);
         assert_eq!(ids("ホルモン ぶっ生き"), [1]);
         assert_eq!(ids("maximum pinkerton"), [] as [i64; 0]);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn lists_tagged_torrents_without_a_download(db: PgPool) {
+        use axum::routing::post;
+        let torrent = |hash: &str, tags: &str| serde_json::json!({ "name": hash, "progress": 1.0, "size": 0, "state": "stalledUP", "dlspeed": 0, "eta": 0, "tags": tags, "content_path": "", "hash": hash });
+        let held = serde_json::json!([torrent("tracked", "zuppa"), torrent("orphan", "zuppa"), torrent("mine", "")]).to_string();
+        let app = Router::new().route("/api/v2/auth/login", post(|| async { "Ok." })).route("/api/v2/torrents/info", get(move || async move { held }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        sqlx::query("INSERT INTO download_clients (kind, name, url) VALUES ('qbittorrent', 'Q', $1)").bind(&url).execute(&db).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO artists (id, mbid, name, sort_name) VALUES (1, gen_random_uuid(), 'A', 'A');
+             INSERT INTO release_groups (id, artist_id, mbid, title) VALUES (1, 1, gen_random_uuid(), 'B');
+             INSERT INTO downloads (release_group_id, title, client_id, hash) SELECT 1, 't', id, 'tracked' FROM download_clients;",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let (found, errors) = super::all(&db).await.unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(found.iter().map(|(_, t)| t.name.as_str()).collect::<Vec<_>>(), ["orphan", "mine"]);
     }
 
     #[test]
