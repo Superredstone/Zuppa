@@ -81,10 +81,10 @@ fn alike(title: &str, track: &str) -> bool {
             keep
         });
         let main = words(&outside.collect::<String>());
-        if main.trim().is_empty() { words(s) } else { main }
+        if main.contains(char::is_alphanumeric) { main } else { words(s) }
     };
     let (a, b) = (main(title), main(track));
-    let no_title = a.trim().is_empty() || a.trim().strip_prefix("track ").is_some_and(|n| n.parse::<u32>().is_ok());
+    let no_title = !a.contains(char::is_alphanumeric) || a.trim().strip_prefix("track ").is_some_and(|n| n.parse::<u32>().is_ok());
     if no_title || a.contains(&b) || b.contains(&a) {
         return true;
     }

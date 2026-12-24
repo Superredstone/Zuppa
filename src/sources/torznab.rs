@@ -143,12 +143,27 @@ fn parse_results(body: &str) -> anyhow::Result<Vec<Release>> {
 }
 
 /// Lowercase words without accents ("Beyoncé" → "beyonce"), joined by single spaces and padded
-/// so `contains(" word ")` matches whole words.
+/// so `contains(" word ")` matches whole words. A name of only symbols ("÷") keeps them, so it isn't equal to another one.
 // shortcut: only splits off accents; letters like ø, ß, æ stay as they are, add a table if searches miss.
 pub(crate) fn words(s: &str) -> String {
     use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+    if !s.contains(char::is_alphanumeric) {
+        return with_symbols(s);
+    }
     let s: String = s.nfd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase).map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
     format!(" {} ", s.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// Like `words`, but only brackets and spaces separate, so symbols stay.
+fn with_symbols(s: &str) -> String {
+    let s = s.to_lowercase();
+    format!(" {} ", s.split(|c: char| c.is_whitespace() || "()[]{}".contains(c)).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "))
+}
+
+/// Whether `text` has `name` as whole words; a name of only symbols must stand on its own ("Ed Sheeran - ÷ (2017)").
+pub(crate) fn mentions(text: &str, name: &str) -> bool {
+    let text = if name.contains(char::is_alphanumeric) { words(text) } else { with_symbols(text) };
+    text.contains(&words(name))
 }
 
 /// A `formats` row: title keywords identify it, size limits are MB per file.
@@ -230,8 +245,7 @@ impl Quality {
 /// artist and album, someone must seed it, its format must be in the profile and within size limits.
 /// Format position in the profile dominates, seeders (capped at 100) break ties.
 pub fn score(r: &Release, artist: &str, album: &str, q: &Quality) -> Result<i32, String> {
-    let t = words(&r.title);
-    if !t.contains(&words(artist)) || !t.contains(&words(album)) {
+    if !mentions(&r.title, artist) || !mentions(&r.title, album) {
         return Err("Title doesn't name artist and album".into());
     }
     if r.seeders == Some(0) {
@@ -397,6 +411,18 @@ mod tests {
         let r = rel("Sigur Rós - Ágætis byrjun FLAC", Some(1));
         assert_eq!(super::score(&r, "Sigur Ros", "Agaetis Byrjun", &all()).ok(), None); // æ isn't split by NFD
         assert_eq!(super::score(&r, "Sigur Ros", "Ágætis byrjun", &all()), Ok(501));
+    }
+
+    #[test]
+    fn symbol_names_match_only_themselves() {
+        let r = rel("Ed Sheeran - ÷ (Deluxe) (2017) [FLAC]", Some(10));
+        assert_eq!(super::score(&r, "Ed Sheeran", "÷", &all()), Ok(510));
+        assert!(super::score(&r, "Ed Sheeran", "+", &all()).is_err());
+        assert!(super::score(&r, "Ed Sheeran", "", &all()).is_err());
+        assert!(super::score(&rel("!!! - Louden Up Now [FLAC]", Some(1)), "!!!", "Louden Up Now", &all()).is_ok());
+        assert_eq!(super::words("÷"), super::words(" ÷ "));
+        assert_ne!(super::words("÷"), super::words("+"));
+        assert_eq!(super::words("(What's the Story)"), " what s the story ");
     }
 
     #[test]

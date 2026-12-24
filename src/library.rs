@@ -28,6 +28,13 @@ macro_rules! artist_keys {
     };
 }
 
+/// SQL, added to `norm_name(a) = norm_name(b)`: names of only symbols ("÷", "+") all normalize to nothing, so those are compared as written.
+macro_rules! same_symbols {
+    ($a:literal, $b:literal) => {
+        concat!("(norm_name(", $a, ") <> '' OR lower(trim(", $a, ")) = lower(trim(", $b, ")))")
+    };
+}
+
 /// Compile-time SQL (sqlx rejects `format!`ed strings); used through `concat!`.
 // Unmatched files whose credited artists (whole tag or any `credit_names` part) are all not added yet,
 // grouped per single credited name; ignored names are left out.
@@ -770,7 +777,7 @@ async fn settle_root(tx: &mut sqlx::PgConnection, artist: i64, root: Option<i64>
     .bind(artist)
     .execute(&mut *tx)
     .await?;
-    sqlx::query(
+    sqlx::query(concat!(
         "WITH names AS (SELECT norm_name(n) AS name FROM artists, unnest(aliases || name || sort_name) n WHERE id = $1 AND norm_name(n) <> ''),
               albums AS (SELECT mbid::text AS mbid, norm_name(title) AS title FROM release_groups WHERE artist_id = $1)
          UPDATE artists a SET root_folder_id = coalesce((SELECT id FROM root_folders WHERE id = $2),
@@ -778,7 +785,9 @@ async fn settle_root(tx: &mut sqlx::PgConnection, artist: i64, root: Option<i64>
               CROSS JOIN LATERAL (SELECT coalesce(f.album_artist, f.artist) AS artist) t
               WHERE r.artist_id = $1 OR (r.id IS NULL AND (
                   f.mb_artist_id = (SELECT mbid FROM artists WHERE id = $1)
-                  OR norm_name(t.artist) = (SELECT norm_name(name) FROM artists WHERE id = $1)
+                  OR (norm_name(t.artist) = norm_name(a.name) AND ",
+        same_symbols!("t.artist", "a.name"),
+        ")
                   OR lower(f.mb_release_group_id) IN (SELECT mbid FROM albums)
                   OR (f.acoustid_score >= 0.5 AND f.acoustid_release_groups && ARRAY(SELECT mbid FROM albums))
                   OR (norm_name(f.album) IN (SELECT title FROM albums)
@@ -786,7 +795,7 @@ async fn settle_root(tx: &mut sqlx::PgConnection, artist: i64, root: Option<i64>
                            OR EXISTS (SELECT 1 FROM credit_names(t.artist) c WHERE norm_name(c) IN (SELECT name FROM names))))))
               GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT 1), root_folder_id)
          WHERE id = $1",
-    )
+    ))
     .bind(artist)
     .bind(root)
     .execute(&mut *tx)
@@ -2541,30 +2550,38 @@ pub async fn match_files(db: &PgPool) -> Result<(), sqlx::Error> {
     )
     .execute(&mut *tx)
     .await?;
-    sqlx::query(
+    sqlx::query(concat!(
         "UPDATE files f SET release_group_id = r.id, match_confidence = 0.8
          FROM release_groups r JOIN artists a ON a.id = r.artist_id
          WHERE f.release_group_id IS NULL
            AND lower(regexp_replace(unaccent(f.album), '[^[:alnum:]]+', '', 'g')) = lower(regexp_replace(unaccent(r.title), '[^[:alnum:]]+', '', 'g'))
-           AND (norm_name(a.name) = norm_name(coalesce(f.album_artist, f.artist))
+           AND ",
+        same_symbols!("f.album", "r.title"),
+        " AND (norm_name(a.name) = norm_name(coalesce(f.album_artist, f.artist)) AND ",
+        same_symbols!("a.name", "coalesce(f.album_artist, f.artist)"),
+        "
                 OR norm_name(a.name) IN (SELECT norm_name(x) FROM credit_names(coalesce(f.album_artist, f.artist)) x))",
-    )
+    ))
     .execute(&mut *tx)
     .await?;
-    sqlx::query(
+    sqlx::query(concat!(
         "UPDATE files f SET release_group_id = r.id, match_confidence = 0.8
          FROM release_groups r JOIN artists a ON a.id = r.artist_id
          WHERE f.release_group_id IS NULL AND norm_name(a.sort_name) <> ''
-           AND norm_name(f.album) = norm_name(r.title)
+           AND norm_name(f.album) = norm_name(r.title) AND ",
+        same_symbols!("f.album", "r.title"),
+        "
            AND (norm_name(a.sort_name) = norm_name(coalesce(f.album_artist, f.artist))
                 OR norm_name(a.sort_name) IN (SELECT norm_name(x) FROM credit_names(coalesce(f.album_artist, f.artist)) x))",
-    )
+    ))
     .execute(&mut *tx)
     .await?;
-    sqlx::query(
+    sqlx::query(concat!(
         "UPDATE files SET release_group_id = m.album, match_confidence = 0.8
          FROM (SELECT f.id, min(r.id) AS album FROM files f
-               JOIN release_groups r ON norm_name(r.title) = norm_name(f.album)
+               JOIN release_groups r ON norm_name(r.title) = norm_name(f.album) AND ",
+        same_symbols!("f.album", "r.title"),
+        "
                JOIN artists a ON a.id = r.artist_id
                WHERE f.release_group_id IS NULL
                  AND EXISTS (SELECT 1 FROM unnest(a.aliases) n WHERE norm_name(n) <> ''
@@ -2572,7 +2589,7 @@ pub async fn match_files(db: &PgPool) -> Result<(), sqlx::Error> {
                                     OR norm_name(n) IN (SELECT norm_name(x) FROM credit_names(coalesce(f.album_artist, f.artist)) x)))
                GROUP BY f.id HAVING count(DISTINCT a.id) = 1) m
          WHERE files.id = m.id",
-    )
+    ))
     .execute(&mut *tx)
     .await?;
     sqlx::query("UPDATE files SET release_group_id = NULL, match_confidence = NULL WHERE ignored").execute(&mut *tx).await?;
@@ -4998,6 +5015,32 @@ mod slug_tests {
         assert_eq!(pinned().await, [] as [i64; 0]);
         assert_eq!(send(ids[0], album, Scope::default()).await, 200);
         assert_eq!(pinned().await, ids[..3]);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn files_match_symbol_titles_exactly(db: PgPool) {
+        let (artist, plus) = add_album(&db, true, false, true).await;
+        sqlx::query("UPDATE artists SET name = 'Ed', sort_name = 'Sheeran, Ed', aliases = '{Teddy}' WHERE id = $1").bind(artist).execute(&db).await.unwrap();
+        sqlx::query("UPDATE release_groups SET title = '+' WHERE id = $1").bind(plus).execute(&db).await.unwrap();
+        let divide: i64 = sqlx::query_scalar("INSERT INTO release_groups (artist_id, mbid, title) VALUES ($1, gen_random_uuid(), '÷') RETURNING id")
+            .bind(artist)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let mut expected = Vec::new();
+        for name in ["Ed", "Sheeran, Ed", "Teddy"] {
+            for (tag, album) in [("+", Some(plus)), ("÷", Some(divide)), ("×", None), ("", None)] {
+                let sql = "INSERT INTO files (path, size, format, artist, album) VALUES ($1 || '/' || $2, 1, 'mp3', $1, $2)";
+                sqlx::query(sql).bind(name).bind(tag).execute(&db).await.unwrap();
+                expected.push((format!("{name}/{tag}"), album));
+            }
+        }
+        match_files(&db).await.unwrap();
+        let mut found: Vec<(String, Option<i64>)> = sqlx::query_as("SELECT path, release_group_id FROM files").fetch_all(&db).await.unwrap();
+        found.sort();
+        expected.sort();
+        assert_eq!(found, expected);
     }
 
     #[sqlx::test]

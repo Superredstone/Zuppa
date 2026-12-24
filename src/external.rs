@@ -19,7 +19,7 @@ use crate::{
     sources::{
         Client, ClientRow,
         qbittorrent::{Qbit, Torrent},
-        torznab::words,
+        torznab::{mentions, words},
     },
 };
 
@@ -201,7 +201,9 @@ pub(crate) fn search(q: &str, albums: Vec<Album>) -> Vec<Album> {
     albums
         .into_iter()
         .filter(|a| {
-            let text = words(&format!("{} {} {} {}", a.artist, a.sort_name, a.aliases.join(" "), a.title));
+            let names = format!("{} {} {} {}", a.artist, a.sort_name, a.aliases.join(" "), a.title);
+            // The names as written too, to find a title of only symbols.
+            let text = words(&names) + &names.to_lowercase();
             wanted.split_whitespace().all(|w| text.contains(w))
         })
         .take(30)
@@ -226,7 +228,6 @@ async fn sample_tags(content_path: String) -> anyhow::Result<Vec<Tags>> {
 
 /// Albums the torrent or upload looks like, best first: those its files are tagged as, then those its name mentions with their artist.
 pub(crate) fn suggest(name: &str, tags: &[Tags], albums: Vec<Album>) -> Vec<Album> {
-    let name = words(name);
     let mut found: Vec<_> = albums
         .into_iter()
         .filter_map(|a| {
@@ -235,7 +236,7 @@ pub(crate) fn suggest(name: &str, tags: &[Tags], albums: Vec<Album>) -> Vec<Albu
                 tags.iter().any(|t| downloads::belongs(t, &a.title, &a.mbid) && [&t.album_artist, &t.artist].into_iter().flatten().any(|x| words(x) == artist));
             let title = words(&a.title);
             // The longest title is the most specific: "Weezer - Pinkerton" also mentions the album "Weezer".
-            (tagged || name.contains(&title) && name.contains(&artist)).then_some((Reverse((tagged, title.len())), a))
+            (tagged || mentions(name, &a.title) && mentions(name, &a.artist)).then_some((Reverse((tagged, title.len())), a))
         })
         .collect();
     found.sort_by_key(|(rank, _)| *rank);
@@ -331,6 +332,17 @@ mod tests {
         // Tags win over the name, and the artist must match too.
         assert_eq!(ids("Weezer - Pinkerton", &[tag("Bjork", "post")]), [3, 2, 1]);
         assert_eq!(ids("rip", &[tag("Weezer", "Pinkerton")]), [2]);
+    }
+
+    #[test]
+    fn finds_titles_of_only_symbols() {
+        let all = || vec![album(1, "Ed Sheeran", "+"), album(2, "Ed Sheeran", "÷")];
+        let ids = |a: Vec<Album>| a.iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(ids(search("÷", all())), [2]);
+        assert_eq!(ids(search("ed sheeran", all())), [1, 2]);
+        assert_eq!(ids(suggest("Ed Sheeran - ÷ (2017)", &[], all())), [2]);
+        let tags = Tags { artist: Some("Ed Sheeran".into()), album: Some("÷".into()), ..Default::default() };
+        assert_eq!(ids(suggest("rip", &[tags], all())), [2]);
     }
 
     #[test]
