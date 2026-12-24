@@ -1521,6 +1521,43 @@ mod tests {
         assert!(super::search_if_wanted(&db, 2, true).await.unwrap().is_some());
     }
 
+    /// After an album's files are deleted its torrent is still in qBittorrent, which refuses to add it twice.
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn sending_takes_over_a_torrent_the_client_has(db: sqlx::PgPool) {
+        use axum::routing::{get, post};
+        let hash = "a".repeat(40);
+        let held = serde_json::json!([{ "name": "T", "progress": 1.0, "size": 1, "state": "stalledUP", "dlspeed": 0, "eta": 0, "tags": "mine",
+                                        "content_path": "/x", "hash": hash, "infohash_v1": hash }])
+        .to_string();
+        let tagged = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let tagged2 = tagged.clone();
+        let app = axum::Router::new()
+            .route("/api/v2/auth/login", post(|| async { "Ok." }))
+            .route("/api/v2/torrents/info", get(move || async move { held }))
+            .route("/api/v2/torrents/addTags", post(move |body: String| async move { tagged2.lock().unwrap().push(body) }))
+            .route("/api/v2/torrents/add", post(|| async { "Fails." }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let rg: i64 = sqlx::query_scalar(
+            "WITH a AS (INSERT INTO artists (mbid, name, sort_name) VALUES (gen_random_uuid(), 'A', 'A') RETURNING id)
+             INSERT INTO release_groups (artist_id, mbid, title) SELECT id, gen_random_uuid(), 'B' FROM a RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO download_clients (kind, name, url) VALUES ('qbittorrent', 'Q', $1)").bind(&url).execute(&db).await.unwrap();
+        let link = format!("magnet:?xt=urn:btih:{hash}");
+        crate::library::send(&db, rg, "T", &link).await.unwrap();
+        assert_eq!(*tagged.lock().unwrap(), [format!("hashes={hash}&tags=zuppa")]);
+        let state = async || sqlx::query_scalar::<_, String>("SELECT state FROM downloads").fetch_all(&db).await.unwrap();
+        assert_eq!(state().await, ["downloading"]);
+        // Now it belongs to that download, so another one can't take it.
+        assert!(crate::library::send(&db, rg, "T", &link).await.is_err());
+        assert_eq!(state().await, ["downloading"]);
+    }
+
     /// A torrent ignored for any album is not sent again when another indexer lists it under another link (#74).
     #[sqlx::test]
     #[ignore = "needs DATABASE_URL"]
@@ -1537,6 +1574,7 @@ mod tests {
         let app = axum::Router::new()
             .route("/api", get(move || async move { feed }))
             .route("/api/v2/auth/login", post(|| async { "Ok." }))
+            .route("/api/v2/torrents/info", get(|| async { "[]" }))
             .route("/api/v2/torrents/add", post(|| async { "Ok." }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());

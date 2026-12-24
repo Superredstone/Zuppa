@@ -109,10 +109,22 @@ impl Client {
         }
     }
 
-    /// Sends `link`; `torrent` is what a torrent link resolved to.
-    pub async fn add(&self, link: &str, torrent: Option<&Resolved>) -> anyhow::Result<()> {
+    /// Sends `link` for download `id`; `torrent` is what a torrent link resolved to. A torrent the client already holds
+    /// for no other download is taken over, as it would refuse to add it again; it is imported like a new one.
+    pub async fn add(&self, db: &PgPool, client_id: i64, id: i64, link: &str, torrent: Option<&Resolved>) -> anyhow::Result<()> {
         match self {
-            Client::Qbit(q) => q.add(torrent.context("Not a torrent")?).await,
+            Client::Qbit(q) => {
+                let torrent = torrent.context("Not a torrent")?;
+                let mut held = q.all().await?;
+                held.retain(|t| [&t.infohash_v1, &t.infohash_v2, &t.hash].contains(&&torrent.hash));
+                let mut others = torrent_rows(db, client_id).await?;
+                others.retain(|(row, _)| *row != id);
+                link_rows(&mut held, &others);
+                match held.iter().find(|t| t.download_id.is_none()) {
+                    Some(t) => q.adopt(t).await,
+                    None => q.add(torrent).await,
+                }
+            }
             Client::Slskd(c) => c.add(link).await,
         }
     }

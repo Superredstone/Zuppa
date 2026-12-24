@@ -1993,7 +1993,7 @@ pub(crate) async fn send_unless(db: &PgPool, album_id: i64, title: &str, link: &
             .bind(torrent.as_ref().map_or("", |t| t.hash.as_str()))
             .fetch_one(db)
             .await?;
-        match async { c.connect().await?.add(link, torrent.as_ref()).await }.await {
+        match async { c.connect().await?.add(db, c.id, id, link, torrent.as_ref()).await }.await {
             Ok(()) => {
                 let (artist, album) = album_names(db, album_id).await?;
                 crate::notify::send(db, "grabbed", format!("Grabbed: {artist} – {album}"), format!("{title}\nSent to {}.", c.name));
