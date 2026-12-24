@@ -20,6 +20,7 @@ mod similar;
 mod sources;
 mod suggestions;
 mod tags;
+mod theme;
 mod upload;
 mod version;
 mod wanted;
@@ -109,6 +110,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(library::routes())
         .merge(retag::routes())
         .merge(tags::routes())
+        .merge(theme::routes(theme::folder()))
         .merge(custom::routes())
         .merge(downloads::routes())
         .merge(external::routes())

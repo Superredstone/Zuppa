@@ -1,0 +1,23 @@
+{
+  "name": "Nord",
+  "light": {
+    "background": "#eceff4",
+    "text": "#2e3440",
+    "primary": "#88c0d0",
+    "link": "#5e81ac",
+    "info": "#81a1c1",
+    "success": "#a3be8c",
+    "warning": "#ebcb8b",
+    "danger": "#bf616a"
+  },
+  "dark": {
+    "background": "#2e3440",
+    "text": "#d8dee9",
+    "primary": "#88c0d0",
+    "link": "#81a1c1",
+    "info": "#8fbcbb",
+    "success": "#a3be8c",
+    "warning": "#ebcb8b",
+    "danger": "#bf616a"
+  }
+}

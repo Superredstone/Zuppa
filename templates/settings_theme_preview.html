@@ -1,0 +1,17 @@
+{% for (id, label, classes, css, hard) in sides %}
+<style>{{ css }}</style>
+<div class="{{ classes }} theme-preview p-4 mb-4" id="{{ id }}">
+  <p class="title is-5">{{ label }}</p>
+  <div class="box">
+    <p>Some text, a <a>link</a> and <span class="has-text-grey">a side note</span>.</p>
+    <div class="field my-3"><div class="control"><input class="input" value="Text field" aria-label="Sample text field" readonly></div></div>
+    <div class="buttons">
+      <span class="button is-primary">Primary</span><span class="button is-link">Secondary</span><span class="button">Plain</span>
+    </div>
+    <div class="tags">
+      <span class="tag is-info">Info</span><span class="tag is-success">Success</span><span class="tag is-warning">Warning</span><span class="tag is-danger">Danger</span>
+    </div>
+  </div>
+  {% if *hard %}<div class="notification is-warning" role="status">This text is hard to read on this background. Pick a {% if label == &"Light" %}darker text or a lighter background{% else %}lighter text or a darker background{% endif %}.</div>{% endif %}
+</div>
+{% endfor %}

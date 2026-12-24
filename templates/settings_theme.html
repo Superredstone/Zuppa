@@ -1,0 +1,48 @@
+{% extends "settings_base.html" %}
+{% block title %}{% if id.is_some() %}Edit theme{% else %}New theme{% endif %} · Zuppa{% endblock %}
+{% macro colors(side, list) %}
+<div class="columns is-mobile is-multiline mb-0">
+  {% for (key, label, color) in list %}
+  <div class="column is-half">
+    <label class="label" for="{{ side }}-{{ key }}">{{ label }}</label>
+    <div class="control"><input class="input" type="color" id="{{ side }}-{{ key }}" name="{{ side }}.{{ key }}" value="{{ color }}"></div>
+  </div>
+  {% endfor %}
+</div>
+{% endmacro %}
+{% block content %}
+<h1 class="title">{% if id.is_some() %}Edit theme{% else %}New theme{% endif %}</h1>
+<p class="subtitle is-6 has-text-grey">Pick the colors of the light and the dark version. Borders and button text follow from them.</p>
+<form hx-post="/settings/appearance/theme" hx-target="#theme-error" hx-disabled-elt="find button.is-primary">
+  {% if let Some(id) = id %}<input type="hidden" name="id" value="{{ id }}">{% endif %}
+  <div class="columns is-desktop">
+    <div class="column">
+      <div class="field">
+        <label class="label" for="name">Name</label>
+        <div class="control"><input class="input" id="name" name="name" value="{{ theme.name }}" maxlength="50" required autocomplete="off"></div>
+      </div>
+      {% for (side, label, p) in theme.versions() %}
+      <section class="box">
+        <h2 class="title is-5">{{ label }}</h2>
+        {% call colors(side, p.main()) %}{% endcall %}
+        <details class="mt-4">
+          <summary class="is-clickable mb-3">More colors</summary>
+          {% call colors(side, p.more()) %}{% endcall %}
+        </details>
+      </section>
+      {% endfor %}
+    </div>
+    <div class="column">
+      <p class="label">Preview</p>
+      <div hx-post="/settings/appearance/preview" hx-include="closest form" hx-trigger="input from:closest form delay:200ms" hx-target="this" hx-sync="this:replace">{% include "settings_theme_preview.html" %}</div>
+    </div>
+  </div>
+  <div class="save-bar py-3">
+    <div id="theme-error" aria-live="polite"></div>
+    <div class="buttons is-right">
+      <a class="button mb-0" href="/settings/appearance">Cancel</a>
+      <button class="button is-primary mb-0"><span class="icon"><i class="fas fa-floppy-disk"></i></span><span>Save</span></button>
+    </div>
+  </div>
+</form>
+{% endblock %}

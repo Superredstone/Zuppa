@@ -1,0 +1,23 @@
+{
+  "name": "Zuppa",
+  "light": {
+    "background": "#ffffff",
+    "text": "#404654",
+    "primary": "#00d1b2",
+    "link": "#4258ff",
+    "info": "#66d1ff",
+    "success": "#48c78e",
+    "warning": "#ffb70f",
+    "danger": "#ff6685"
+  },
+  "dark": {
+    "background": "#14161a",
+    "text": "#abb1bf",
+    "primary": "#00d1b2",
+    "link": "#4258ff",
+    "info": "#66d1ff",
+    "success": "#48c78e",
+    "warning": "#ffb70f",
+    "danger": "#ff6685"
+  }
+}
