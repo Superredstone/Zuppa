@@ -94,7 +94,7 @@ async fn page(user: User, State(s): State<AppState>, axum::extract::Query(lq): a
 }
 
 /// Held while an import, Replace or Discard works on files, so two can't work on the same ones.
-static IMPORTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static IMPORTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn replace(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
     // Spawned so that leaving the page can't stop it halfway.
