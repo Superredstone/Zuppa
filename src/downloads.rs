@@ -13,6 +13,7 @@ use std::{collections::HashMap, path::PathBuf, time::Duration};
 use crate::{
     AppError, AppState,
     auth::User,
+    custom::{Refused, refuse},
     library::{self, PathFields},
     render,
     sources::{ClientRow, qbittorrent::Torrent, torznab::words},
@@ -51,8 +52,10 @@ async fn search_now(_: User, State(s): State<AppState>, axum::extract::Query(q):
 struct DownloadsPage {
     user: Option<User>,
     upgrades: Vec<Upgrade>,
-    /// Why Replace was refused; empty otherwise.
+    /// Why Replace, Remove or Retry was refused; empty otherwise.
     error: String,
+    /// The review queue may help with `error`.
+    review_link: bool,
     q: String,
     sort: String,
 }
@@ -83,10 +86,10 @@ struct Upgrade {
 }
 
 async fn page(user: User, State(s): State<AppState>, axum::extract::Query(lq): axum::extract::Query<ListQuery>) -> Result<Response, AppError> {
-    show(user, &s.db, lq, String::new()).await
+    show(user, &s.db, lq, String::new(), false).await
 }
 
-async fn show(user: User, db: &PgPool, lq: ListQuery, error: String) -> Result<Response, AppError> {
+async fn show(user: User, db: &PgPool, lq: ListQuery, error: String, review_link: bool) -> Result<Response, AppError> {
     let upgrades = sqlx::query_as(
         "SELECT d.id, r.title AS album, d.title, d.targets,
                 ARRAY(SELECT f.path FROM files f WHERE f.release_group_id = r.id AND f.match_confidence >= $1 ORDER BY f.path) AS old,
@@ -96,7 +99,7 @@ async fn show(user: User, db: &PgPool, lq: ListQuery, error: String) -> Result<R
     .bind(library::review_below(db).await?)
     .fetch_all(db)
     .await?;
-    render(DownloadsPage { user: Some(user), upgrades, error, q: lq.q, sort: lq.sort })
+    render(DownloadsPage { user: Some(user), upgrades, error, review_link, q: lq.q, sort: lq.sort })
 }
 
 /// Held while an import, Replace or Discard works on files, so two can't work on the same ones.
@@ -110,7 +113,7 @@ async fn replace(user: User, State(s): State<AppState>, Path(id): Path<i64>) -> 
         Err(e) => match e.downcast_ref::<InTheWay>() {
             Some(InTheWay(paths)) => {
                 let why = in_the_way(&s.db, paths).await?;
-                show(user, &s.db, ListQuery { q: String::new(), sort: String::new() }, why).await
+                show(user, &s.db, ListQuery::default(), why, true).await
             }
             None => Err(e.into()),
         },
@@ -633,16 +636,50 @@ struct RemoveForm {
     keep: bool,
 }
 
-async fn remove(_: User, State(s): State<AppState>, Path(id): Path<i64>, axum::Form(f): axum::Form<RemoveForm>) -> Result<Response, AppError> {
+async fn remove(user: User, State(s): State<AppState>, Path(id): Path<i64>, axum::Form(f): axum::Form<RemoveForm>) -> Result<Response, AppError> {
+    let db = s.db.clone();
     // Spawned so that leaving the page can't stop it halfway.
-    tokio::spawn(async move { forget(&s.db, id, f.keep, f.ignore, f.delete_files).await }).await??;
-    Ok(Redirect::to("/downloads").into_response())
+    let done = tokio::spawn(async move {
+        let seen = state_of(&db, id).await?.unwrap_or_default();
+        forget(&db, id, &seen, f.keep, f.ignore, f.delete_files).await
+    });
+    back_or_why(user, &s.db, done.await?).await
+}
+
+/// Back to the Downloads page, which says why if the download was left alone.
+async fn back_or_why(user: User, db: &PgPool, done: anyhow::Result<()>) -> Result<Response, AppError> {
+    match done {
+        Err(e) if e.is::<Refused>() => show(user, db, ListQuery::default(), e.to_string(), false).await,
+        done => {
+            done?;
+            Ok(Redirect::to("/downloads").into_response())
+        }
+    }
+}
+
+/// None when the download is gone.
+async fn state_of(db: &PgPool, id: i64) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT state FROM downloads WHERE id = $1").bind(id).fetch_optional(db).await
+}
+
+/// Whether the download still exists; refuses if it was imported or staged since the caller saw it in state `seen`.
+/// The caller holds `IMPORTING`: an import may have finished while it waited for that.
+async fn still_there(db: &PgPool, id: i64, seen: &str) -> anyhow::Result<bool> {
+    let now = state_of(db, id).await?;
+    if now.as_deref().is_some_and(|now| now != seen && matches!(now, "imported" | "upgrade")) {
+        return refuse("This download finished importing in the meantime, so it was left as it is.");
+    }
+    Ok(now.is_some())
 }
 
 /// Takes a download off its client (optionally with its data, or not at all with `keep`) and forgets it, so auto-search may grab the album again;
 /// with `ignore` it is kept as failed and "Ignored" instead, so that torrent is never sent again. Already imported library files are hardlinks and stay.
-pub(crate) async fn forget(db: &PgPool, id: i64, keep: bool, ignore: bool, delete_files: bool) -> anyhow::Result<()> {
+/// `seen` is its state when the user asked, see `still_there`.
+pub(crate) async fn forget(db: &PgPool, id: i64, seen: &str, keep: bool, ignore: bool, delete_files: bool) -> anyhow::Result<()> {
     let _lock = IMPORTING.lock().await;
+    if !still_there(db, id, seen).await? {
+        return Ok(());
+    }
     if keep {
         if let Some((c, _)) = client_of(db, id).await? {
             c.connect().await?.release(db, c.id, id).await?;
@@ -671,24 +708,32 @@ pub(crate) async fn forget_imported(db: &PgPool, album: i64) -> anyhow::Result<(
     .await?;
     for id in ids {
         // Its torrent stays and moves to the External torrents page, where it can be imported again.
-        if let Err(e) = forget(db, id, true, false, false).await {
+        if let Err(e) = forget(db, id, "imported", true, false, false).await {
             tracing::warn!("releasing download {id} from its client: {e:#}");
-            sqlx::query("DELETE FROM downloads WHERE id = $1").bind(id).execute(db).await?;
+            sqlx::query("DELETE FROM downloads WHERE id = $1 AND state = 'imported'").bind(id).execute(db).await?;
         }
     }
     Ok(())
 }
 
 /// Takes a download off its client, marks it failed (so its release is never picked again) and searches the album anew.
-async fn retry(_: User, State(s): State<AppState>, Path(id): Path<i64>, axum::Form(f): axum::Form<RemoveForm>) -> Result<Response, AppError> {
+async fn retry(user: User, State(s): State<AppState>, Path(id): Path<i64>, axum::Form(f): axum::Form<RemoveForm>) -> Result<Response, AppError> {
+    let db = s.db.clone();
     // Spawned so that leaving the page can't stop it halfway.
-    tokio::spawn(async move { retry_search(&s.db, id, f.delete_files).await }).await??;
-    Ok(Redirect::to("/downloads").into_response())
+    let done = tokio::spawn(async move {
+        let seen = state_of(&db, id).await?.unwrap_or_default();
+        retry_search(&db, id, &seen, f.delete_files).await
+    });
+    back_or_why(user, &s.db, done.await?).await
 }
 
 /// Takes a download off its client, marks it failed so searches skip it, and searches its album again in the background.
-pub(crate) async fn retry_search(db: &PgPool, id: i64, delete_files: bool) -> anyhow::Result<()> {
+/// `seen` is its state when the user asked, see `still_there`.
+pub(crate) async fn retry_search(db: &PgPool, id: i64, seen: &str, delete_files: bool) -> anyhow::Result<()> {
     let _lock = IMPORTING.lock().await;
+    if !still_there(db, id, seen).await? {
+        return refuse("This download was removed in the meantime.");
+    }
     take_off(db, id, delete_files).await?;
     delete_staged(db, id).await?;
     let album: i64 = sqlx::query_scalar(
@@ -1843,9 +1888,9 @@ mod tests {
             sqlx::query("UPDATE downloads SET staged = ARRAY[$2] WHERE id = $1").bind(id).bind(song.to_str().unwrap()).execute(&db).await.unwrap();
             ups.push((id, stage));
         }
-        super::forget(&db, ups[0].0, false, false, false).await.unwrap();
-        super::forget(&db, ups[1].0, false, true, false).await.unwrap();
-        super::retry_search(&db, ups[2].0, false).await.unwrap();
+        super::forget(&db, ups[0].0, "upgrade", false, false, false).await.unwrap();
+        super::forget(&db, ups[1].0, "upgrade", false, true, false).await.unwrap();
+        super::retry_search(&db, ups[2].0, "upgrade", false).await.unwrap();
         // Nothing listens there.
         sqlx::query(
             "WITH c AS (INSERT INTO download_clients (kind, name, url) VALUES ('qbittorrent', 'Q', 'http://127.0.0.1:1') RETURNING id)
@@ -1855,7 +1900,7 @@ mod tests {
         .execute(&db)
         .await
         .unwrap();
-        let refused = super::forget(&db, ups[3].0, false, false, false).await.is_err();
+        let refused = super::forget(&db, ups[3].0, "upgrade", false, false, false).await.is_err();
         let left: Vec<bool> = ups.iter().map(|(_, d)| d.exists()).collect();
         std::fs::remove_dir_all(&root).unwrap();
         assert!(refused);
@@ -1863,6 +1908,79 @@ mod tests {
         let rows: Vec<(i64, String, i32)> = sqlx::query_as("SELECT id, state, cardinality(staged) FROM downloads ORDER BY id").fetch_all(&db).await.unwrap();
         let row = |i: usize, state: &str, staged| (ups[i].0, state.to_owned(), staged);
         assert_eq!(rows, [row(1, "failed", 0), row(2, "failed", 0), row(3, "upgrade", 1), row(4, "upgrade", 1)]);
+    }
+
+    /// An import holds the lock while its row still says `downloading`; a removal or retry waiting for it must not undo its result.
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn remove_and_retry_spare_a_finished_import(db: sqlx::PgPool) {
+        use super::*;
+        let root = std::env::temp_dir().join(format!("zuppa-race-{}", std::process::id()));
+        crate::library::set_library_path(&db, root.to_str().unwrap()).await.unwrap();
+        let rg: i64 = sqlx::query_scalar(
+            "WITH a AS (INSERT INTO artists (mbid, name, sort_name) VALUES (gen_random_uuid(), 'A', 'A') RETURNING id)
+             INSERT INTO release_groups (artist_id, mbid, title) SELECT id, gen_random_uuid(), 'B' FROM a RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let mut wrong = Vec::new();
+        for retried in [false, true] {
+            // (state when asked, state after the wait, whether the row is left alone)
+            for (before, after, kept) in [
+                ("downloading", "imported", true),
+                ("downloading", "upgrade", true),
+                ("review", "imported", true),
+                ("downloading", "review", false),
+                ("imported", "imported", false),
+                ("downloading", "gone", false),
+            ] {
+                let id: i64 = sqlx::query_scalar("INSERT INTO downloads (release_group_id, title, state) VALUES ($1, 'T', $2) RETURNING id")
+                    .bind(rg)
+                    .bind(before)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap();
+                let import = IMPORTING.lock().await;
+                let (user, state) = (User { username: "u".into() }, State(AppState { db: db.clone() }));
+                let form = axum::Form(RemoveForm { delete_files: false, ignore: false, keep: false });
+                let asked =
+                    tokio::spawn(async move { if retried { retry(user, state, Path(id), form).await } else { remove(user, state, Path(id), form).await } });
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                let song = staging_dir(&db, id).await.unwrap().join("1.mp3");
+                if after == "gone" {
+                    sqlx::query("DELETE FROM downloads WHERE id = $1").bind(id).execute(&db).await.unwrap();
+                } else {
+                    if after == "upgrade" {
+                        std::fs::create_dir_all(song.parent().unwrap()).unwrap();
+                        std::fs::write(&song, b"music").unwrap();
+                        sqlx::query("UPDATE downloads SET staged = ARRAY[$2] WHERE id = $1").bind(id).bind(song.to_str().unwrap()).execute(&db).await.unwrap();
+                    }
+                    record(&db, id, after, "done".into()).await.unwrap();
+                }
+                drop(import);
+                let answer = asked.await.unwrap().into_response();
+                let status = answer.status().as_u16();
+                let page = axum::body::to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+                let page = String::from_utf8_lossy(&page);
+                assert_eq!(page.contains("finished importing in the meantime"), kept, "{before} -> {after}");
+                assert!(!page.contains("Open the review queue"));
+                let row: Option<(String, String)> =
+                    sqlx::query_as("SELECT state, message FROM downloads WHERE id = $1").bind(id).fetch_optional(&db).await.unwrap();
+                let row = row.as_ref().map(|(s, m)| (s.as_str(), m.as_str()));
+                let expected = match (kept, retried) {
+                    (true, _) => (200, Some((after, "done"))),
+                    (false, true) if after == "gone" => (200, None),
+                    (false, true) => (303, Some(("failed", "Retried with a new search"))),
+                    (false, false) => (303, None),
+                };
+                if (status, row) != expected || song.exists() != (after == "upgrade") {
+                    wrong.push(format!("retry {retried}, {before} -> {after}: {status} {row:?}, staged file {}", song.exists()));
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// Replace leaves unsure matches alone, and fails without touching anything when one is in the way (#79).

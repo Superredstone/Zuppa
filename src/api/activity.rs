@@ -165,13 +165,21 @@ async fn take_out(db: &PgPool, ids: &[i64], q: &Q) -> Answer {
     // Spawned so that a program hanging up can't stop it halfway.
     let db = db.clone();
     tokio::spawn(async move {
-        for (id, ..) in &rows {
-            downloads::forget(&db, *id, !off, block, false).await?;
+        let (mut albums, mut refused) = (Vec::new(), Ok(()));
+        for (id, album, state) in rows {
+            match downloads::forget(&db, id, &state, !off, block, false).await {
+                // It finished importing meanwhile: the others still go.
+                Err(e) if e.is::<crate::custom::Refused>() => refused = Err(e),
+                done => {
+                    done?;
+                    albums.push(album);
+                }
+            }
         }
-        if block && !no_search {
-            super::commands::search(db, rows.iter().map(|r| r.1).collect());
+        if block && !no_search && !albums.is_empty() {
+            super::commands::search(db, albums);
         }
-        anyhow::Ok(())
+        refused
     })
     .await??;
     Ok(Json(json!({})).into_response())
@@ -435,6 +443,28 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         panic!("the downloads were not removed");
+    }
+
+    /// A download that finishes importing while a bulk removal waits stays; the others still go.
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn bulk_removal_spares_a_finished_import(db: PgPool) {
+        let (_, id) = album(&db, "A", "2019").await;
+        let ids: Vec<i64> = sqlx::query_scalar("INSERT INTO downloads (release_group_id, title) VALUES ($1, 'A'), ($1, 'B'), ($1, 'C') RETURNING id")
+            .bind(id)
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        let import = downloads::IMPORTING.lock().await;
+        let (db2, asked) = (db.clone(), ids.clone());
+        let removal = tokio::spawn(async move { take_out(&db2, &asked, &Q(Vec::new())).await });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        // The second one, which the removal hasn't reached yet.
+        sqlx::query("UPDATE downloads SET state = 'imported' WHERE id = $1").bind(ids[1]).execute(&db).await.unwrap();
+        drop(import);
+        let status = removal.await.unwrap().unwrap_or_else(IntoResponse::into_response).status();
+        let left: Vec<(i64, String)> = sqlx::query_as("SELECT id, state FROM downloads").fetch_all(&db).await.unwrap();
+        assert_eq!((status.as_u16(), left), (400, vec![(ids[1], "imported".to_owned())]));
     }
 
     #[sqlx::test]

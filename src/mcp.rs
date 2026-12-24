@@ -760,7 +760,7 @@ async fn official_tool(s: &AppState, name: &str, args: &Value) -> Result<Value, 
             }
             // Spawned so that a client hanging up can't stop it halfway.
             let db = db.clone();
-            tokio::spawn(async move { downloads::retry_search(&db, download, false).await }).await.map_err(internal)?.map_err(e)?;
+            tokio::spawn(async move { downloads::retry_search(&db, download, &state, false).await }).await.map_err(internal)?.map_err(e)?;
             Ok(json!("Taken off the client; searching for another release."))
         }
         "list_covers" => library::covers_overview(db, id(args, "album_id")?).await.map_err(e),
@@ -1007,6 +1007,27 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         panic!("the download was not retried");
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn retry_spares_a_finished_import(db: sqlx::PgPool) {
+        let download: i64 = sqlx::query_scalar(
+            "WITH a AS (INSERT INTO artists (mbid, name, sort_name) VALUES (gen_random_uuid(), 'A', 'A') RETURNING id),
+                  r AS (INSERT INTO release_groups (artist_id, mbid, title) SELECT id, gen_random_uuid(), 'B' FROM a RETURNING id)
+             INSERT INTO downloads (release_group_id, title) SELECT id, 'T' FROM r RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let import = downloads::IMPORTING.lock().await;
+        let s = AppState { db: db.clone() };
+        let asked = tokio::spawn(async move { run(&s, "retry_download", &json!({ "download_id": download })).await });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        sqlx::query("UPDATE downloads SET state = 'imported'").execute(&db).await.unwrap();
+        drop(import);
+        assert!(matches!(asked.await.unwrap(), Err(ToolError::Refused(m)) if m.contains("finished importing")));
+        assert_eq!(sqlx::query_scalar::<_, String>("SELECT state FROM downloads").fetch_one(&db).await.unwrap(), "imported");
     }
 
     #[test]
