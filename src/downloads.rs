@@ -51,6 +51,8 @@ async fn search_now(_: User, State(s): State<AppState>, axum::extract::Query(q):
 struct DownloadsPage {
     user: Option<User>,
     upgrades: Vec<Upgrade>,
+    /// Why Replace was refused; empty otherwise.
+    error: String,
     q: String,
     sort: String,
 }
@@ -81,25 +83,70 @@ struct Upgrade {
 }
 
 async fn page(user: User, State(s): State<AppState>, axum::extract::Query(lq): axum::extract::Query<ListQuery>) -> Result<Response, AppError> {
+    show(user, &s.db, lq, String::new()).await
+}
+
+async fn show(user: User, db: &PgPool, lq: ListQuery, error: String) -> Result<Response, AppError> {
     let upgrades = sqlx::query_as(
         "SELECT d.id, r.title AS album, d.title, d.targets,
                 ARRAY(SELECT f.path FROM files f WHERE f.release_group_id = r.id AND f.match_confidence >= $1 ORDER BY f.path) AS old,
                 r.id AS album_id, (SELECT count(*) FROM files f WHERE f.release_group_id = r.id AND f.match_confidence < $1) AS unsure
          FROM downloads d JOIN release_groups r ON r.id = d.release_group_id WHERE d.state = 'upgrade' ORDER BY d.id",
     )
-    .bind(library::review_below(&s.db).await?)
-    .fetch_all(&s.db)
+    .bind(library::review_below(db).await?)
+    .fetch_all(db)
     .await?;
-    render(DownloadsPage { user: Some(user), upgrades, q: lq.q, sort: lq.sort })
+    render(DownloadsPage { user: Some(user), upgrades, error, q: lq.q, sort: lq.sort })
 }
 
 /// Held while an import, Replace or Discard works on files, so two can't work on the same ones.
 pub(crate) static IMPORTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-async fn replace(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+async fn replace(user: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+    let db = s.db.clone();
     // Spawned so that leaving the page can't stop it halfway.
-    tokio::spawn(async move { replace_files(&s.db, id).await }).await??;
-    Ok(Redirect::to("/downloads").into_response())
+    match tokio::spawn(async move { replace_files(&db, id).await }).await? {
+        Ok(()) => Ok(Redirect::to("/downloads").into_response()),
+        Err(e) => match e.downcast_ref::<InTheWay>() {
+            Some(InTheWay(paths)) => {
+                let why = in_the_way(&s.db, paths).await?;
+                show(user, &s.db, ListQuery { q: String::new(), sort: String::new() }, why).await
+            }
+            None => Err(e.into()),
+        },
+    }
+}
+
+/// Files at the places an upgrade needs that Replace may not touch.
+#[derive(Debug)]
+struct InTheWay(Vec<String>);
+
+impl std::fmt::Display for InTheWay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "in the way and not confirmed files of this album: {}", self.0.join(", "))
+    }
+}
+
+impl std::error::Error for InTheWay {}
+
+/// Tells the user what to do about the files in the way: those in the review queue can be decided there.
+async fn in_the_way(db: &PgPool, paths: &[String]) -> anyhow::Result<String> {
+    let queued: Vec<String> = sqlx::query_scalar(
+        "SELECT path FROM files WHERE path = ANY($1) AND CASE WHEN release_group_id IS NULL THEN NOT ignored ELSE match_confidence < $2 END",
+    )
+    .bind(paths)
+    .bind(library::review_below(db).await?)
+    .fetch_all(db)
+    .await?;
+    let (unsure, other): (Vec<&str>, Vec<&str>) = paths.iter().map(String::as_str).partition(|p| queued.iter().any(|q| q == p));
+    let mut why = "Nothing was replaced, and the upgrade is still waiting.".to_owned();
+    if !unsure.is_empty() {
+        why += &format!(" In the way, and Zuppa isn't sure which album this is: {}. Review it first, then click Replace again.", unsure.join(", "));
+    }
+    if !other.is_empty() {
+        why += &format!(" In the way, and not a confirmed file of this album: {}. Move or rename it first, then click Replace again.", other.join(", "));
+    }
+    Ok(why)
 }
 
 /// Confirmed upgrade: puts the staged files in place of the album's current ones (not its unsure matches), which are only deleted
@@ -174,6 +221,10 @@ fn swap(id: i64, old: &[String], staged: &[String], targets: &[String], roots: &
                 Err(e) => return Err(e).with_context(|| format!("setting {} aside", p.display())),
                 Ok(()) => aside.push((p, to)),
             }
+        }
+        let taken: Vec<String> = targets.iter().filter(|t| std::path::Path::new(t).exists()).cloned().collect();
+        if !taken.is_empty() {
+            return Err(InTheWay(taken).into());
         }
         for (from, to) in staged.iter().zip(targets) {
             let (from, to) = (PathBuf::from(from), PathBuf::from(to));
@@ -1805,6 +1856,7 @@ mod tests {
     #[sqlx::test]
     #[ignore = "needs DATABASE_URL"]
     async fn replace_keeps_unsure_matches(db: sqlx::PgPool) {
+        use super::{AppState, Path, State};
         let root = std::env::temp_dir().join(format!("zuppa-replace-unsure-{}", std::process::id()));
         crate::library::set_library_path(&db, root.to_str().unwrap()).await.unwrap();
         let rg: i64 = sqlx::query_scalar(
@@ -1843,14 +1895,27 @@ mod tests {
                 .unwrap();
         };
         let read = |p: &std::path::Path| std::fs::read(p).ok();
+        let click = async || {
+            let user = crate::auth::User { username: "u".into() };
+            let Ok(res) = super::replace(user, State(AppState { db: db.clone() }), Path(id)).await else { return "500".to_owned() };
+            String::from_utf8(axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap()
+        };
         aim(&guess).await;
-        let refused = super::replace_files(&db, id).await.is_err();
+        let unsure = click().await;
         let untouched = (read(&staged), read(&sure), read(&guess));
+        let state: String = sqlx::query_scalar("SELECT state FROM downloads WHERE id = $1").bind(id).fetch_one(&db).await.unwrap();
+        // A file no scan has seen can't be reviewed.
+        let stray = root.join("stray.mp3");
+        std::fs::write(&stray, b"old").unwrap();
+        aim(&stray).await;
+        let unknown = click().await;
         aim(&sure).await;
         super::replace_files(&db, id).await.unwrap();
         let replaced = (read(&sure), read(&guess));
         std::fs::remove_dir_all(&root).unwrap();
-        assert!(refused);
+        assert!(unsure.contains(&format!("which album this is: {}. Review it", guess.display())), "{unsure}");
+        assert!(unknown.contains(&format!("not a confirmed file of this album: {}. Move", stray.display())), "{unknown}");
+        assert_eq!(state, "upgrade");
         assert_eq!(untouched, (Some(b"new".to_vec()), Some(b"old".to_vec()), Some(b"old".to_vec())));
         assert_eq!(replaced, (Some(b"new".to_vec()), Some(b"old".to_vec())));
         let rows: Vec<(String, f32)> =
