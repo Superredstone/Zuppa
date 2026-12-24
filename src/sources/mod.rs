@@ -111,6 +111,7 @@ impl Client {
 
     /// Sends `link` for download `id`; `torrent` is what a torrent link resolved to. A torrent the client already holds
     /// for no other download is taken over, as it would refuse to add it again; it is imported like a new one.
+    /// One that can't finish by itself is refused and left as it is.
     pub async fn add(&self, db: &PgPool, client_id: i64, id: i64, link: &str, torrent: Option<&Resolved>) -> anyhow::Result<()> {
         match self {
             Client::Qbit(q) => {
@@ -120,10 +121,15 @@ impl Client {
                 let mut others = torrent_rows(db, client_id).await?;
                 others.retain(|(row, _)| *row != id);
                 link_rows(&mut held, &others);
-                match held.iter().find(|t| t.download_id.is_none()) {
-                    Some(t) => q.adopt(t).await,
-                    None => q.add(torrent).await,
-                }
+                let Some(t) = held.iter().find(|t| t.download_id.is_none()) else { return q.add(torrent).await };
+                // These never finish by themselves; not restarted, as the user may have stopped it on purpose.
+                let why = match t.state.as_str() {
+                    "missingFiles" => "its files are missing",
+                    "error" => "it has an error",
+                    "pausedDL" | "stoppedDL" => "it was stopped before it finished",
+                    _ => return q.adopt(t).await,
+                };
+                bail!("qBittorrent already has this torrent, but {why}. Resume or remove it there, then try again")
             }
             Client::Slskd(c) => c.add(link).await,
         }
