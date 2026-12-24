@@ -2124,8 +2124,16 @@ async fn delete_song(_: User, State(s): State<AppState>, Path(id): Path<i64>) ->
             .fetch_optional(&s.db)
             .await?
             .flatten();
+        let sure = match album {
+            Some(album) => sure_files(&s.db, album).await?.contains(&id),
+            None => false,
+        };
         remove_files(&s.db, &[id]).await?;
         if let Some(album) = album {
+            // The album's last song: as in `delete_album`, or auto search would grab the album again.
+            if sure && sure_files(&s.db, album).await?.is_empty() {
+                sqlx::query("UPDATE release_groups SET monitored = false WHERE id = $1").bind(album).execute(&s.db).await?;
+            }
             crate::downloads::forget_imported(&s.db, album).await?;
         }
         anyhow::Ok(album)
@@ -5376,6 +5384,7 @@ mod slug_tests {
         let files = "INSERT INTO files (path, size, format, release_group_id, match_confidence)
                      VALUES ('/m/gone1.mp3', 1, 'mp3', $1, 1.0), ('/m/gone2.mp3', 1, 'mp3', $1, 1.0) RETURNING id";
         let states = async || sqlx::query_scalar::<_, String>("SELECT state FROM downloads ORDER BY id").fetch_all(&db).await.unwrap();
+        let monitored = async || sqlx::query_scalar::<_, bool>("SELECT monitored FROM release_groups WHERE id = $1").bind(album).fetch_one(&db).await.unwrap();
         let user = || User { username: "u".into() };
         let state = || State(AppState { db: db.clone() });
 
@@ -5383,8 +5392,10 @@ mod slug_tests {
         let ids: Vec<i64> = sqlx::query_scalar(files).bind(album).fetch_all(&db).await.unwrap();
         assert!(delete_song(user(), state(), Path(ids[0])).await.is_ok());
         assert_eq!(states().await, ["imported", "failed"], "a song is left");
+        assert!(monitored().await, "a song is left");
         assert!(delete_song(user(), state(), Path(ids[1])).await.is_ok());
         assert_eq!(states().await, ["failed"]);
+        assert!(!monitored().await, "or auto search would grab the album again");
 
         sqlx::query(import).bind(album).execute(&db).await.unwrap();
         sqlx::query(files).bind(album).execute(&db).await.unwrap();
