@@ -343,9 +343,17 @@ Milestones 2–4 already make Zuppa useful as a tagger/organizer without downloa
 > [!NOTE]
 > Torrent fetching legal risk is the user's responsibility.
 
+## 🧠 AI disclosure
+
+Zuppa was vibecoded: AI wrote the code. It was directed by a developer who has been programming since 2019, so the decisions behind it are made consciously, knowing how a web application should be written.
+
 ## 🤝 Contributing
 
 Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/): `type(scope): summary`, e.g. `feat(auth): add login`, `fix(importer): keep seeding files`. Types: `feat`, `fix`, `docs`, `refactor`, `test`, `chore`, `build`, `ci`.
+
+### AI disclosure
+
+You can use AI tools to contribute, but say so in the pull request. Whatever the AI outputs is your full responsibility as the contributor, as if you had written it yourself.
 
 ## 📄 License
 
