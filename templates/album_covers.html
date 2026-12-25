@@ -1,9 +1,9 @@
-<div class="modal is-active" id="cover-modal">
-  <div class="modal-background" onclick="this.parentNode.remove()"></div>
+<div class="modal is-active" id="cover-modal" role="dialog" aria-modal="true" aria-labelledby="cover-heading">
+  <div class="modal-background"></div>
   <form class="modal-card is-wide" hx-post="/albums/{{ id }}/cover" hx-encoding="multipart/form-data" hx-target="#cover-error" hx-disabled-elt="find button[type=submit]">
     <header class="modal-card-head">
-      <p class="modal-card-title">Change cover</p>
-      <button type="button" class="delete" aria-label="close" onclick="document.getElementById('cover-modal').remove()"></button>
+      <p class="modal-card-title" id="cover-heading">Change cover</p>
+      <button type="button" class="delete" aria-label="close"></button>
     </header>
     <section class="modal-card-body">
       <p class="heading mb-3">Pick a release's cover</p>
@@ -28,7 +28,7 @@
       <div id="cover-error" role="alert"></div>
     </section>
     <footer class="modal-card-foot buttons is-justify-content-flex-end">
-      <button type="button" class="button" onclick="document.getElementById('cover-modal').remove()">Cancel</button>
+      <button type="button" class="button" data-close>Cancel</button>
       <button type="submit" class="button is-primary"><span class="icon"><i class="fas fa-check"></i></span><span>Use this cover</span></button>
     </footer>
   </form>

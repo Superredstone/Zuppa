@@ -1,9 +1,9 @@
-<div class="modal is-active" id="search-modal">
-  <div class="modal-background" onclick="this.parentNode.remove()"></div>
+<div class="modal is-active" id="search-modal" role="dialog" aria-modal="true" aria-labelledby="search-heading">
+  <div class="modal-background"></div>
   <div class="modal-card is-wide">
     <header class="modal-card-head">
-      <p class="modal-card-title">Interactive search</p>
-      <button class="delete" aria-label="close" onclick="document.getElementById('search-modal').remove()"></button>
+      <p class="modal-card-title" id="search-heading">Interactive search</p>
+      <button class="delete" aria-label="close"></button>
     </header>
     <section class="modal-card-body">
   <div hx-get="/albums/{{ id }}/search/results" hx-trigger="load" hx-target="#search-table" hx-indicator="#search-loading"></div>

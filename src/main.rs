@@ -237,3 +237,23 @@ impl IntoResponse for AppError {
 fn header(name: axum::http::HeaderName, value: &'static str) -> tower_http::set_header::SetResponseHeaderLayer<axum::http::HeaderValue> {
     tower_http::set_header::SetResponseHeaderLayer::if_not_present(name, axum::http::HeaderValue::from_static(value))
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn dialogs_are_accessible() {
+        for file in std::fs::read_dir("templates").unwrap() {
+            let path = file.unwrap().path();
+            let html = std::fs::read_to_string(&path).unwrap();
+            for (at, _) in html.match_indices("<div ") {
+                let tag = html[at..].lines().next().unwrap();
+                if !tag.contains(r#"class="modal""#) && !tag.contains(r#"class="modal is-active""#) && !tag.contains(r#"class="modal{%"#) {
+                    continue;
+                }
+                assert!(tag.contains(r#"role="dialog" aria-modal="true""#), "{}: {tag}", path.display());
+                let title = tag.split_once(r#"aria-labelledby=""#).and_then(|(_, t)| t.split_once('"')).unwrap().0;
+                assert!(html.contains(&format!(r#"class="modal-card-title" id="{title}""#)), "{}: no {title}", path.display());
+            }
+        }
+    }
+}
