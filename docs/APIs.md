@@ -44,7 +44,7 @@ No endpoint deletes, replaces or renames files in your music library.
 The version is part of the address: `/api/zuppa/v1`. `GET /api/zuppa` lists the versions this Zuppa has:
 
 ```json
-{"data": {"app_version": "0.1.0", "versions": ["v1"], "latest": "v1"}}
+{"data": {"app_version": "1.0.0", "versions": ["v1"], "latest": "v1"}}
 ```
 
 **These can change within a version**, so programs must cope with them: new endpoints, new optional arguments, new fields in responses, and the wording of messages.
