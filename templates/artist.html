@@ -9,7 +9,7 @@
     <img src="/artists/photo/{{ mbid }}" alt="" onerror="this.remove()">
   </figure>
   <div class="media-content">
-    <h1 class="title">{{ name }}{% if custom %} <span class="tag">Custom</span>{% endif %}{% for label in self.own_tags() %} <span class="tag"><span class="icon"><i class="fas fa-tag"></i></span><span>{{ label }}</span></span>{% endfor %}</h1>
+    <h1 class="title">{{ name }}{% if custom %} <span class="tag">Custom</span>{% endif %}{% for (label, color) in own_tags %} {% include "tag_pill.html" %}{% endfor %}</h1>
         <p class="subtitle is-6 has-text-grey">{{ disambiguation }}{% if monitored > 0 || monitor_new %}{% if !disambiguation.is_empty() %}<span class="mx-2">·</span>{% endif %}<span class="has-text-success is-size-7 has-text-weight-semibold"><span class="icon is-small mr-1"><i class="fas fa-eye"></i></span>{{ monitored }} of {{ albums.len() }} monitored{% if monitor_new %}, new albums too{% endif %}</span>{% else %}&nbsp;{% endif %}</p>
     <div class="buttons">
     {% if !albums.is_empty() %}<form method="post" action="/search?artist={{ id }}"><button class="button is-small mb-0"><span class="icon"><i class="fas fa-bolt"></i></span><span>Search wanted albums</span></button></form>{% endif %}

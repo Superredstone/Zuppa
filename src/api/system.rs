@@ -363,7 +363,10 @@ mod tests {
         assert_eq!(api.call("POST", "tag", json!({ "label": "rock" })).await.1["id"], tag["id"]);
         assert_eq!(api.call("POST", "tag", json!({ "label": " " })).await.0, 400);
         let path = format!("tag/{}", tag["id"]);
+        sqlx::query("UPDATE tags SET color = '#3366cc'").execute(&db).await.unwrap();
         assert_eq!(api.call("PUT", &path, json!({ "label": "Metal" })).await.1["label"], "metal");
+        let color: String = sqlx::query_scalar("SELECT color FROM tags").fetch_one(&db).await.unwrap();
+        assert_eq!(color, "#3366cc");
         let (artist, _) = album(&db, "A", "").await;
         sqlx::query("INSERT INTO artist_tags VALUES ($1, $2)").bind(artist).bind(tag["id"].as_i64()).execute(&db).await.unwrap();
         assert_eq!(api.valid("tag/detail", "TagDetailsResource").await[0]["artistIds"], json!([artist]));
