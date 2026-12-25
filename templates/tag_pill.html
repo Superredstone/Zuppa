@@ -1,0 +1,2 @@
+{#- A tag in its color. Needs `label` and `color` (`#rrggbb` or empty). -#}
+<span class="tag"{% if !color.is_empty() %} style="{{ crate::theme::tag_style(color) }}"{% endif %}><span class="icon"><i class="fas fa-tag"></i></span><span>{{ label }}</span></span>

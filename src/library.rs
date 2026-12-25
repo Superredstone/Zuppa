@@ -1441,14 +1441,10 @@ struct ArtistPage {
     source: &'static str,
     /// (id, label, on this artist)
     tags: Vec<(i64, String, bool)>,
+    /// This artist's as (label, color).
+    own_tags: Vec<(String, String)>,
     /// Whether similar artists can be looked up.
     suggestions: bool,
-}
-
-impl ArtistPage {
-    fn own_tags(&self) -> Vec<&str> {
-        self.tags.iter().filter(|t| t.2).map(|t| t.1.as_str()).collect()
-    }
 }
 
 #[derive(Deserialize)]
@@ -1589,6 +1585,7 @@ async fn artist(user: User, State(s): State<AppState>, Path(id): Path<String>, Q
         has_files,
         source: metadata::source_name(&s.db).await?,
         tags: crate::tags::choices(&s.db, &own_tags).await?,
+        own_tags: crate::tags::colored(&s.db).await?.into_iter().filter(|t| own_tags.contains(&t.0)).map(|t| (t.1, t.2)).collect(),
         suggestions: crate::suggestions::enabled(&s.db).await?,
     })
 }

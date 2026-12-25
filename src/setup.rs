@@ -168,14 +168,17 @@ struct IndexersPage {
     sources: Vec<(i64, String, bool)>,
     /// (id, label, ticked in the form)
     tags: Vec<(i64, String, bool)>,
+    /// Every tag as (id, label, color), for the list.
+    pills: Vec<(i64, String, String)>,
     new_tags: String,
     ok: Option<String>,
     error: Option<String>,
 }
 
 impl IndexersPage {
-    fn labels(&self, i: &IndexerRow) -> Vec<&str> {
-        self.tags.iter().filter(|t| i.tags.contains(&t.0)).map(|t| t.1.as_str()).collect()
+    /// An indexer's tags as (label, color).
+    fn pills(&self, i: &IndexerRow) -> Vec<(&str, &str)> {
+        self.pills.iter().filter(|t| i.tags.contains(&t.0)).map(|t| (t.1.as_str(), t.2.as_str())).collect()
     }
 }
 
@@ -187,7 +190,8 @@ async fn indexers_page(user: User, State(s): State<AppState>, Query(q): Query<Ed
     let indexers = IndexerRow::all(&s.db).await?;
     let form = q.edit.and_then(|id| indexers.iter().find(|i| i.id == id).cloned()).unwrap_or_else(blank_indexer);
     let tags = tags::choices(&s.db, &form.tags).await?;
-    let mut page = IndexersPage { user: Some(user), indexers, form, sources: vec![], tags, new_tags: String::new(), ok: None, error: None };
+    let pills = tags::colored(&s.db).await?;
+    let mut page = IndexersPage { user: Some(user), indexers, form, sources: vec![], tags, pills, new_tags: String::new(), ok: None, error: None };
     list_sources(&mut page).await;
     render(page)
 }
@@ -262,7 +266,8 @@ async fn indexers_save(user: User, State(s): State<AppState>, Form(form): Form<V
     }
     let indexers = IndexerRow::all(&s.db).await?;
     let tags = tags::choices(&s.db, &form_row.tags).await?;
-    let mut page = IndexersPage { user: Some(user), indexers, form: form_row, sources: vec![], tags, new_tags: field("new_tags").to_owned(), ok, error };
+    let pills = tags::colored(&s.db).await?;
+    let mut page = IndexersPage { user: Some(user), indexers, form: form_row, sources: vec![], tags, pills, new_tags: field("new_tags").to_owned(), ok, error };
     list_sources(&mut page).await;
     render(page)
 }

@@ -12,7 +12,7 @@ use crate::{
     AppError, AppState,
     auth::User,
     custom::{answer, refuse},
-    render,
+    render, theme,
 };
 
 pub fn routes() -> Router<AppState> {
@@ -20,7 +20,7 @@ pub fn routes() -> Router<AppState> {
         .route("/artists/selected/tags", post(tag_selected))
         .route("/artists/{id}/tags", post(save_artist))
         .route("/settings/tags", get(page))
-        .route("/settings/tags/{id}/rename", post(rename_tag))
+        .route("/settings/tags/{id}/edit", post(edit))
         .route("/settings/tags/{id}/delete", post(delete))
 }
 
@@ -59,6 +59,11 @@ pub async fn used(db: &PgPool, tag: i64) -> sqlx::Result<bool> {
 /// Every tag as (id, label, ticked), by label.
 pub async fn choices(db: &PgPool, ticked: &[i64]) -> sqlx::Result<Vec<(i64, String, bool)>> {
     sqlx::query_as("SELECT id, label, id = ANY($1) FROM tags ORDER BY label").bind(ticked).fetch_all(db).await
+}
+
+/// Every tag as (id, label, color), by label.
+pub async fn colored(db: &PgPool) -> sqlx::Result<Vec<(i64, String, String)>> {
+    sqlx::query_as("SELECT id, label, color FROM tags ORDER BY label").fetch_all(db).await
 }
 
 /// Tag ids of a form: the ticked `tags`, plus those named in `new_tags` (comma-separated), created when missing.
@@ -110,6 +115,8 @@ async fn tag_selected(_: User, State(s): State<AppState>, Form(mut form): Form<V
 struct TagRow {
     id: i64,
     label: String,
+    /// `#rrggbb`, or empty for none.
+    color: String,
     artists: i64,
     /// Names.
     indexers: Vec<String>,
@@ -126,7 +133,7 @@ struct TagsPage {
 
 async fn page(user: User, State(s): State<AppState>) -> Result<Response, AppError> {
     let tags = sqlx::query_as(
-        "SELECT id, label, (SELECT count(*) FROM artist_tags WHERE tag_id = t.id) AS artists,
+        "SELECT id, label, color, (SELECT count(*) FROM artist_tags WHERE tag_id = t.id) AS artists,
                 ARRAY(SELECT i.name FROM indexers i JOIN indexer_tags x ON x.indexer_id = i.id WHERE x.tag_id = t.id ORDER BY i.name) AS indexers,
                 ARRAY(SELECT r.name FROM root_folders r JOIN root_folder_tags x ON x.root_folder_id = r.id WHERE x.tag_id = t.id ORDER BY r.name) AS root_folders
          FROM tags t ORDER BY label",
@@ -143,16 +150,22 @@ pub async fn rename(db: &PgPool, id: i64, label: &str) -> sqlx::Result<bool> {
 }
 
 #[derive(serde::Deserialize)]
-struct RenameForm {
+struct EditForm {
     label: String,
+    /// Ticked to use `color`; a color input always sends one.
+    colored: Option<String>,
+    color: String,
 }
 
-async fn rename_tag(_: User, State(s): State<AppState>, Path(id): Path<i64>, Form(f): Form<RenameForm>) -> Result<Response, AppError> {
+async fn edit(_: User, State(s): State<AppState>, Path(id): Path<i64>, Form(f): Form<EditForm>) -> Result<Response, AppError> {
     let label = f.label.trim().to_lowercase();
+    let color = if f.colored.is_some() { theme::hex(&f.color) } else { Some(String::new()) };
     answer(if label.is_empty() {
         refuse("Give the tag a name.")
+    } else if color.is_none() {
+        refuse("Pick a color like #1e1e2e.")
     } else {
-        match rename(&s.db, id, &label).await {
+        match sqlx::query("UPDATE tags SET label = $2, color = $3 WHERE id = $1").bind(id).bind(&label).bind(&color).execute(&s.db).await {
             Ok(_) => Ok("/settings/tags".into()),
             Err(sqlx::Error::Database(e)) if e.is_unique_violation() => refuse("Another tag has that name."),
             Err(e) => Err(e.into()),
@@ -287,15 +300,22 @@ mod tests {
 
     #[sqlx::test]
     #[ignore = "needs DATABASE_URL"]
-    async fn renaming_cleans_the_label_and_refuses_bad_ones(db: PgPool) {
+    async fn editing_cleans_the_label_and_refuses_bad_values(db: PgPool) {
         add_tags(&db).await;
-        // (tag, new name, whether it is accepted, the label afterwards)
-        for (id, name, ok, after) in [(1, " Rock ", true, "rock"), (1, "Unused", false, "rock"), (1, "  ", false, "rock"), (1, "ROCK", true, "rock")] {
-            let form = Form(RenameForm { label: name.into() });
-            let Ok(res) = rename_tag(user(), State(AppState { db: db.clone() }), Path(id), form).await else { panic!("{name} failed") };
+        // (new name, new color, whether it is accepted, the label and color afterwards)
+        for (name, color, ok, after) in [
+            (" Rock ", "#3366CC", true, ("rock", "#3366cc")),
+            ("Unused", "#ffffff", false, ("rock", "#3366cc")),
+            ("  ", "#ffffff", false, ("rock", "#3366cc")),
+            ("jazz", "red;x:y", false, ("rock", "#3366cc")),
+            ("ROCK", "", true, ("rock", "")),
+        ] {
+            let id = 1;
+            let form = Form(EditForm { label: name.into(), colored: (!color.is_empty()).then(|| "true".into()), color: color.into() });
+            let Ok(res) = edit(user(), State(AppState { db: db.clone() }), Path(id), form).await else { panic!("{name} failed") };
             assert_eq!(res.headers().contains_key("HX-Redirect"), ok, "{name}");
-            let label: String = sqlx::query_scalar("SELECT label FROM tags WHERE id = $1").bind(id).fetch_one(&db).await.unwrap();
-            assert_eq!(label, after, "{name}");
+            let (label, color): (String, String) = sqlx::query_as("SELECT label, color FROM tags WHERE id = $1").bind(id).fetch_one(&db).await.unwrap();
+            assert_eq!((label.as_str(), color.as_str()), after, "{name}");
         }
     }
 }

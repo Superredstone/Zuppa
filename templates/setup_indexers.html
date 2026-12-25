@@ -10,7 +10,7 @@
     <tbody>
       {% for i in indexers %}
       <tr>
-        <td>{{ i.name }}{% if i.prowlarr.is_some() %} <span class="tag is-info is-light">From Prowlarr</span>{% endif %}{% for label in self.labels(i) %} <span class="tag"><span class="icon"><i class="fas fa-tag"></i></span><span>{{ label }}</span></span>{% endfor %}</td>
+        <td>{{ i.name }}{% if i.prowlarr.is_some() %} <span class="tag is-info is-light">From Prowlarr</span>{% endif %}{% for (label, color) in self.pills(i) %} {% include "tag_pill.html" %}{% endfor %}</td>
         <td>{{ i.url }}</td>
         <td>{% if i.enabled %}<span class="tag is-success">Enabled</span>{% else %}<span class="tag">Disabled</span>{% endif %}</td>
         <td>

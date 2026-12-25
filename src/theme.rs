@@ -185,6 +185,19 @@ impl Hsl {
 /// WCAG's lowest contrast for normal text.
 const READABLE: f64 = 4.5;
 
+/// A color as `#rrggbb` in small letters, if it is one.
+pub fn hex(color: &str) -> Option<String> {
+    Color::try_from(color.to_owned()).ok().map(Into::into)
+}
+
+/// The `style` of a tag in this color, with black or white text, whichever is easier to read; empty without a color.
+pub fn tag_style(color: &str) -> String {
+    let Ok(c) = Color::try_from(color.to_owned()) else { return String::new() };
+    let on = |text| contrast(Color(text).into(), c.into());
+    let text = if on([0; 3]) >= on([255; 3]) { "#000" } else { "#fff" };
+    format!("background-color:{c};color:{text}")
+}
+
 fn contrast(a: Hsl, b: Hsl) -> f64 {
     let (a, b) = (a.luminance(), b.luminance());
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
@@ -587,6 +600,13 @@ async fn delete(_: User, State(s): State<AppState>, Extension(folder): Extension
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tag_text_is_readable() {
+        assert_eq!(tag_style("#FFEE00"), "background-color:#ffee00;color:#000");
+        assert_eq!(tag_style("#1e1e2e"), "background-color:#1e1e2e;color:#fff");
+        assert_eq!((tag_style(""), tag_style("red;x:y")), (String::new(), String::new()));
+    }
 
     fn color(s: &str) -> Hsl {
         Color::try_from(s.to_owned()).unwrap().into()
