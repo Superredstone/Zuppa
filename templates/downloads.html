@@ -66,7 +66,7 @@
     <section class="modal-card-body">
       <p><strong id="remove-name"></strong> is taken off the download client<span id="remove-unless"> unless you leave it there</span>. <span id="remove-text"></span> Files already imported into the library stay.</p>
       <div class="mt-3" id="remove-keep"><label class="checkbox"><input type="checkbox" name="keep" value="true" onchange="keepTorrent(this.checked)"> Leave the torrent in qBittorrent, e.g. to import it as another album</label></div>
-      <div class="mt-2"><label class="checkbox"><input type="checkbox" name="delete_files" value="true"> Also delete the downloaded files (qBittorrent only)</label></div>
+      <div class="mt-2"><label class="checkbox"><input type="checkbox" name="delete_files" value="true"> Also delete the downloaded files (only qBittorrent gives the choice: slskd keeps them, and files from YouTube are always deleted)</label></div>
       <div class="mt-2" id="remove-ignore"><label class="checkbox"><input type="checkbox" name="ignore" value="true"> Ignore this torrent: never download it again (the album can still be downloaded from another one)</label></div>
     </section>
     <footer class="modal-card-foot buttons is-justify-content-flex-end">
@@ -93,7 +93,7 @@ function setSort(key) {
 }
 const removeTexts = {
   remove: ["Remove download?", "Zuppa forgets it.", "Remove"],
-  retry: ["Retry with a new search?", "Zuppa searches the album again and skips this release.", "Retry"],
+  retry: ["Retry with a new search?", "Zuppa searches the album again and skips this release. A single song from a YouTube link is downloaded again instead.", "Retry"],
 };
 function askRemove(id, name, kind) {
   const [title, text, ok] = removeTexts[kind];

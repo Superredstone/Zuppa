@@ -25,6 +25,7 @@
       </form>
       <button class="button is-small" hx-post="/albums/{{ album.id }}/find" hx-target="#search-status" hx-disabled-elt="this" hx-on::before-request="this.classList.add('is-loading')" hx-on::after-request="this.classList.remove('is-loading')"><span class="icon"><i class="fas fa-bolt"></i></span><span>Automatic search</span></button>
       <button class="button is-small" hx-get="/albums/{{ album.id }}/search" hx-target="#search-results" hx-indicator="this"><span class="icon"><i class="fas fa-magnifying-glass"></i></span><span>Interactive search</span></button>
+      <button class="button is-small" hx-get="/albums/{{ album.id }}/link" hx-target="#search-results" hx-indicator="this"><span class="icon"><i class="fas fa-link"></i></span><span>Add from link</span></button>
       <button class="button is-small" hx-get="/albums/{{ album.id }}/covers" hx-target="#search-results" hx-indicator="this"><span class="icon"><i class="fas fa-image"></i></span><span>Change cover</span></button>
       {% if album.files > 0 %}<a class="button is-small" href="/library/retag?album={{ album.id }}"><span class="icon"><i class="fas fa-tags"></i></span><span>Fix tags</span></a>{% endif %}
       {% if to_review > 0 %}<a class="button is-small" href="/library/review?album={{ album.id }}"><span class="icon"><i class="fas fa-list-check"></i></span><span>Review matches ({{ to_review }})</span></a>{% endif %}

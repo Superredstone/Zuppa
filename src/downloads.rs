@@ -16,7 +16,7 @@ use crate::{
     custom::{Refused, refuse},
     library::{self, PathFields},
     render,
-    sources::{ClientRow, qbittorrent::Torrent, torznab::words},
+    sources::{ClientRow, qbittorrent::Torrent, torznab::words, ytdlp},
 };
 
 pub fn routes() -> Router<AppState> {
@@ -736,6 +736,11 @@ pub(crate) async fn retry_search(db: &PgPool, id: i64, seen: &str, delete_files:
     }
     take_off(db, id, delete_files).await?;
     delete_staged(db, id).await?;
+    // One song the user picked: a search would get the whole album instead, so the song is downloaded again.
+    if let Some((c, link)) = client_of(db, id).await?.filter(|(_, l)| ytdlp::single_song(l).is_some()) {
+        sqlx::query("UPDATE downloads SET state = 'downloading', message = '', staged = '{}', added_at = now() WHERE id = $1").bind(id).execute(db).await?;
+        return c.connect().await?.add(db, c.id, id, &link, None).await;
+    }
     let album: i64 = sqlx::query_scalar(
         "UPDATE downloads SET state = 'failed', message = 'Retried with a new search', staged = '{}' WHERE id = $1 RETURNING release_group_id",
     )
@@ -770,6 +775,12 @@ async fn take_off(db: &PgPool, id: i64, delete_files: bool) -> anyhow::Result<()
 /// Checks the download clients every 30s and imports downloads that finished; searches wanted albums
 /// every `search.interval_hours` when enabled, timed from the last automatic run so restarts and interval changes are respected.
 pub fn start(db: PgPool) {
+    let db3 = db.clone();
+    tokio::spawn(async move {
+        if let Err(e) = ytdlp::resume(&db3).await {
+            tracing::warn!("resuming YouTube downloads: {e:#}");
+        }
+    });
     let db2 = db.clone();
     tokio::spawn(async move {
         loop {
@@ -1068,7 +1079,22 @@ pub(crate) async fn finish(db: &PgPool, id: i64, content_path: &str, force: bool
         }
         Err(e) => ("failed", format!("{e:#}")),
     };
-    record(db, id, state, message).await
+    record(db, id, state, message).await?;
+    // The library, or the staged upgrade, has its own links to these files now, and nobody seeds them.
+    let link: String = sqlx::query_scalar("SELECT link FROM downloads WHERE id = $1").bind(id).fetch_one(db).await?;
+    if matches!(state, "imported" | "upgrade")
+        && ytdlp::parse_link(&link).is_some()
+        && let Err(e) = ytdlp::remove(db, id).await
+    {
+        tracing::warn!("cleaning up download {id}: {e:#}");
+    }
+    Ok(())
+}
+
+/// Saves why a download that Zuppa runs itself never finished, unless the user took it off meanwhile.
+pub(crate) async fn download_failed(db: &PgPool, id: i64, why: String) -> anyhow::Result<()> {
+    let _lock = IMPORTING.lock().await;
+    if state_of(db, id).await?.as_deref() == Some("downloading") { record(db, id, "failed", why).await } else { Ok(()) }
 }
 
 /// Saves what became of a download and tells everyone who cares.
@@ -1140,9 +1166,16 @@ struct Plan {
     files: Vec<Planned>,
 }
 
+/// (disc, track) of a download that is a single song.
+async fn song_of(db: &PgPool, id: i64) -> sqlx::Result<Option<(i32, i32)>> {
+    let link: String = sqlx::query_scalar("SELECT link FROM downloads WHERE id = $1").bind(id).fetch_one(db).await?;
+    Ok(ytdlp::single_song(&link))
+}
+
 /// `plan_import` with the user's choices from the import preview applied.
 async fn plan_with(db: &PgPool, id: i64, content_path: &str, choices: &[(String, String)]) -> anyhow::Result<Plan> {
-    let mut plan = plan_import(db, id, content_path, false).await?;
+    // One song joins the album's files instead of replacing them all.
+    let mut plan = plan_import(db, id, content_path, song_of(db, id).await?.is_some()).await?;
     if !choices.is_empty() {
         apply_choices(&mut plan, choices)?;
     }
@@ -1301,6 +1334,17 @@ async fn import(db: &PgPool, id: i64, content_path: &str, force: bool, choices: 
     let off = files.iter().filter(|f| f.off).count();
     if !force && off > 0 {
         return Ok(Err(format!("{off} of {} files are not tagged as {album}", files.len())));
+    }
+    if let Some((disc, track)) = song_of(db, id).await?.filter(|_| !force) {
+        let there: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM files WHERE release_group_id = $1 AND coalesce(disc, 1) = $2 AND track = $3)")
+            .bind(plan.rg)
+            .bind(disc)
+            .bind(track)
+            .fetch_one(db)
+            .await?;
+        if there {
+            return Ok(Err(format!("{album} already has this song; importing it keeps both files")));
+        }
     }
     // Auto-renamed paths wait for the user to check them on the import preview.
     let renamed = files.iter().filter(|f| f.renamed.is_some()).count();

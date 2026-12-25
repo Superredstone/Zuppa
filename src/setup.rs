@@ -15,6 +15,7 @@ use crate::{
     sources::{
         ClientRow, KINDS,
         torznab::{self, IndexerRow},
+        ytdlp,
     },
     tags,
 };
@@ -55,6 +56,8 @@ struct ClientForm {
     id: i64,
     kind: String,
     name: String,
+    /// Not sent for yt-dlp, which runs inside Zuppa.
+    #[serde(default)]
     url: String,
     #[serde(default)]
     username: String,
@@ -104,6 +107,8 @@ async fn clients_save(user: User, State(s): State<AppState>, Form(f): Form<Clien
         error = Some("Pick a client type.".into());
     } else if form.name.is_empty() {
         error = Some("Give the client a name.".into());
+    } else if form.url.is_empty() && form.kind != "ytdlp" {
+        error = Some("Give the client's address.".into());
     } else if f.action == "test" {
         match async { form.connect().await?.version().await }.await {
             Ok(v) => ok = Some(format!("Connected to {} {v}.", form.name)),
@@ -138,12 +143,17 @@ async fn clients_save(user: User, State(s): State<AppState>, Form(f): Form<Clien
 /// Removes a client; its unfinished downloads are marked failed so auto search can try those albums again.
 async fn clients_delete(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
     let mut tx = s.db.begin().await?;
+    // Zuppa runs yt-dlp's downloads itself, so it has to stop them.
+    let running: Vec<i64> = sqlx::query_scalar("SELECT id FROM downloads WHERE client_id = $1 AND link LIKE 'ytdlp:%'").bind(id).fetch_all(&mut *tx).await?;
     sqlx::query("UPDATE downloads SET state = 'failed', message = 'Its download client was removed' WHERE client_id = $1 AND state = 'downloading'")
         .bind(id)
         .execute(&mut *tx)
         .await?;
     sqlx::query("DELETE FROM download_clients WHERE id = $1").bind(id).execute(&mut *tx).await?;
     tx.commit().await?;
+    for id in running {
+        ytdlp::remove(&s.db, id).await?;
+    }
     Ok(Redirect::to("/setup/clients").into_response())
 }
 

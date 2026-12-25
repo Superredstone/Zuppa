@@ -31,7 +31,7 @@ async fn status() -> Json<Value> {
 async fn health(State(s): State<AppState>) -> Answer {
     let (clients, sources): (bool, bool) = sqlx::query_as(
         "SELECT EXISTS (SELECT 1 FROM download_clients WHERE enabled),
-                EXISTS (SELECT 1 FROM indexers WHERE enabled) OR EXISTS (SELECT 1 FROM download_clients WHERE enabled AND kind = 'slskd')",
+                EXISTS (SELECT 1 FROM indexers WHERE enabled) OR EXISTS (SELECT 1 FROM download_clients WHERE enabled AND kind <> 'qbittorrent')",
     )
     .fetch_one(&s.db)
     .await?;

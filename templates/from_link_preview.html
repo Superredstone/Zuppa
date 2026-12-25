@@ -1,0 +1,24 @@
+{% match result %}
+{% when Err with (e) %}
+<div class="notification is-danger" role="alert">{{ e }}</div>
+{% when Ok with (p) %}
+<form hx-post="/albums/{{ id }}/link/download" hx-target="#link-preview" hx-disabled-elt="find button">
+  <input type="hidden" name="title" value="{{ p.title }}">
+  <p class="has-text-weight-semibold">{{ p.found.title }}</p>
+  <p class="has-text-grey mb-4">{{ p.found.artist }} · {% if p.songs.is_empty() %}Album, {{ p.found.songs }} song{% if p.found.songs != 1 %}s{% endif %} · {% endif %}{{ p.found.length() }}</p>
+  {% if p.songs.is_empty() %}
+  <input type="hidden" name="link" value="{{ p.link }}">
+  <p class="help mb-4">If this album already has files, the download waits on the Downloads page until you choose to replace them.</p>
+  {% else %}
+  <div class="field mb-4">
+    <label class="label" for="link-song">Which song of this album is it?</label>
+    <div class="control"><div class="select is-fullwidth"><select id="link-song" name="link" required>
+      <option value="">Pick a song</option>
+      {% for c in p.songs %}<option value="{{ c.link }}"{% if c.selected %} selected{% endif %}>{{ c.label }}</option>{% endfor %}
+    </select></div></div>
+    <p class="help">It is added next to the album's other files and tagged as this song.</p>
+  </div>
+  {% endif %}
+  <div class="buttons is-right"><button class="button is-primary"><span class="icon"><i class="fas fa-download"></i></span><span>Download</span></button></div>
+</form>
+{% endmatch %}

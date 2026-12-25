@@ -4,6 +4,7 @@ mod calendar;
 mod custom;
 mod downloads;
 mod external;
+mod from_link;
 mod jobs;
 mod library;
 mod logs;
@@ -108,6 +109,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(profiles::routes())
         .merge(root_folders::routes())
         .merge(library::routes())
+        .merge(from_link::routes())
         .merge(retag::routes())
         .merge(tags::routes())
         .merge(theme::routes(theme::folder()))

@@ -12,7 +12,7 @@
       <tr>
         <td>{{ c.name }}</td>
         <td>{% for (k, label) in kinds() %}{% if *k == c.kind %}{{ label }}{% endif %}{% endfor %}</td>
-        <td>{{ c.url }}</td>
+        <td>{% if c.kind == "ytdlp" %}<span class="has-text-grey">Runs inside Zuppa</span>{% else %}{{ c.url }}{% endif %}</td>
         <td>{% if c.enabled %}<span class="tag is-success">Enabled</span>{% else %}<span class="tag">Disabled</span>{% endif %}</td>
         <td>
           <div class="buttons is-right">
@@ -40,7 +40,7 @@
         <div class="columns">
           <div class="column field mb-0">
             <label class="label" for="kind">Type</label>
-            <div class="control"><div class="select is-fullwidth"><select id="kind" name="kind">
+            <div class="control"><div class="select is-fullwidth"><select id="kind" name="kind" onchange="showKind(this.value)">
               {% for (k, label) in kinds() %}<option value="{{ k }}"{% if *k == form.kind %} selected{% endif %}>{{ label }}</option>{% endfor %}
             </select></div></div>
           </div>
@@ -49,6 +49,7 @@
             <div class="control"><input class="input" id="name" name="name" value="{{ form.name }}" placeholder="e.g. qBittorrent NAS" required></div>
           </div>
         </div>
+        <fieldset id="address"{% if form.kind == "ytdlp" %} class="is-hidden" disabled{% endif %}>
         <div class="field">
           <label class="label" for="url">Web UI address</label>
           <div class="control has-icons-left"><input class="input" id="url" name="url" type="url" value="{{ form.url }}" required><span class="icon is-left"><i class="fas fa-link"></i></span></div>
@@ -64,6 +65,8 @@
           </div>
         </div>
         <p class="help mb-3">For slskd, leave the username blank to use the password field as an API key.</p>
+        </fieldset>
+        <p class="help mb-3{% if form.kind != "ytdlp" %} is-hidden{% endif %}" id="ytdlp-help">Finds albums on YouTube Music and downloads them as AAC (about 128 kbps), one at a time. Automatic search uses it too, for artists whose quality profile allows AAC. Songs and albums can also be added from a link on an album's page. Check that YouTube's terms and your local law allow this.</p>
         <div class="field">
           <label class="checkbox"><input type="checkbox" name="enabled" value="on"{% if form.enabled %} checked{% endif %}> Enabled</label>
         </div>
@@ -77,4 +80,13 @@
     </footer>
   </form>
 </div>
+<script>
+// yt-dlp has no address or login; a disabled fieldset is neither sent nor checked.
+function showKind(kind) {
+  const inside = kind === "ytdlp", address = document.getElementById("address");
+  address.disabled = inside;
+  address.classList.toggle("is-hidden", inside);
+  document.getElementById("ytdlp-help").classList.toggle("is-hidden", !inside);
+}
+</script>
 {% endblock %}

@@ -1773,9 +1773,9 @@ async fn search_modal(_: User, Path(id): Path<i64>) -> Result<Response, AppError
     render(SearchModal { id })
 }
 
-/// One place to search: a slskd client or one indexer feed.
+/// One place to search: a slskd or yt-dlp client, or one indexer feed.
 enum Source {
-    Slskd(crate::sources::ClientRow),
+    Client(crate::sources::ClientRow),
     /// (label, feed URL, API key)
     Feed(String, String, String),
 }
@@ -1783,18 +1783,19 @@ enum Source {
 impl Source {
     fn label(&self) -> &str {
         match self {
-            Source::Slskd(c) => &c.name,
+            Source::Client(c) => &c.name,
             Source::Feed(l, ..) => l,
         }
     }
 
     async fn search(self, query: &str) -> Found {
         match self {
-            Source::Slskd(c) => {
+            Source::Client(c) => {
                 let found = async {
                     match c.connect().await? {
                         crate::sources::Client::Slskd(x) => x.search(query, &c.name).await,
-                        _ => unreachable!("filtered to slskd"),
+                        crate::sources::Client::Ytdlp => crate::sources::ytdlp::search(c.id, query, &c.name).await,
+                        crate::sources::Client::Qbit(_) => unreachable!("filtered out"),
                     }
                 };
                 (c.name.clone(), found.await)
@@ -1810,11 +1811,11 @@ impl Source {
 /// Problem shown when tags leave nothing to search.
 pub(crate) const NO_FIT: &str = "No indexer fits this artist's tags; change the tags of the artist or of an indexer.";
 
-/// Every enabled slskd client and every indexer feed that serves the album's artist, plus problems to show (e.g. no
+/// Every enabled slskd and yt-dlp client and every indexer feed that serves the album's artist, plus problems to show (e.g. no
 /// indexer set up). An indexer with tags only serves artists sharing one.
 async fn search_sources(db: &PgPool, album: i64) -> anyhow::Result<(Vec<Source>, Vec<String>)> {
     use crate::sources::torznab;
-    let mut sources: Vec<Source> = crate::sources::ClientRow::enabled(db).await?.into_iter().filter(|c| c.kind == "slskd").map(Source::Slskd).collect();
+    let mut sources: Vec<Source> = crate::sources::ClientRow::enabled(db).await?.into_iter().filter(|c| !c.takes_torrents()).map(Source::Client).collect();
     let mut indexers: Vec<_> = torznab::IndexerRow::all(db).await?.into_iter().filter(|i| i.enabled).collect();
     let mut errors = Vec::new();
     if indexers.is_empty() && sources.is_empty() {
@@ -1971,9 +1972,9 @@ pub(crate) async fn send(db: &PgPool, album_id: i64, title: &str, link: &str) ->
 /// `send`, but false and nothing sent if the torrent's info hash is one of `known_bad`.
 pub(crate) async fn send_unless(db: &PgPool, album_id: i64, title: &str, link: &str, known_bad: &[String]) -> anyhow::Result<bool> {
     let enabled = crate::sources::ClientRow::enabled(db).await?;
-    let clients: Vec<_> = match crate::sources::slskd::parse_link(link) {
-        // A Soulseek result can only go to the slskd that found it.
-        Some((client, _, _)) => enabled.into_iter().filter(|c| c.id == client).collect(),
+    let clients: Vec<_> = match crate::sources::link_client(link) {
+        // A Soulseek or YouTube result can only go to the client that found it.
+        Some(client) => enabled.into_iter().filter(|c| c.id == client).collect(),
         None => {
             anyhow::ensure!(["http://", "https://", "magnet:"].iter().any(|p| link.starts_with(p)), "Not a torrent URL or magnet link");
             enabled.into_iter().filter(|c| c.takes_torrents()).collect()

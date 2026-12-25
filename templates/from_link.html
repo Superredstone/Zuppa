@@ -1,0 +1,25 @@
+<div class="modal is-active" id="link-modal" role="dialog" aria-modal="true" aria-labelledby="link-title">
+  <div class="modal-background" onclick="this.parentNode.remove()"></div>
+  <div class="modal-card">
+    <header class="modal-card-head">
+      <p class="modal-card-title" id="link-title">Add from link</p>
+      <button type="button" class="delete" aria-label="Close" onclick="document.getElementById('link-modal').remove()"></button>
+    </header>
+    <section class="modal-card-body">
+      {% if ready %}
+      <form hx-post="/albums/{{ id }}/link/check" hx-target="#link-preview" hx-disabled-elt="find button" hx-indicator="#link-loading">
+        <label class="label" for="link-url">YouTube Music link</label>
+        <div class="field has-addons mb-1">
+          <div class="control has-icons-left is-expanded"><input class="input" id="link-url" name="url" required autofocus autocomplete="off" placeholder="https://music.youtube.com/…"><span class="icon is-left"><i class="fas fa-link"></i></span></div>
+          <div class="control"><button class="button is-primary"><span class="icon"><i class="fas fa-magnifying-glass"></i></span><span>Check</span></button></div>
+        </div>
+        <p class="help mb-4">A link to one song or to a whole album, from YouTube or YouTube Music. Nothing is downloaded yet.</p>
+      </form>
+      <progress id="link-loading" class="progress is-small is-primary htmx-indicator" aria-label="Checking the link"></progress>
+      <div id="link-preview" aria-live="polite"></div>
+      {% else %}
+      <div class="notification is-warning">Downloading from YouTube needs a yt-dlp client. <a href="/setup/clients">Add one under Download clients</a>.</div>
+      {% endif %}
+    </section>
+  </div>
+</div>

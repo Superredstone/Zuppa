@@ -18,13 +18,13 @@ pub(super) fn routes() -> Router<AppState> {
 
 /// The link is left out on purpose: it can hold the indexer's API key. `weight` is the place in the list, best first.
 fn resource(guid: &str, album: i64, weight: usize, score: &Result<i32, String>, r: &Release, q: &Quality) -> Value {
-    let slskd = crate::sources::slskd::parse_link(&r.link).is_some();
+    let torrent = crate::sources::link_client(&r.link).is_none();
     let mut v = json!({
         "guid": guid, "title": r.title, "size": r.size, "indexerId": 0, "indexer": r.indexer, "albumId": album, "releaseWeight": weight,
         "quality": super::albums::quality(q.detect(&r.title)), "approved": score.is_ok(), "rejected": score.is_err(), "temporarilyRejected": false,
         "rejections": score.as_ref().err().into_iter().collect::<Vec<_>>(), "downloadAllowed": true,
-        // Soulseek is neither a torrent nor Usenet.
-        "protocol": if slskd { "unknown" } else { "torrent" }, "customFormats": [], "customFormatScore": 0,
+        // Soulseek and YouTube are neither a torrent nor Usenet.
+        "protocol": if torrent { "torrent" } else { "unknown" }, "customFormats": [], "customFormatScore": 0,
         // Zuppa's sources don't tell when a release came out.
         "publishDate": "0001-01-01T00:00:00Z", "age": 0, "ageHours": 0.0, "ageMinutes": 0.0,
     });
