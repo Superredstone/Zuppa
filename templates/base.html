@@ -268,7 +268,8 @@
       if (openedByUrl.includes(m)) history.replaceState(null, "", location.pathname);
       // The button that closed it may have opened another one, which has the focus now.
       if (document.activeElement !== document.body && !m.contains(document.activeElement)) return;
-      const back = m.returnTo?.find(usable);
+      // By id when htmx replaced it meanwhile, as the polled Downloads list does.
+      const back = m.returnTo?.map(e => e.isConnected ? e : e.id && document.getElementById(e.id)).find(e => e && usable(e));
       if (!back) return document.activeElement.blur();
       if (back.tabIndex < 0) back.tabIndex = -1;
       back.focus({ preventScroll: true });

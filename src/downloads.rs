@@ -365,6 +365,8 @@ struct DownloadsList {
     /// Unfinished business that no client holds any more, newest first.
     gone: Vec<DownloadRow>,
     torrents: Vec<(Torrent, Option<DownloadRow>)>,
+    /// Every item before filtering as (key, name, `news`), for screen readers.
+    news: Vec<(String, String, &'static str)>,
     /// Quick filters as (query, label, count over all items).
     chips: Vec<(&'static str, &'static str, usize)>,
     /// How many items there are before filtering.
@@ -433,6 +435,21 @@ fn describe(t: Option<&Torrent>, d: Option<&DownloadRow>) -> serde_json::Value {
     out
 }
 
+/// What the page announces when an item gets there; empty while there is nothing to say.
+fn news(t: Option<&Torrent>, d: Option<&DownloadRow>) -> &'static str {
+    match (d.map(|d| d.state.as_str()), t) {
+        (Some("imported"), _) => "imported",
+        (Some("upgrade"), _) => "upgrade ready",
+        (Some("review"), _) => "check the import",
+        // Not one the user already dealt with, e.g. by retrying it.
+        (Some("failed"), _) => d.filter(|d| d.needs_check).map_or("", |_| "failed"),
+        (_, Some(t)) if t.status() == "Error" => "download error",
+        (_, Some(t)) if t.done() => "download finished",
+        (_, Some(_)) => "",
+        (_, None) => "no longer in the download client",
+    }
+}
+
 /// htmx fragment, polled every 3s by the page.
 async fn list(_: User, State(s): State<AppState>, axum::extract::Query(lq): axum::extract::Query<ListQuery>) -> Result<Response, AppError> {
     let (all, mut gone, errors) = tracked(&s.db).await?;
@@ -444,6 +461,19 @@ async fn list(_: User, State(s): State<AppState>, axum::extract::Query(lq): axum
     } else {
         gone.clear();
     }
+    let news = all
+        .iter()
+        .map(|(t, d)| (Some(t), d.as_ref()))
+        .chain(gone.iter().map(|d| (None, Some(d))))
+        .map(|(t, d)| {
+            let (key, name) = match (d, t) {
+                (Some(d), _) => (d.id.to_string(), format!("{} by {}", d.album, d.artist)),
+                (None, Some(t)) => (format!("{}/{}", t.client, t.hash), t.name.clone()),
+                (None, None) => Default::default(),
+            };
+            (key, name, news(t, d))
+        })
+        .collect();
     let count = |q: &str| {
         let f = Filter::parse(q);
         all.iter().filter(|(t, d)| f.matches(t, d.as_ref())).count()
@@ -473,7 +503,7 @@ async fn list(_: User, State(s): State<AppState>, axum::extract::Query(lq): axum
     if desc {
         torrents.reverse();
     }
-    render(DownloadsList { gone, torrents, chips, total, q: lq.q, sort: lq.sort, errors })
+    render(DownloadsList { gone, torrents, news, chips, total, q: lq.q, sort: lq.sort, errors })
 }
 
 /// Items of every enabled client as (client id, item), plus "name: error" for clients that failed.
@@ -497,6 +527,8 @@ pub(crate) async fn all_items(db: &PgPool) -> anyhow::Result<(Vec<(i64, Torrent)
         }
     }
     errors.sort();
+    // Clients answer in any order; keep the rows in place between polls.
+    items.sort_by_key(|(client, _)| *client);
     Ok((items, errors))
 }
 
@@ -2350,5 +2382,13 @@ mod tests {
         assert!(!m("size:>lots", &a, None), "bad numbers match nothing");
         assert!(m("bogus:wall", &t("bogus:wall", "", 0, 0.0), None), "unknown keys are plain words");
         assert!(m("client:qbit", &a, None));
+
+        use super::news;
+        let done = t("Done", "stalledUP", 1, 1.0);
+        assert_eq!((news(Some(&a), Some(&d("downloading"))), news(Some(&b), None)), ("", "download error"));
+        assert_eq!((news(Some(&done), Some(&d("downloading"))), news(Some(&done), Some(&d("imported")))), ("download finished", "imported"));
+        assert_eq!((news(Some(&done), Some(&d("review"))), news(None, Some(&d("downloading")))), ("check the import", "no longer in the download client"));
+        let failed = DownloadRow { needs_check: true, ..d("failed") };
+        assert_eq!((news(None, Some(&failed)), news(Some(&done), Some(&d("failed")))), ("failed", ""), "ignored or retried ones are no news");
     }
 }

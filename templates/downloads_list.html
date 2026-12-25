@@ -1,27 +1,31 @@
+{# Every item, whatever the filter, for the page's announcements. #}
+<template id="dl-news">{% for (key, name, news) in news %}<i data-key="{{ key }}" data-name="{{ name }}">{{ news }}</i>{% endfor %}</template>
+{# Every control needs an id that stays the same between polls, so htmx can put the focus back on it. The tables
+   would be a tab stop when they scroll, one htmx cannot focus again, hence tabindex="-1". #}
 {% for e in errors %}
-<div class="notification is-danger" role="alert">{{ e }}</div>
+<div class="notification is-danger" data-error>{{ e }}</div>
 {% endfor %}
 {% if !gone.is_empty() %}
 <div class="box">
   <p class="heading mb-1">No longer in the download client</p>
   <p class="is-size-7 has-text-grey mb-3">Zuppa still keeps track of these, but no download client has them any more. Search again for another release, or remove them from the list.</p>
-  <div class="table-container">
+  <div class="table-container" id="dl-gone-table" tabindex="-1">
     <table class="table is-fullwidth is-hoverable">
       <thead><tr><th>Name</th><th>Import</th><th></th></tr></thead>
       <tbody>
         {% for d in gone %}
         <tr>
-          <td>{{ d.title }}<br><span class="is-size-7 has-text-grey">for <a href="/albums/{{ d.album_id }}">{{ d.album }}</a> by <a href="/artists/{{ d.artist_id }}">{{ d.artist }}</a></span></td>
+          <td>{{ d.title }}<br><span class="is-size-7 has-text-grey">for <a id="dl-album-{{ d.id }}" href="/albums/{{ d.album_id }}">{{ d.album }}</a> by <a id="dl-artist-{{ d.id }}" href="/artists/{{ d.artist_id }}">{{ d.artist }}</a></span></td>
           <td>
             {% if d.state == "failed" %}<span class="tag is-danger">Failed</span>{% else if d.state == "review" %}<span class="tag is-warning">Check</span>{% else %}<span class="tag">Never finished</span>{% endif %}
             {% if !d.message.is_empty() %}<p class="is-size-7 has-text-grey">{{ d.message }}</p>{% endif %}
           </td>
           <td>
             <div class="buttons are-small is-flex-wrap-nowrap">
-              <button class="button is-warning is-light" title="Retry with a new search" aria-label="Retry with a new search" onclick="askRemove({{ d.id }}, this.dataset.name, 'retry')" data-name="{{ d.title }}">
+              <button id="dl-retry-{{ d.id }}" class="button is-warning is-light" title="Retry with a new search" aria-label="Retry with a new search" onclick="askRemove({{ d.id }}, this.dataset.name, 'retry')" data-name="{{ d.title }}">
                 <span class="icon"><i class="fas fa-rotate-right"></i></span>
               </button>
-              <button class="button is-danger is-light" title="Remove" aria-label="Remove" onclick="askRemove({{ d.id }}, this.dataset.name, 'remove')" data-name="{{ d.title }}">
+              <button id="dl-remove-{{ d.id }}" class="button is-danger is-light" title="Remove" aria-label="Remove" onclick="askRemove({{ d.id }}, this.dataset.name, 'remove')" data-name="{{ d.title }}">
                 <span class="icon"><i class="fas fa-trash"></i></span>
               </button>
             </div>
@@ -35,26 +39,26 @@
 {% endif %}
 {% if total > 0 %}
 <div class="buttons mb-3">
-  <button type="button" class="button is-small is-rounded{% if q.is_empty() %} is-link{% endif %}" aria-pressed="{{ q.is_empty() }}" onclick="setFilter('')">All <span class="tag is-rounded ml-2">{{ total }}</span></button>
+  <button type="button" id="dl-chip-all" class="button is-small is-rounded{% if q.is_empty() %} is-link{% endif %}" aria-pressed="{{ q.is_empty() }}" onclick="setFilter('')">All <span class="tag is-rounded ml-2">{{ total }}</span></button>
   {% for (cq, label, n) in chips %}
-  <button type="button" class="button is-small is-rounded{% if q.trim() == *cq %} is-link{% endif %}" aria-pressed="{{ q.trim() == *cq }}" onclick="setFilter(this.dataset.q)" data-q="{{ cq }}">{{ label }} <span class="tag is-rounded ml-2">{{ n }}</span></button>
+  <button type="button" id="dl-chip-{{ loop.index }}" class="button is-small is-rounded{% if q.trim() == *cq %} is-link{% endif %}" aria-pressed="{{ q.trim() == *cq }}" onclick="setFilter(this.dataset.q)" data-q="{{ cq }}">{{ label }} <span class="tag is-rounded ml-2">{{ n }}</span></button>
   {% endfor %}
 </div>
 {% endif %}
 {% if torrents.is_empty() %}
 {% if total > 0 %}
-<div class="notification">No downloads match <code>{{ q }}</code>. <button type="button" class="button is-small is-light ml-2" onclick="setFilter('')"><span class="icon"><i class="fas fa-xmark"></i></span><span>Clear filter</span></button></div>
+<div class="notification">No downloads match <code>{{ q }}</code>. <button type="button" id="dl-clear" class="button is-small is-light ml-2" onclick="setFilter(''); document.getElementById('dl-q').focus()"><span class="icon"><i class="fas fa-xmark"></i></span><span>Clear filter</span></button></div>
 {% else if errors.is_empty() %}
 <div class="notification">Nothing downloading. Use <strong>Search</strong> on an album page to grab a release.</div>
 {% endif %}
 {% else %}
-<div class="table-container">
+<div class="table-container" id="dl-table" tabindex="-1">
   <table class="table is-fullwidth is-hoverable">
-    <thead><tr><th><a href="#" onclick="setSort('name'); return false" class="has-text-current" title="Sort by name">Name{% if sort == "name" %}<span class="icon is-small"><i class="fas fa-caret-up"></i></span>{% else if sort == "-name" %}<span class="icon is-small"><i class="fas fa-caret-down"></i></span>{% endif %}</a></th><th><a href="#" onclick="setSort('client'); return false" class="has-text-current" title="Sort by client">Client{% if sort == "client" %}<span class="icon is-small"><i class="fas fa-caret-up"></i></span>{% else if sort == "-client" %}<span class="icon is-small"><i class="fas fa-caret-down"></i></span>{% endif %}</a></th><th><a href="#" onclick="setSort('status'); return false" class="has-text-current" title="Sort by status">Status{% if sort == "status" %}<span class="icon is-small"><i class="fas fa-caret-up"></i></span>{% else if sort == "-status" %}<span class="icon is-small"><i class="fas fa-caret-down"></i></span>{% endif %}</a></th><th><a href="#" onclick="setSort('progress'); return false" class="has-text-current" title="Sort by progress">Progress{% if sort == "progress" %}<span class="icon is-small"><i class="fas fa-caret-up"></i></span>{% else if sort == "-progress" %}<span class="icon is-small"><i class="fas fa-caret-down"></i></span>{% endif %}</a></th><th><a href="#" onclick="setSort('size'); return false" class="has-text-current" title="Sort by size">Size{% if sort == "size" %}<span class="icon is-small"><i class="fas fa-caret-up"></i></span>{% else if sort == "-size" %}<span class="icon is-small"><i class="fas fa-caret-down"></i></span>{% endif %}</a></th><th><a href="#" onclick="setSort('speed'); return false" class="has-text-current" title="Sort by speed">Speed{% if sort == "speed" %}<span class="icon is-small"><i class="fas fa-caret-up"></i></span>{% else if sort == "-speed" %}<span class="icon is-small"><i class="fas fa-caret-down"></i></span>{% endif %}</a></th><th><a href="#" onclick="setSort('eta'); return false" class="has-text-current" title="Sort by eta">ETA{% if sort == "eta" %}<span class="icon is-small"><i class="fas fa-caret-up"></i></span>{% else if sort == "-eta" %}<span class="icon is-small"><i class="fas fa-caret-down"></i></span>{% endif %}</a></th><th>Import</th><th></th></tr></thead>
+    <thead><tr><th><a href="#" id="dl-by-name" onclick="setSort('name'); return false" class="has-text-current" title="Sort by name">Name{% if sort == "name" %}<span class="icon is-small"><i class="fas fa-caret-up"></i></span>{% else if sort == "-name" %}<span class="icon is-small"><i class="fas fa-caret-down"></i></span>{% endif %}</a></th><th><a href="#" id="dl-by-client" onclick="setSort('client'); return false" class="has-text-current" title="Sort by client">Client{% if sort == "client" %}<span class="icon is-small"><i class="fas fa-caret-up"></i></span>{% else if sort == "-client" %}<span class="icon is-small"><i class="fas fa-caret-down"></i></span>{% endif %}</a></th><th><a href="#" id="dl-by-status" onclick="setSort('status'); return false" class="has-text-current" title="Sort by status">Status{% if sort == "status" %}<span class="icon is-small"><i class="fas fa-caret-up"></i></span>{% else if sort == "-status" %}<span class="icon is-small"><i class="fas fa-caret-down"></i></span>{% endif %}</a></th><th><a href="#" id="dl-by-progress" onclick="setSort('progress'); return false" class="has-text-current" title="Sort by progress">Progress{% if sort == "progress" %}<span class="icon is-small"><i class="fas fa-caret-up"></i></span>{% else if sort == "-progress" %}<span class="icon is-small"><i class="fas fa-caret-down"></i></span>{% endif %}</a></th><th><a href="#" id="dl-by-size" onclick="setSort('size'); return false" class="has-text-current" title="Sort by size">Size{% if sort == "size" %}<span class="icon is-small"><i class="fas fa-caret-up"></i></span>{% else if sort == "-size" %}<span class="icon is-small"><i class="fas fa-caret-down"></i></span>{% endif %}</a></th><th><a href="#" id="dl-by-speed" onclick="setSort('speed'); return false" class="has-text-current" title="Sort by speed">Speed{% if sort == "speed" %}<span class="icon is-small"><i class="fas fa-caret-up"></i></span>{% else if sort == "-speed" %}<span class="icon is-small"><i class="fas fa-caret-down"></i></span>{% endif %}</a></th><th><a href="#" id="dl-by-eta" onclick="setSort('eta'); return false" class="has-text-current" title="Sort by eta">ETA{% if sort == "eta" %}<span class="icon is-small"><i class="fas fa-caret-up"></i></span>{% else if sort == "-eta" %}<span class="icon is-small"><i class="fas fa-caret-down"></i></span>{% endif %}</a></th><th>Import</th><th></th></tr></thead>
     <tbody>
       {% for (t, d) in torrents %}
       <tr>
-        <td>{{ t.name }}{% if let Some(d) = d %}<br><span class="is-size-7 has-text-grey">for <a href="/albums/{{ d.album_id }}">{{ d.album }}</a> by <a href="/artists/{{ d.artist_id }}">{{ d.artist }}</a></span>{% endif %}</td>
+        <td>{{ t.name }}{% if let Some(d) = d %}<br><span class="is-size-7 has-text-grey">for <a id="dl-album-{{ d.id }}" href="/albums/{{ d.album_id }}">{{ d.album }}</a> by <a id="dl-artist-{{ d.id }}" href="/artists/{{ d.artist_id }}">{{ d.artist }}</a></span>{% endif %}</td>
         <td>{{ t.client }}</td>
         <td><span class="tag {% if t.done() %}is-success{% else if t.status() == "Error" %}is-danger{% else %}is-info{% endif %}">{{ t.status() }}</span></td>
         <td><progress class="progress is-small {% if t.done() %}is-success{% else %}is-primary{% endif %}" value="{{ t.percent() }}" max="100">{{ t.percent() }}%</progress><span class="is-size-7">{{ t.percent() }}%</span></td>
@@ -66,10 +70,10 @@
           {% if d.state == "imported" %}<span class="tag is-success" title="{{ d.message }}">Imported</span>
           {% else if d.state == "upgrade" %}<span class="tag is-success is-light" title="{{ d.message }}">Upgrade ready</span>
           {% else if d.state == "failed" %}<span class="tag is-danger" title="{{ d.message }}">Failed</span>
-          {% if t.done() && d.message != "Ignored" %}<form method="post" action="/downloads/{{ d.id }}/import" class="is-inline"><button class="button is-small is-light" title="Import these files as {{ d.album }} again, e.g. after fixing folder permissions">Retry import</button></form>{% endif %}
+          {% if t.done() && d.message != "Ignored" %}<form method="post" action="/downloads/{{ d.id }}/import" class="is-inline"><button id="dl-reimport-{{ d.id }}" class="button is-small is-light" title="Import these files as {{ d.album }} again, e.g. after fixing folder permissions">Retry import</button></form>{% endif %}
           {% else if d.state == "review" %}
           <span class="tag is-warning" title="{{ d.message }}">Check</span>
-          <a href="/downloads/{{ d.id }}/import" class="button is-small is-warning is-light" title="Preview importing as {{ d.album }} anyway">Import anyway</a>
+          <a id="dl-import-{{ d.id }}" href="/downloads/{{ d.id }}/import" class="button is-small is-warning is-light" title="Preview importing as {{ d.album }} anyway">Import anyway</a>
           {% else %}<span class="tag">Waiting</span>{% endif %}
           {% if !d.message.is_empty() %}<p class="is-size-7 has-text-grey">{{ d.message }}</p>{% endif %}
           {% else %}<span class="has-text-grey">–</span>{% endif %}
@@ -77,10 +81,10 @@
         <td>
           {% if let Some(d) = d %}
           <div class="buttons are-small is-flex-wrap-nowrap">
-          <button class="button is-warning is-light" title="Retry with a new search" onclick="askRemove({{ d.id }}, this.dataset.name, 'retry')" data-name="{{ t.name }}">
+          <button id="dl-retry-{{ d.id }}" class="button is-warning is-light" title="Retry with a new search" onclick="askRemove({{ d.id }}, this.dataset.name, 'retry')" data-name="{{ t.name }}">
             <span class="icon"><i class="fas fa-rotate-right"></i></span>
           </button>
-          <button class="button is-danger is-light" title="Remove" onclick="askRemove({{ d.id }}, this.dataset.name, 'remove')" data-name="{{ t.name }}">
+          <button id="dl-remove-{{ d.id }}" class="button is-danger is-light" title="Remove" onclick="askRemove({{ d.id }}, this.dataset.name, 'remove')" data-name="{{ t.name }}">
             <span class="icon"><i class="fas fa-trash"></i></span>
           </button>
           </div>
