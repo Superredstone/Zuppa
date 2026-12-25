@@ -56,9 +56,10 @@
     </div>
   </details>
 </form>
-<div id="dl-list" hx-get="/downloads/list" hx-trigger="load, every 3s, filter-changed from:body" hx-include="#dl-filter" aria-live="polite">
+<div id="dl-list" hx-get="/downloads/list" hx-trigger="load, every 3s, filter-changed from:body" hx-include="#dl-filter">
   <progress class="progress is-small is-primary"></progress>
 </div>
+<p class="is-sr-only" id="dl-status" aria-live="polite"></p>
 <div class="modal" id="remove-modal" role="dialog" aria-modal="true" aria-labelledby="remove-title">
   <div class="modal-background"></div>
   <form class="modal-card" method="post" id="remove-form">
@@ -91,6 +92,29 @@ function setSort(key) {
   s.value = s.value === key ? "-" + key : s.value === "-" + key ? "" : key;
   applyFilter();
 }
+const dlList = document.getElementById("dl-list");
+// An unchanged list is left alone: focus put back on a new button makes screen readers read it again.
+let lastList;
+dlList.addEventListener("htmx:beforeSwap", e => {
+  if (e.detail.xhr.responseText === lastList) e.detail.shouldSwap = false;
+  lastList = e.detail.xhr.responseText;
+});
+// Announces what changed since the last poll, never what the first one shows. Items missing from a poll
+// (their client can't be reached) are remembered, so they aren't news when they come back.
+const known = new Map();
+let knownErrors;
+dlList.addEventListener("htmx:afterSwap", () => {
+  const items = document.getElementById("dl-news");
+  if (!items) return;
+  const errors = [...dlList.querySelectorAll("[data-error]")].map(e => e.textContent);
+  const news = knownErrors ? errors.filter(e => !knownErrors.includes(e)) : [];
+  knownErrors = errors;
+  for (const { dataset: { key, name }, textContent: now } of items.content.children) {
+    if (now && known.has(key) && known.get(key) !== now) news.push(name + ": " + now);
+    known.set(key, now);
+  }
+  if (news.length) document.getElementById("dl-status").textContent = news.join(". ");
+});
 const removeTexts = {
   remove: ["Remove download?", "Zuppa forgets it.", "Remove"],
   retry: ["Retry with a new search?", "Zuppa searches the album again and skips this release. A single song from a YouTube link is downloaded again instead.", "Retry"],
