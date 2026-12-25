@@ -1,5 +1,9 @@
 # Using Zuppa
 
+## Search
+
+The box in the top bar is on every page; press `/` to jump to it. It lists the artists and albums already in your library first, then **Search artists** and **Search albums**, which look the name up on MusicBrainz so you can add it. Move with the arrow keys, open with Enter, close with Escape. Enter without picking a result searches for new artists.
+
 ## Downloads
 
 Torrents go to the first enabled qBittorrent that accepts them, Soulseek results to the slskd that found them, and Zuppa downloads YouTube results itself. Finished downloads tagged as the album are hardlinked into the library under the rename template; the rest wait on the Downloads page for **Import anyway**.

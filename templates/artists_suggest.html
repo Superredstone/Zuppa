@@ -1,9 +1,25 @@
 {% if !q.is_empty() %}
 <div class="dropdown-content">
-  {% for (id, name) in artists %}
-  <a class="dropdown-item" href="/artists/{{ id }}-{{ crate::library::slug(name) }}">{{ name }}</a>
-  {% endfor %}
-  {% if !artists.is_empty() %}<hr class="dropdown-divider">{% endif %}
-  <a class="dropdown-item" href="/artists?q={{ q|urlencode }}">Search {{ source }} for “{{ q }}”</a>
+  {% if !artists.is_empty() %}
+  <div role="group" aria-labelledby="found-artists">
+    <p class="dropdown-item heading has-text-grey mb-0" id="found-artists">Your artists</p>
+    {% for (id, name) in artists %}
+    <a class="dropdown-item" role="option" tabindex="-1" id="found-artist-{{ id }}" href="/artists/{{ id }}-{{ crate::library::slug(name) }}">{{ name }}</a>
+    {% endfor %}
+  </div>
+  {% endif %}
+  {% if !albums.is_empty() %}
+  <div role="group" aria-labelledby="found-albums">
+    <p class="dropdown-item heading has-text-grey mb-0" id="found-albums">Your albums</p>
+    {% for a in albums %}
+    <a class="dropdown-item" role="option" tabindex="-1" id="found-album-{{ a.id }}" href="/albums/{{ a.id }}-{{ crate::library::slug(a.title) }}">{{ a.title }}{% if !a.year.is_empty() %} ({{ a.year }}){% endif %} · {{ a.artist }}</a>
+    {% endfor %}
+  </div>
+  {% endif %}
+  <div role="group" aria-labelledby="find-new">
+    <p class="dropdown-item heading has-text-grey mb-0" id="find-new">Add from {{ source }}</p>
+    <a class="dropdown-item" role="option" tabindex="-1" id="find-artists" href="/artists?q={{ q|urlencode }}">Search artists for “{{ q }}”</a>
+    <a class="dropdown-item" role="option" tabindex="-1" id="find-albums" href="/artists?kind=album&amp;q={{ q|urlencode }}">Search albums for “{{ q }}”</a>
+  </div>
 </div>
 {% endif %}

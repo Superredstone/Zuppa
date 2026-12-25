@@ -28,6 +28,7 @@
     .skip-offscreen { content-visibility: auto; contain-intrinsic-size: auto 22rem; } /* long card grids: the browser skips cards far from view; 22rem is a guess until a card is first shown */
     .one-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .combo .dropdown-menu { width: 100%; } .combo .dropdown-content { max-height: 18rem; overflow: hidden auto; } .combo .dropdown-item { white-space: normal; } .combo .dropdown-item[data-id] { cursor: pointer; } /* review album picker */
+    .nav-search { width: 26rem; min-width: 0; flex-shrink: 1; } .nav-search .dropdown-menu { width: 100%; } .nav-search .dropdown-content { max-height: 70vh; overflow: hidden auto; } .nav-search .dropdown-item { white-space: normal; } .navbar-burger { flex-shrink: 0; } /* top bar search: gives way to the logo and menu button on phones */
     .dropzone { border: 2px dashed var(--bulma-border); border-radius: var(--bulma-radius-large); } .dropzone.is-over { border-color: var(--bulma-primary); background-color: var(--bulma-scheme-main-bis); } /* upload page */
     /* selecting artists: round check badges, over the photo on cards; the selected ones stand out */
     .pick input { appearance: none; display: grid; place-content: center; width: 1.75rem; height: 1.75rem; margin: 0; border: 2px solid var(--bulma-border); border-radius: 50%; background-color: var(--bulma-scheme-main); cursor: pointer; }
@@ -59,7 +60,16 @@
   {% if let Some(u) = user %}
   <nav class="navbar is-primary" aria-label="Main navigation">
     <div class="navbar-brand">
-      <a class="navbar-item is-size-5 has-text-weight-bold py-0" href="/"><img src="/static/zuppa.svg" alt="" width="48" height="48" class="mr-2" style="max-height:none"><span>Zuppa</span></a>
+      <a class="navbar-item is-size-5 has-text-weight-bold py-0" href="/" aria-label="Zuppa home"><img src="/static/zuppa.svg" alt="" width="48" height="48" class="mr-2" style="max-height:none"><span class="is-hidden-mobile">Zuppa</span></a>
+      <form class="navbar-item nav-search" method="get" action="/artists" role="search">
+        <div class="control has-icons-left dropdown is-flex-grow-1" id="nav-search">
+          <input class="input" type="text" name="q" id="nav-q" placeholder="Search or add music" title="Press / to search" aria-label="Search your library or add music" required autocomplete="off" enterkeyhint="search"
+            role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="nav-results" aria-keyshortcuts="/"
+            hx-get="/artists/suggest" hx-trigger="input changed delay:250ms, focus" hx-target="#nav-results" hx-sync="this:replace">
+          <span class="icon is-left"><i class="fas fa-magnifying-glass"></i></span>
+          <div class="dropdown-menu" id="nav-results" role="listbox" aria-label="Search results"></div>
+        </div>
+      </form>
       <a role="button" class="navbar-burger" aria-label="Open menu" aria-expanded="false" data-target="nav-menu">
         <span aria-hidden="true"></span><span aria-hidden="true"></span><span aria-hidden="true"></span><span aria-hidden="true"></span>
       </a>
@@ -180,6 +190,51 @@
       document.getElementById(b.dataset.target).classList.toggle("is-active", open);
       b.setAttribute("aria-expanded", open);
     }));
+    // A function of its own: pages have globals with names like show.
+    (() => {
+      const navSearch = document.getElementById("nav-search");
+      if (!navSearch) return;
+      const input = document.getElementById("nav-q"), results = document.getElementById("nav-results");
+      const options = () => [...results.querySelectorAll("[role=option]")];
+      function pick(option) {
+        options().forEach(o => { o.classList.toggle("is-active", o === option); o.setAttribute("aria-selected", o === option); });
+        if (option) { input.setAttribute("aria-activedescendant", option.id); option.scrollIntoView({ block: "nearest" }); }
+        else input.removeAttribute("aria-activedescendant");
+      }
+      let open = false;
+      function show(on) {
+        open = on;
+        const visible = on && options().length > 0;
+        navSearch.classList.toggle("is-active", visible);
+        input.setAttribute("aria-expanded", visible);
+        pick(null);
+      }
+      // The search page has no box of its own: this one keeps its words, to change them or switch to albums.
+      if (location.pathname === "/artists") input.value = new URLSearchParams(location.search).get("q") || "";
+      input.addEventListener("focus", () => show(true));
+      input.addEventListener("input", () => show(true));
+      results.addEventListener("htmx:afterSwap", () => show(open));
+      input.addEventListener("keydown", e => {
+        if (e.key === "Escape" || e.key === "Tab") return show(false);
+        if (e.isComposing || !["ArrowDown", "ArrowUp", "Enter"].includes(e.key)) return;
+        const all = options(), at = all.findIndex(o => o.classList.contains("is-active"));
+        // Enter without a picked result submits the form: a search for new artists.
+        if (e.key === "Enter") { if (at >= 0) { e.preventDefault(); all[at].click(); } return; }
+        e.preventDefault();
+        if (!navSearch.classList.contains("is-active")) show(true);
+        // One step past either end is the box itself.
+        const n = all.length + 1;
+        pick(all[(at + 1 + (e.key === "ArrowDown" ? 1 : n - 1)) % n - 1]);
+      });
+      document.addEventListener("click", e => { if (!navSearch.contains(e.target)) show(false); });
+      document.addEventListener("keydown", e => {
+        if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+        if (e.target.closest("input, textarea, select, [contenteditable]") || document.querySelector(".modal.is-active")) return;
+        e.preventDefault();
+        input.focus();
+        input.select();
+      });
+    })();
     document.querySelectorAll(".menu-list a").forEach(a => {
       if (a.pathname !== location.pathname) return;
       a.classList.add("is-active");
