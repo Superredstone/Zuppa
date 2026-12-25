@@ -2,6 +2,7 @@ pub mod qbittorrent;
 pub mod slskd;
 pub mod torrent_file;
 pub mod torznab;
+pub mod ytdlp;
 
 use anyhow::{Context, bail};
 use qbittorrent::{Qbit, Torrent, link_rows, unneeded_tags};
@@ -51,12 +52,14 @@ pub fn shown(url: &str) -> String {
 }
 
 /// (kind, label) for the settings form.
-pub const KINDS: &[(&str, &str)] = &[("qbittorrent", "qBittorrent"), ("slskd", "slskd (Soulseek)")];
+pub const KINDS: &[(&str, &str)] = &[("qbittorrent", "qBittorrent"), ("slskd", "slskd (Soulseek)"), ("ytdlp", "yt-dlp (YouTube Music)")];
 
 /// A logged-in client.
 pub enum Client {
     Qbit(Qbit),
     Slskd(Slskd),
+    /// Runs inside Zuppa, so there is nothing to log in to.
+    Ytdlp,
 }
 
 impl ClientRow {
@@ -72,6 +75,7 @@ impl ClientRow {
         match self.kind.as_str() {
             "qbittorrent" => Ok(Client::Qbit(Qbit::login(&self.url, &self.username, &self.password).await.map_err(Outside::from_error)?)),
             "slskd" => Ok(Client::Slskd(Slskd::login(self.id, &self.url, &self.username, &self.password).await.map_err(Outside::from_error)?)),
+            "ytdlp" => Ok(Client::Ytdlp),
             k => bail!("unknown download client kind {k}"),
         }
     }
@@ -87,6 +91,7 @@ impl Client {
         match self {
             Client::Qbit(q) => q.version().await,
             Client::Slskd(c) => c.version().await,
+            Client::Ytdlp => ytdlp::version().await,
         }
     }
 
@@ -106,6 +111,7 @@ impl Client {
                     rows.iter().filter_map(|(id, l)| slskd::parse_link(l).map(|(_, u, d)| ((u.to_owned(), d.to_owned()), *id))).collect();
                 c.items(&wanted).await
             }
+            Client::Ytdlp => ytdlp::items(db, client_id).await,
         }
     }
 
@@ -132,6 +138,7 @@ impl Client {
                 bail!("qBittorrent already has this torrent, but {why}. Resume or remove it there, then try again")
             }
             Client::Slskd(c) => c.add(link).await,
+            Client::Ytdlp => ytdlp::add(db, id, link).await,
         }
     }
 
@@ -143,10 +150,12 @@ impl Client {
                 None => Ok(()),
             },
             Client::Slskd(_) => Ok(()),
+            // Without its row nothing would ever use the files.
+            Client::Ytdlp => ytdlp::remove(db, id).await,
         }
     }
 
-    /// Takes download `id` (sent as `link`) off the client; `delete_files` only applies to qBittorrent.
+    /// Takes download `id` (sent as `link`) off the client; `delete_files` only applies to qBittorrent, as slskd can't delete files and those of yt-dlp always go.
     pub async fn remove(&self, db: &PgPool, client_id: i64, id: i64, link: &str, delete_files: bool) -> anyhow::Result<()> {
         match self {
             Client::Qbit(q) => match self.item(db, client_id, id).await? {
@@ -154,6 +163,7 @@ impl Client {
                 None => Ok(()),
             },
             Client::Slskd(c) => c.remove(link).await,
+            Client::Ytdlp => ytdlp::remove(db, id).await,
         }
     }
 
@@ -182,9 +192,17 @@ impl Client {
     }
 }
 
+/// The client a link was found by, when only that one can download it; torrents go to any.
+pub fn link_client(link: &str) -> Option<i64> {
+    slskd::parse_link(link).map(|l| l.0).or_else(|| ytdlp::parse_link(link).map(|l| l.0))
+}
+
 /// (id, hash) of the torrents sent to this client, or to one since removed from Zuppa (it may be this one, added again).
 pub async fn torrent_rows(db: &PgPool, client_id: i64) -> sqlx::Result<Vec<(i64, String)>> {
-    sqlx::query_as("SELECT id, hash FROM downloads WHERE (client_id = $1 OR client_id IS NULL) AND link NOT LIKE 'slskd:%'").bind(client_id).fetch_all(db).await
+    sqlx::query_as("SELECT id, hash FROM downloads WHERE (client_id = $1 OR client_id IS NULL) AND link NOT LIKE 'slskd:%' AND link NOT LIKE 'ytdlp:%'")
+        .bind(client_id)
+        .fetch_all(db)
+        .await
 }
 
 #[cfg(test)]

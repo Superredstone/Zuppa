@@ -313,7 +313,7 @@ pub(crate) fn tools() -> Value {
           "inputSchema": args(&[ALBUM], &["album_id"]), "annotations": { "readOnlyHint": true } },
         { "name": "grab_release", "description": "Send one release from list_releases to a download client. Check downloads first, so the album isn't downloaded twice.",
           "inputSchema": args(&[ALBUM, ("release_id", "string", "From list_releases for this album")], &["album_id", "release_id"]), "annotations": { "destructiveHint": false } },
-        { "name": "retry_download", "description": "Give up on a download that is not imported yet: take it off its download client (its files stay on disk), skip that release from now on and search for another in the background. See downloads or wanted for the outcome.",
+        { "name": "retry_download", "description": "Give up on a download that is not imported yet: take it off its download client (its files stay on disk, except those from YouTube), skip that release from now on and search for another in the background. A single song from a YouTube link is downloaded again instead. See downloads or wanted for the outcome.",
           "inputSchema": id("download_id", "Download id from downloads") },
         { "name": "list_covers", "description": "Covers an official album can get, one per release that has one, with a url to look at. Pass a cover_id to set_cover.",
           "inputSchema": args(&[ALBUM], &["album_id"]), "annotations": { "readOnlyHint": true } },

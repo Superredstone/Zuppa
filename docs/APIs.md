@@ -645,7 +645,7 @@ GET /api/zuppa/v1/downloads?filter=status:active
 
 #### `POST /downloads/{download_id}/retry`
 
-Give up on a download that isn't imported yet, skip that release from now on and search for another. What was already downloaded stays on disk.
+Give up on a download that isn't imported yet, skip that release from now on and search for another. What was already downloaded stays on disk, except files from YouTube. A single song from a YouTube link is downloaded again instead.
 
 | Argument | In | Type | Required | Meaning |
 |---|---|---|---|---|

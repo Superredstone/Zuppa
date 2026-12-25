@@ -6,7 +6,7 @@
 
 **Self-hosted music organizer, like Lidarr but better.**
 
-Find music, download it through torrents (qBittorrent) or Soulseek (slskd), then sort, rename and tag your library: automatically, or with your help when a match is uncertain.
+Find music, download it through torrents (qBittorrent), Soulseek (slskd) or YouTube Music (yt-dlp), then sort, rename and tag your library: automatically, or with your help when a match is uncertain.
 
 [![Build](https://github.com/Superredstone/Zuppa/actions/workflows/container.yml/badge.svg?branch=main)](https://github.com/Superredstone/Zuppa/actions/workflows/container.yml)
 ![Rust](https://img.shields.io/badge/Rust-Axum-orange?logo=rust)
@@ -22,8 +22,8 @@ Find music, download it through torrents (qBittorrent) or Soulseek (slskd), then
 
 - 🎤 **Artists** from SkyHook (Lidarr's metadata server) or MusicBrainz, with per-album monitoring
 - ➕ **Custom artists, albums, singles and songs** for releases MusicBrainz doesn't list yet; an album becomes the official one once it does, and you can link an artist to its official entry
-- 🔎 **Search** any number of Torznab indexers (Prowlarr/Jackett, each Prowlarr with its own picked sources) and Soulseek via slskd
-- ⬇️ **Download** through any number of clients (qBittorrent, slskd), with a live Downloads page
+- 🔎 **Search** any number of Torznab indexers (Prowlarr/Jackett, each Prowlarr with its own picked sources) and Soulseek via slskd, and YouTube Music via yt-dlp
+- ⬇️ **Download** through any number of clients (qBittorrent, slskd, yt-dlp), with a live Downloads page
 - 🧬 **Auto-import**: match by tags → rename → hardlink (keeps seeding) → fix album tags, with cover art saved in the album folder
 - 🆔 **AcoustID fingerprints** identify library files with bad or missing tags
 - 🧐 **Review queue** for low-confidence matches
@@ -77,9 +77,11 @@ volumes:
 > [!WARNING]
 > Database migrations run at startup and can't be undone: an older version won't start on a database a newer one has upgraded. Back up Postgres before updating.
 
-Torrents go to the first enabled qBittorrent that accepts them, Soulseek results to the slskd that found them. Finished downloads tagged as the album are hardlinked into the library under the rename template; the rest wait on the Downloads page for **Import anyway**.
+Torrents go to the first enabled qBittorrent that accepts them, Soulseek results to the slskd that found them, and Zuppa downloads YouTube results itself. Finished downloads tagged as the album are hardlinked into the library under the rename template; the rest wait on the Downloads page for **Import anyway**.
 
 Torrents you added to qBittorrent yourself can be imported too: **Downloads → Import from qBittorrent**, pick the torrent, then the album (its artist must already be in Zuppa).
+
+To download from YouTube Music, add a **yt-dlp** client under Download clients (it needs no address or login). Albums then show up in searches as AAC (about 128 kbps); automatic search only picks them for artists whose quality profile allows AAC. **Add from link** on an album's page downloads one song or a whole album from a link; a single song joins the album's other files. YouTube's changes regularly break yt-dlp, which a newer Zuppa image fixes, and YouTube sometimes blocks servers or heavy use. Check that its terms and your local law allow downloading.
 
 Music on your own device goes in through **Upload**: drop songs or whole album folders, check the album suggested for each group, and add them. If the album already has files, you choose between adding to them and replacing them, which waits for your confirmation on the Downloads page. Behind a reverse proxy, raise its upload limit (nginx: `client_max_body_size`), as it applies to each song, and set `TRUST_PROXY=true` in Zuppa's environment so the addresses it shows start with `https://` (the proxy must send `X-Forwarded-Proto` and pass on the `Host` header).
 
@@ -106,6 +108,7 @@ Also starts Prowlarr (`:9696`), qBittorrent (`:8090`) and slskd (`:5030`); login
 | Fingerprinting | **AcoustID** via `fpcalc` (Chromaprint) | Identifies files with bad or missing tags |
 | qBittorrent | `reqwest` against Web API v2 | ~6 endpoints, no client crate needed |
 | slskd | `reqwest` against API v0 | Soulseek search, enqueue, transfer polling |
+| YouTube Music | the `yt-dlp` program, with Deno and ffmpeg | Album search and downloads; follows YouTube's changes |
 | Indexers | **Torznab** via Prowlarr/Jackett | One protocol, many trackers |
 | File watching | `notify` | Rescans the library when files are added, removed or renamed |
 | Auth | `argon2` + session cookie, sessions in Postgres | Login even when self-hosted |
@@ -121,7 +124,7 @@ Browser ──htmx──▶ Axum (HTML handlers; JSON-RPC at /mcp; REST at /api/
                      ├── Postgres (library, downloads, jobs, settings)
                      └── Worker tasks (same binary, tokio)
                           ├── Indexer search (Torznab)
-                          ├── qBittorrent / slskd: add/poll
+                          ├── qBittorrent / slskd / yt-dlp: add/poll
                           ├── Importer: match by tags → rename → hardlink → fix album tags
                           └── Library scanner (on demand, after imports, and on file changes via notify): tags → fingerprint → match
 ```
@@ -145,7 +148,7 @@ Wanted albums and the review queue are not tables: they are queries over monitor
 ## 🔄 Core flows
 
 1. **Add artist** → search the metadata source → pick artist → choose albums to monitor. Not listed yet? Add the artist, album or songs by hand.
-2. **Search** → query Torznab indexers and slskd → score results (format, seeders, size, title match) → send the best to a download client.
+2. **Search** → query Torznab indexers, slskd and YouTube Music → score results (format, seeders, size, title match) → send the best to a download client.
 3. **Import** → a check every 30s sees the finished download → files tagged as the album are **hardlinked** into the library under the rename template (keeps seeding) and get their album tags fixed; the rest wait for **Import anyway**.
 4. **Existing library** → scan → match by MusicBrainz ID, AcoustID fingerprint, or artist and album name. Low-confidence matches wait in the review queue; renames and tag changes are shown before writing. Never touch user files without asking.
 5. **Refresh** (daily) → new albums and updated details come in. A custom album with the same artist, title and type as a newly listed one becomes that album and keeps its files, downloads, monitoring and uploaded cover. A custom artist is linked by hand, from its Edit dialog: its albums move to the official artist, and those with the same title, type and year become one.
@@ -302,7 +305,7 @@ zuppa/
     mcp.rs rest.rs # MCP server; REST API running the same tools
     api/           # Lidarr's API, for Prowlarr and other Lidarr programs
     jobs.rs watch.rs version.rs    # job queue, file watcher, update check
-    sources/       # torznab, qbittorrent, slskd
+    sources/       # torznab, qbittorrent, slskd, ytdlp
     metadata/      # skyhook, musicbrainz, acoustid
     similar/       # sources of similar artists: deezer
     notify/        # ntfy, Discord, email, webhook, media servers
