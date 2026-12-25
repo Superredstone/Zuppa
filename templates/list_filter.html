@@ -1,9 +1,9 @@
-{# Text, chip and type filter (several types at once: items with any of them) for the page's `.filter-item`s (data-text, data-cats, data-types; the last two "|"-separated). Needs `noun`, `chips`, `types`, `type_noun` ("types" or "tags"), `total` and a #no-match. #}
+{# Text (albums only: the search in the top bar finds artists), chip and type filter (several types at once: items with any of them) for the page's `.filter-item`s (data-text, data-cats, data-types; the last two "|"-separated). Needs `noun`, `chips`, `types`, `type_noun` ("types" or "tags"), `total` and a #no-match. #}
 <div class="is-flex is-flex-wrap-wrap is-align-items-center is-gap-2">
-  <div class="control has-icons-left">
+  {% if noun == "albums" %}<div class="control has-icons-left">
     <input class="input is-small" type="search" id="list-filter" placeholder="Filter {{ noun }}" aria-label="Filter {{ noun }}" autocomplete="off">
     <span class="icon is-small is-left"><i class="fas fa-filter"></i></span>
-  </div>
+  </div>{% endif %}
   {# One type filters nothing out, but one tag does. #}
   {% if types.len() > 1 || (type_noun == "tags" && !types.is_empty()) %}
   <div class="dropdown combo" id="list-types" data-all="All {{ type_noun }}">
@@ -32,13 +32,14 @@
     // A saved chip or type may be gone, e.g. after the last missing album stopped being monitored.
     if (!chips.some(c => c.dataset.cat === f.cat)) f.cat = "";
     f.types = f.types.filter(t => boxes.some(b => b.value === t));
-    input.value = f.q;
+    // Without the box, text saved earlier would hide items for good.
+    if (input) input.value = f.q; else f.q = "";
     boxes.forEach(b => b.checked = f.types.includes(b.value));
     const apply = () => {
       const q = f.q.trim().toLowerCase();
       let any = false;
       document.querySelectorAll(".filter-item").forEach(i => {
-        const ok = i.dataset.text.includes(q) && (!f.cat || i.dataset.cats.split("|").includes(f.cat))
+        const ok = (!q || i.dataset.text.includes(q)) && (!f.cat || i.dataset.cats.split("|").includes(f.cat))
           && (!f.types.length || i.dataset.types.split("|").some(t => f.types.includes(t)));
         i.classList.toggle("is-hidden", !ok);
         any ||= ok;
@@ -53,7 +54,7 @@
       });
       try { sessionStorage.setItem(key, JSON.stringify(f)); } catch (e) {}
     };
-    input.addEventListener("input", () => { f.q = input.value; apply(); });
+    input?.addEventListener("input", () => { f.q = input.value; apply(); });
     picker?.addEventListener("change", () => { f.types = boxes.filter(b => b.checked).map(b => b.value); apply(); });
     const open = on => {
       if (!picker) return;
