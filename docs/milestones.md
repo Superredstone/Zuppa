@@ -20,5 +20,11 @@
 - [x] **MCP server:** AI assistants can read the library, add official artists and albums, set monitoring, search for albums, pick releases, retry and import downloads, take over external torrents, settle the review queue, pick covers and artist photos, and add, edit, link and remove custom items, with tokens that can expire or be read-only.
 - [x] **YouTube Music:** album search and downloads through yt-dlp, and one song or a whole album from a pasted link.
 - [x] **Retag:** tags suggested from the album's tracklist for a song, an album or the library, written only for the songs you accept.
+- [x] **REST API:** versioned, with its own keys, covering what the MCP tools do.
+- [x] **Lidarr API:** the parts of Lidarr's API other programs use, so Prowlarr and dashboards can connect to Zuppa.
+- [x] **Root folders:** any number of music folders, one per artist, with a preview before files move.
+- [x] **Metadata profiles:** which release types can be monitored, per artist.
+- [x] **Tags:** link artists to the indexers searched for them, with a color of your choice.
+- [x] **Themes:** built-in and custom colors, font, shadows and hidden menu pages.
 
 Milestones 2–4 already make Zuppa useful as a tagger/organizer without downloading.
