@@ -72,7 +72,7 @@
 <div class="mb-4">{% include "list_filter.html" %}</div>
 <div class="columns is-multiline is-mobile artist-view" data-view="cards">
   {% for a in artists %}
-  <div class="filter-item skip-offscreen column is-half-mobile is-one-third-tablet is-one-quarter-desktop is-2-widescreen" data-cats="{{ a.cats() }}" data-types="{{ a.tags.join("|") }}">
+  <div class="filter-item skip-offscreen column is-half-mobile is-one-third-tablet is-one-quarter-desktop is-2-widescreen" data-text="{{ a.name|lower }} {{ a.disambiguation|lower }}" data-cats="{{ a.cats() }}" data-types="{{ a.tags.join("|") }}">
     <div class="card is-equal">
       <div class="card-image">
         <a href="/artists/{{ a.id }}-{{ crate::library::slug(a.name) }}"><figure class="image is-square">
@@ -97,7 +97,7 @@
     <thead><tr><th class="pick is-hidden"></th><th></th><th>Name</th><th>Albums</th><th>Monitored</th></tr></thead>
     <tbody>
       {% for a in artists %}
-      <tr class="filter-item" data-cats="{{ a.cats() }}" data-types="{{ a.tags.join("|") }}">
+      <tr class="filter-item" data-text="{{ a.name|lower }} {{ a.disambiguation|lower }}" data-cats="{{ a.cats() }}" data-types="{{ a.tags.join("|") }}">
         <td class="pick is-hidden is-vcentered"><input type="checkbox" value="{{ a.id }}" aria-label="Select {{ a.name }}"></td>
         <td style="width: 48px"><figure class="image is-32x32"><img class="is-rounded" data-src="/artists/photo/{{ a.mbid }}" alt=""></figure></td>
         <td><a href="/artists/{{ a.id }}-{{ crate::library::slug(a.name) }}">{{ a.name }}</a>{% if !a.disambiguation.is_empty() %} <span class="is-size-7 has-text-grey">({{ a.disambiguation }})</span>{% endif %}</td>
