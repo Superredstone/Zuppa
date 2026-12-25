@@ -28,7 +28,10 @@
     .skip-offscreen { content-visibility: auto; contain-intrinsic-size: auto 22rem; } /* long card grids: the browser skips cards far from view; 22rem is a guess until a card is first shown */
     .one-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .combo .dropdown-menu { width: 100%; } .combo .dropdown-content { max-height: 18rem; overflow: hidden auto; } .combo .dropdown-item { white-space: normal; } .combo .dropdown-item[data-id] { cursor: pointer; } /* review album picker */
-    .nav-search { width: 26rem; min-width: 0; flex-shrink: 1; } .nav-search .dropdown-menu { width: 100%; } .nav-search .dropdown-content { max-height: 70vh; overflow: hidden auto; } .nav-search .dropdown-item { white-space: normal; } .navbar-burger { flex-shrink: 0; } /* top bar search: gives way to the logo and menu button on phones */
+    .nav-search { flex: 1 1 0; min-width: 0; } .nav-search .dropdown-menu { width: 100%; } .nav-search .dropdown-content { max-height: 70vh; overflow: hidden auto; } .nav-search .dropdown-item { white-space: normal; } .navbar-burger { flex-shrink: 0; } /* top bar search: gives way to the logo and menu button on phones */
+    /* the search starts at the sidebar's border (13rem + 1px) */
+    @media (min-width: 769px) { .nav-home { width: calc(13rem + 1px); } .nav-search { padding-inline-start: 0; } }
+    @media (min-width: 1024px) { .navbar-brand { flex: 1 1 0; min-width: 0; } .navbar-menu { flex-grow: 0; } }
     .dropzone { border: 2px dashed var(--bulma-border); border-radius: var(--bulma-radius-large); } .dropzone.is-over { border-color: var(--bulma-primary); background-color: var(--bulma-scheme-main-bis); } /* upload page */
     /* selecting artists: round check badges, over the photo on cards; the selected ones stand out */
     .pick input { appearance: none; display: grid; place-content: center; width: 1.75rem; height: 1.75rem; margin: 0; border: 2px solid var(--bulma-border); border-radius: 50%; background-color: var(--bulma-scheme-main); cursor: pointer; }
@@ -60,7 +63,7 @@
   {% if let Some(u) = user %}
   <nav class="navbar is-primary" aria-label="Main navigation">
     <div class="navbar-brand">
-      <a class="navbar-item is-size-5 has-text-weight-bold py-0" href="/" aria-label="Zuppa home"><img src="/static/zuppa.svg" alt="" width="48" height="48" class="mr-2" style="max-height:none"><span class="is-hidden-mobile">Zuppa</span></a>
+      <a class="navbar-item nav-home is-size-5 has-text-weight-bold py-0" href="/" aria-label="Zuppa home"><img src="/static/zuppa.svg" alt="" width="48" height="48" class="mr-2" style="max-height:none"><span class="is-hidden-mobile">Zuppa</span></a>
       <form class="navbar-item nav-search" method="get" action="/artists" role="search">
         <div class="control has-icons-left dropdown is-flex-grow-1" id="nav-search">
           <input class="input" type="text" name="q" id="nav-q" placeholder="Search or add music" title="Press / to search" aria-label="Search your library or add music" required autocomplete="off" enterkeyhint="search"
