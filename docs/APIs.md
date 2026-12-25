@@ -857,7 +857,7 @@ GET /api/zuppa/v1/logs?level=warn
 
 # MCP server
 
-`POST /mcp` speaks the [Model Context Protocol](https://modelcontextprotocol.io) (Streamable HTTP, JSON responses, no event stream) with `Authorization: Bearer <MCP token>`. It offers the same actions as the REST API, as tools. Setup and the list of tools are in the [README](../README.md#-mcp).
+`POST /mcp` speaks the [Model Context Protocol](https://modelcontextprotocol.io) (Streamable HTTP, JSON responses, no event stream) with `Authorization: Bearer <MCP token>`. It offers the same actions as the REST API, as tools. Setup and the list of tools are in [mcp.md](mcp.md).
 
 MCP tokens have the same expiry and read-only options as API keys. The REST version rules don't apply here: assistants read the current list of tools each time they connect.
 
