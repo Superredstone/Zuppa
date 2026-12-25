@@ -1,0 +1,10 @@
+{% if failed %}
+<div class="notification is-danger" role="alert">
+  <p class="mb-3">Couldn't load the release notes from GitHub.</p>
+  <button type="button" class="button is-small" hx-get="/changelog" hx-target="#changelog-notes" hx-indicator="#changelog-loading" hx-disabled-elt="this"><span class="icon"><i class="fas fa-rotate"></i></span><span>Try again</span></button>
+</div>
+{% else if let Some(n) = notes %}
+<div class="content">{{ n|safe }}</div>
+{% else %}
+<p class="has-text-grey">No release notes on GitHub for this version yet.</p>
+{% endif %}

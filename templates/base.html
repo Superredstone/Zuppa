@@ -86,7 +86,7 @@
           {% if behind > 0 %}
           <a class="tag is-warning" href="https://github.com/Superredstone/Zuppa/{{ crate::version::updates_page() }}" target="_blank" rel="noopener" title="A newer build is on GitHub"><span class="icon"><i class="fas fa-circle-up"></i></span><span>Update available</span></a>
           {% endif %}
-          <span class="tag is-link ml-2" title="Running build">{{ crate::version::label() }}</span>
+          <button type="button" class="button is-small is-link ml-2" title="Running build: show what's new" data-modal="changelog" hx-get="/changelog" hx-target="#changelog-notes" hx-indicator="#changelog-loading">{{ crate::version::label() }}</button>
         </div>
         <div class="navbar-item">
           <div class="buttons">
@@ -99,6 +99,20 @@
       </div>
     </div>
   </nav>
+  <div id="changelog" class="modal" role="dialog" aria-modal="true" aria-labelledby="changelog-title">
+    <div class="modal-background"></div>
+    <div class="modal-card">
+      <header class="modal-card-head"><p class="modal-card-title" id="changelog-title">What's new in v{{ env!("CARGO_PKG_VERSION") }}</p><button type="button" class="delete" aria-label="Close"></button></header>
+      <section class="modal-card-body">
+        <progress id="changelog-loading" class="progress is-small is-primary htmx-indicator" aria-label="Loading"></progress>
+        <div id="changelog-notes" aria-live="polite"></div>
+      </section>
+      <footer class="modal-card-foot buttons is-justify-content-flex-end">
+        <a class="button" href="https://github.com/Superredstone/Zuppa/releases" target="_blank" rel="noopener"><span class="icon"><i class="fas fa-up-right-from-square"></i></span><span>All releases</span></a>
+        <button type="button" class="button" data-close>Close</button>
+      </footer>
+    </div>
+  </div>
   <div class="columns is-gapless mb-0">
     <aside class="column is-narrow is-hidden-mobile app-sidebar">
       <div class="menu p-4">

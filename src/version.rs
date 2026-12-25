@@ -1,5 +1,8 @@
 //! Build shown in the navbar, and whether a newer one is published.
+use crate::{AppError, AppState, auth::User};
 use anyhow::Context;
+use askama::Template;
+use axum::{Router, response::Response, routing::get};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
@@ -30,11 +33,52 @@ pub fn behind() -> u32 {
     if ENABLED.load(Ordering::Relaxed) { BEHIND.load(Ordering::Relaxed) } else { 0 }
 }
 
+pub fn routes() -> Router<AppState> {
+    Router::new().route("/changelog", get(changelog))
+}
+
+#[derive(Template)]
+#[template(path = "changelog.html")]
+struct Changelog {
+    /// GitHub's rendered, sanitized HTML; `None` without a release or notes.
+    notes: Option<String>,
+    failed: bool,
+}
+
+/// Release notes of the running version, for the dialog behind the navbar's version.
+async fn changelog(_: User) -> Result<Response, AppError> {
+    let (notes, failed) = match release_notes().await {
+        Ok(notes) => (notes, false),
+        Err(e) => {
+            tracing::warn!("loading the changelog failed: {e:#}");
+            (None, true)
+        }
+    };
+    crate::render(&Changelog { notes, failed })
+}
+
+async fn release_notes() -> anyhow::Result<Option<String>> {
+    let url = concat!("https://api.github.com/repos/Superredstone/Zuppa/releases/tags/v", env!("CARGO_PKG_VERSION"));
+    // This media type adds `body_html`, so no Markdown parser is needed.
+    let res = http().get(url).header("Accept", "application/vnd.github.html+json").send().await?;
+    if res.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    Ok(notes(&res.error_for_status()?.json().await?))
+}
+
+fn notes(release: &Value) -> Option<String> {
+    release["body_html"].as_str().filter(|b| !b.trim().is_empty()).map(String::from)
+}
+
+fn http() -> reqwest::Client {
+    reqwest::Client::builder().user_agent(concat!("Zuppa/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(20)).build().expect("http client")
+}
+
 pub fn start(db: sqlx::PgPool) {
     let Some(commit) = COMMIT.filter(|c| c.len() >= 7) else { return };
     tokio::spawn(async move {
-        let http =
-            reqwest::Client::builder().user_agent(concat!("Zuppa/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(20)).build().expect("http client");
+        let http = http();
         let mut last: Option<std::time::Instant> = None;
         // Wakes every minute so turning checks back on takes effect soon; fetches at most every 6h.
         loop {
@@ -112,5 +156,15 @@ mod tests {
         assert_eq!(outdated(&config, "abc").unwrap(), 0);
         assert_eq!(outdated(&config, "def").unwrap(), 1);
         assert!(outdated(&serde_json::json!({"config": {}}), "abc").is_err());
+    }
+
+    #[test]
+    fn changelog_shows_notes_or_says_why_not() {
+        let page = |notes, failed| Changelog { notes, failed }.render().unwrap();
+        assert!(page(notes(&serde_json::json!({"body_html": "<p>New</p>"})), false).contains("<p>New</p>"));
+        for empty in [serde_json::json!({"body_html": ""}), serde_json::json!({"body_html": null})] {
+            assert!(page(notes(&empty), false).contains("No release notes"));
+        }
+        assert!(page(None, true).contains("Try again"));
     }
 }

@@ -122,6 +122,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(wanted::routes())
         .merge(calendar::routes())
         .merge(suggestions::routes())
+        .merge(version::routes())
         .merge(mcp::routes())
         .merge(api::routes(state.clone()))
         .merge(rest::routes())
