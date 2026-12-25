@@ -22,7 +22,7 @@ Find music, download it through torrents (qBittorrent), Soulseek (slskd) or YouT
 
 - 🎤 **Artists** from SkyHook (Lidarr's metadata server) or MusicBrainz, with per-album monitoring
 - ➕ **Custom artists, albums, singles and songs** for releases MusicBrainz doesn't list yet; an album becomes the official one once it does, and you can link an artist to its official entry
-- 🔎 **Search** any number of Torznab indexers (Prowlarr/Jackett, each Prowlarr with its own picked sources) and Soulseek via slskd, and YouTube Music via yt-dlp
+- 🔎 **Search** any number of Torznab indexers (Prowlarr/Jackett, each Prowlarr with its own picked sources), Soulseek via slskd and YouTube Music via yt-dlp
 - ⬇️ **Download** through any number of clients (qBittorrent, slskd, yt-dlp), with a live Downloads page
 - 🧬 **Auto-import**: match by tags → rename → hardlink (keeps seeding) → fix album tags, with cover art saved in the album folder
 - 🆔 **AcoustID fingerprints** identify library files with bad or missing tags
@@ -81,7 +81,19 @@ Torrents go to the first enabled qBittorrent that accepts them, Soulseek results
 
 Torrents you added to qBittorrent yourself can be imported too: **Downloads → Import from qBittorrent**, pick the torrent, then the album (its artist must already be in Zuppa).
 
-To download from YouTube Music, add a **yt-dlp** client under Download clients (it needs no address or login). Albums then show up in searches as AAC (about 128 kbps); automatic search only picks them for artists whose quality profile allows AAC. **Add from link** on an album's page downloads one song or a whole album from a link; a single song joins the album's other files. YouTube's changes regularly break yt-dlp, which a newer Zuppa image fixes, and YouTube sometimes blocks servers or heavy use. Check that its terms and your local law allow downloading.
+### YouTube Music
+
+Add a **yt-dlp (YouTube Music)** client under **Settings > Download clients**; it needs no address or login, and Zuppa's image has everything it uses. Then, on an album's page:
+
+- **Search** lists matching YouTube Music albums, as AAC (about 128 kbps).
+- **Add from link** downloads one song or a whole album from a pasted YouTube or YouTube Music link. You see what the link is before it downloads. A song joins the album's other files; if the album already has that song, or a whole album would replace files, it waits for you on the Downloads page.
+
+Automatic search only picks YouTube for artists whose quality profile allows AAC, which the default profile doesn't. Downloads run one at a time.
+
+> [!NOTE]
+> Changes at YouTube regularly break yt-dlp; a newer Zuppa image fixes that. YouTube also sometimes blocks servers or heavy use. Check that its terms and your local law allow downloading.
+
+### Uploads
 
 Music on your own device goes in through **Upload**: drop songs or whole album folders, check the album suggested for each group, and add them. If the album already has files, you choose between adding to them and replacing them, which waits for your confirmation on the Downloads page. Behind a reverse proxy, raise its upload limit (nginx: `client_max_body_size`), as it applies to each song, and set `TRUST_PROXY=true` in Zuppa's environment so the addresses it shows start with `https://` (the proxy must send `X-Forwarded-Proto` and pass on the `Host` header).
 
@@ -155,7 +167,7 @@ Wanted albums and the review queue are not tables: they are queries over monitor
 
 ## 🖥️ UI pages (htmx partials)
 
-Home · Artists · Artist detail (album monitor toggles) · Album detail (tracklist, search) · Wanted (missing, upgrades, incomplete) · Calendar · Suggestions (similar artists) · Library · **Review queue** · Rename · Retag · Downloads (live status via `hx-trigger="every 3s"`) · Settings (paths, rename template, download clients, indexers, formats, quality profiles, notifications, media servers, API keys, MCP access) · Logs.
+Home · Artists · Artist detail (album monitor toggles) · Album detail (tracklist, search, add from link) · Wanted (missing, upgrades, incomplete) · Calendar · Suggestions (similar artists) · Library · **Review queue** · Rename · Retag · Downloads (live status via `hx-trigger="every 3s"`) · Settings (paths, rename template, download clients, indexers, formats, quality profiles, notifications, media servers, API keys, MCP access) · Logs.
 
 ## 🔌 API
 
@@ -298,6 +310,7 @@ zuppa/
     custom.rs      # artists, albums and songs added by hand
     downloads.rs   # automatic search, download polling, import
     external.rs    # import torrents added to qBittorrent outside Zuppa
+    from_link.rs   # one song or an album from a YouTube link
     upload.rs      # music uploaded from the browser
     tags.rs        # tags of artists and indexers
     theme.rs themes/  # appearance settings, built-in themes
@@ -312,7 +325,7 @@ zuppa/
   templates/       # askama pages and htmx partials
   static/          # vendored htmx, Bulma, Font Awesome (no CDNs)
   docs/            # API reference
-  Dockerfile       # multi-stage: rust:slim build → debian:slim + chromaprint-tools
+  Dockerfile       # multi-stage: rust:slim build → debian:slim + chromaprint-tools, yt-dlp
   docker-compose.yml  # zuppa, postgres, (qbittorrent, slskd, prowlarr for dev)
 ```
 
@@ -350,6 +363,7 @@ Pick or make a theme under **Settings > Appearance**. Your own themes are JSON f
 - [x] **Release calendar:** monitored albums by month, plus an iCal feed.
 - [x] **Suggestions:** artists similar to the monitored ones, those most of them point to first; new sources plug in as one file.
 - [x] **MCP server:** AI assistants can read the library, add official artists and albums, set monitoring, search for albums, pick releases, retry and import downloads, take over external torrents, settle the review queue, pick covers and artist photos, and add, edit, link and remove custom items, with tokens that can expire or be read-only.
+- [x] **YouTube Music:** album search and downloads through yt-dlp, and one song or a whole album from a pasted link.
 - [x] **Retag:** tags suggested from the album's tracklist for a song, an album or the library, written only for the songs you accept.
 
 Milestones 2–4 already make Zuppa useful as a tagger/organizer without downloading.
@@ -357,7 +371,7 @@ Milestones 2–4 already make Zuppa useful as a tagger/organizer without downloa
 ## 📝 Notes
 
 > [!NOTE]
-> Torrent fetching legal risk is the user's responsibility.
+> The legal risk of downloading music is the user's responsibility.
 
 ## 🧠 AI disclosure
 
