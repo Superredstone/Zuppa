@@ -91,7 +91,7 @@ function findArtist(link) {
   const form = document.getElementById('add-artist-search');
   artistTag = form.elements.q.value = link.dataset.tag;
   document.getElementById('add-artist-results').replaceChildren();
-  document.getElementById('add-artist').classList.add('is-active');
+  openModal(document.getElementById('add-artist'), link);
   form.elements.q.focus();
   if (artistTag) form.requestSubmit();
   return false;

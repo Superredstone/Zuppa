@@ -1,9 +1,9 @@
 <div class="modal is-active" id="link-modal" role="dialog" aria-modal="true" aria-labelledby="link-title">
-  <div class="modal-background" onclick="this.parentNode.remove()"></div>
+  <div class="modal-background"></div>
   <div class="modal-card">
     <header class="modal-card-head">
       <p class="modal-card-title" id="link-title">Add from link</p>
-      <button type="button" class="delete" aria-label="Close" onclick="document.getElementById('link-modal').remove()"></button>
+      <button type="button" class="delete" aria-label="Close"></button>
     </header>
     <section class="modal-card-body">
       {% if ready %}

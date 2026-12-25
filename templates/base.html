@@ -170,10 +170,10 @@
   {% block content %}{% endblock %}
   {% if user.is_some() %}</div></main></div>{% else %}</div></div></section>{% endif %}
   <div class="toasts" id="toasts" aria-live="polite"></div>
-  <div class="modal" id="confirm-modal">
+  <div class="modal" id="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-text">
     <div class="modal-background"></div>
     <div class="modal-card">
-      <header class="modal-card-head"><p class="modal-card-title">Are you sure?</p><button class="delete" aria-label="Close"></button></header>
+      <header class="modal-card-head"><p class="modal-card-title" id="confirm-title">Are you sure?</p><button class="delete" aria-label="Close"></button></header>
       <section class="modal-card-body"><p id="confirm-text"></p></section>
       <footer class="modal-card-foot buttons is-justify-content-flex-end">
         <button type="button" class="button" data-close>Cancel</button>
@@ -244,35 +244,82 @@
       a.setAttribute("aria-current", "page");
       if (a.closest("#settings-nav")) document.getElementById("settings-current").innerHTML = a.innerHTML;
     });
-    document.querySelectorAll("[data-modal]").forEach(b => b.addEventListener("click", () => document.getElementById(b.dataset.modal).classList.add("is-active")));
+    // Dialogs: scripts open and close them with openModal and closeModal, which also move the keyboard focus.
+    const topModal = () => [...document.querySelectorAll(".modal.is-active")].at(-1);
+    const usable = e => e.isConnected && !e.matches(":disabled") && e.checkVisibility({ visibilityProperty: true });
+    const tabStops = box => [...box.querySelectorAll("a[href], button, input, select, textarea, summary, [tabindex]")].filter(e => e.tabIndex >= 0 && usable(e));
+    function openModal(m, opener = document.activeElement) {
+      // Where the focus goes back to: the opener, else what is left around it, else the same for the dialog it was in.
+      m.returnTo = [];
+      for (let e = opener; e && e !== document.body; e = e.parentElement) {
+        m.returnTo.push(e);
+        if (e.matches(".modal")) { m.returnTo.push(...e.returnTo || []); break; }
+      }
+      m.classList.add("is-active");
+      m.tabIndex = -1; // a click on its text keeps the focus inside
+      const stops = tabStops(m);
+      (stops.find(e => e.autofocus) || stops.find(e => !e.closest(".modal-card-head")) || stops[0] || m).focus();
+    }
+    document.querySelectorAll("[data-modal]").forEach(b => b.addEventListener("click", () => openModal(document.getElementById(b.dataset.modal), b)));
     // A modal the server opened from the URL (?edit=3) drops that query when closed, so a reload doesn't reopen it (like its Cancel link).
     const openedByUrl = location.search ? [...document.querySelectorAll(".modal.is-active")] : [];
     function closeModal(m) {
       m.classList.remove("is-active");
       if (openedByUrl.includes(m)) history.replaceState(null, "", location.pathname);
+      // The button that closed it may have opened another one, which has the focus now.
+      if (document.activeElement !== document.body && !m.contains(document.activeElement)) return;
+      const back = m.returnTo?.find(usable);
+      if (!back) return document.activeElement.blur();
+      if (back.tabIndex < 0) back.tabIndex = -1;
+      back.focus({ preventScroll: true });
     }
-    document.querySelectorAll(".modal-background, .modal .delete, .modal [data-close]").forEach(b => b.addEventListener("click", () => closeModal(b.closest(".modal"))));
+    // On the document, so it also works for dialogs htmx loads.
+    document.addEventListener("click", e => {
+      const m = e.target.closest(".modal-background, .modal-card-head .delete, .modal [data-close]")?.closest(".modal");
+      if (m) closeModal(m);
+    });
+    document.querySelectorAll(".modal.is-active").forEach(m => openModal(m));
+    // Not afterSwap: until it settles, a dialog that replaces a closed one with its id has the old one's class.
+    document.addEventListener("htmx:afterSettle", e => {
+      // A dialog that arrives already open, else one whose focused control was swapped away.
+      const m = topModal();
+      if (m && !m.returnTo) openModal(m, e.detail.requestConfig?.elt);
+      else if (m && !m.contains(document.activeElement)) m.focus();
+    });
+    document.addEventListener("focusin", e => {
+      const m = topModal();
+      if (m && !m.contains(e.target)) m.focus();
+    });
+    document.addEventListener("keydown", e => {
+      const m = topModal();
+      if (e.key !== "Tab" || !m) return;
+      const stops = tabStops(m), at = document.activeElement;
+      const edge = !m.contains(at) || (e.shiftKey ? at === m || at === stops[0] : at === stops.at(-1));
+      if (!edge && stops.length) return;
+      e.preventDefault();
+      (stops.at(e.shiftKey ? -1 : 0) || m).focus();
+    });
     // One dialog for every confirmation: forms with data-confirm and htmx hx-confirm.
     let confirmed = null;
-    function askConfirm(text, ok) {
+    function askConfirm(text, opener, ok) {
       document.getElementById("confirm-text").textContent = text;
       confirmed = ok;
-      document.getElementById("confirm-modal").classList.add("is-active");
+      openModal(document.getElementById("confirm-modal"), opener);
     }
     document.getElementById("confirm-ok").addEventListener("click", () => {
-      document.getElementById("confirm-modal").classList.remove("is-active");
+      closeModal(document.getElementById("confirm-modal"));
       if (confirmed) confirmed();
     });
     document.addEventListener("submit", e => {
       const f = e.target;
       if (!f.dataset.confirm) return;
       e.preventDefault();
-      askConfirm(f.dataset.confirm, () => f.submit());
+      askConfirm(f.dataset.confirm, e.submitter || f, () => f.submit());
     });
     document.addEventListener("htmx:confirm", e => {
       if (!e.detail.question) return;
       e.preventDefault();
-      askConfirm(e.detail.question, () => e.detail.issueRequest(true));
+      askConfirm(e.detail.question, e.detail.triggeringEvent?.submitter || e.detail.elt, () => e.detail.issueRequest(true));
     });
     // Action feedback as toasts: <template data-toast="success|danger"> in a page, and failed htmx requests.
     function toast(level, text) {
@@ -325,7 +372,7 @@
     });
     document.addEventListener("htmx:responseError", e => toast("danger", e.detail.xhr.responseText || "Request failed (" + e.detail.xhr.status + ")."));
     document.addEventListener("htmx:sendError", () => toast("danger", "Can't reach Zuppa. Check that it's running."));
-    document.addEventListener("keydown", e => { if (e.key === "Escape") document.querySelectorAll(".modal.is-active").forEach(closeModal); });
+    document.addEventListener("keydown", e => { const m = topModal(); if (e.key === "Escape" && m) closeModal(m); });
   </script>
 </body>
 </html>

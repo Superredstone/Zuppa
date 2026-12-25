@@ -1,8 +1,8 @@
 {# Add (id 0) or edit dialog of a root folder, loaded into #root-slot. #}
 <div class="modal is-active" id="root-folder" role="dialog" aria-modal="true" aria-labelledby="root-title">
-  <div class="modal-background" onclick="document.getElementById('root-folder').remove()"></div>
+  <div class="modal-background"></div>
   <form class="modal-card" hx-post="/settings/root-folders/{{ id }}" hx-target="#root-form-error" hx-disabled-elt="find button.is-primary">
-    <header class="modal-card-head"><p class="modal-card-title" id="root-title">{% if id == 0 %}Add root folder{% else %}Edit root folder{% endif %}</p><button type="button" class="delete" aria-label="Close" onclick="document.getElementById('root-folder').remove()"></button></header>
+    <header class="modal-card-head"><p class="modal-card-title" id="root-title">{% if id == 0 %}Add root folder{% else %}Edit root folder{% endif %}</p><button type="button" class="delete" aria-label="Close"></button></header>
     <section class="modal-card-body">
       <div class="field">
         <label class="label" for="root-name">Name</label>
@@ -44,7 +44,7 @@
       <div id="root-form-error" aria-live="polite"></div>
     </section>
     <footer class="modal-card-foot buttons is-justify-content-flex-end">
-      <button type="button" class="button" onclick="document.getElementById('root-folder').remove()">Cancel</button>
+      <button type="button" class="button" data-close>Cancel</button>
       <button class="button is-primary">{% if id == 0 %}Add{% else %}Save{% endif %}</button>
     </footer>
   </form>

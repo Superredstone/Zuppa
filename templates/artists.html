@@ -122,10 +122,10 @@
   setArtistView(saved === "list" ? "list" : "cards");
 </script>
 {% endif %}
-<div class="modal" id="custom-artist">
+<div class="modal" id="custom-artist" role="dialog" aria-modal="true" aria-labelledby="custom-artist-heading">
   <div class="modal-background"></div>
   <form class="modal-card" hx-post="/artists/custom" hx-target="#custom-artist-error" hx-disabled-elt="find button.is-primary">
-    <header class="modal-card-head"><p class="modal-card-title">Add custom artist</p><button type="button" class="delete" aria-label="Close"></button></header>
+    <header class="modal-card-head"><p class="modal-card-title" id="custom-artist-heading">Add custom artist</p><button type="button" class="delete" aria-label="Close"></button></header>
     <section class="modal-card-body">
       <p class="mb-4">For an artist {{ source }} doesn't list yet. You add its albums yourself.</p>
       <div class="field">
