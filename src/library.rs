@@ -171,20 +171,26 @@ struct ArtistsSuggest {
     q: String,
     source: &'static str,
     artists: Vec<(i64, String)>,
+    albums: Vec<external::Album>,
 }
 
-/// Dropdown under the artist search: library matches first, then a link to search MusicBrainz.
+/// Dropdown under the search box in the top bar: library matches first, then links to search MusicBrainz.
 async fn suggest_artists(_: User, State(s): State<AppState>, Query(sq): Query<SearchQuery>) -> Result<Response, AppError> {
     let q = sq.q.trim().to_owned();
-    let artists = if q.is_empty() {
-        Vec::new()
-    } else {
-        sqlx::query_as("SELECT id, name FROM artists WHERE name ILIKE '%' || $1 || '%' ORDER BY sort_name LIMIT 8")
+    let (mut artists, mut albums) = (Vec::new(), Vec::new());
+    if !q.is_empty() {
+        artists = sqlx::query_as("SELECT id, name FROM artists WHERE name ILIKE '%' || $1 || '%' ORDER BY name ILIKE $1 || '%' DESC, sort_name LIMIT 5")
             .bind(q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))
             .fetch_all(&s.db)
-            .await?
-    };
-    render(ArtistsSuggest { q, artists, source: metadata::source_name(&s.db).await? })
+            .await?;
+        albums = external::every_album(&s.db).await?;
+        // The search also matches artist names: albums with the words in their title come first.
+        let title = q.to_lowercase();
+        albums.sort_by_key(|a| !a.title.to_lowercase().contains(&title));
+        albums = external::search(&q, albums);
+        albums.truncate(5);
+    }
+    render(ArtistsSuggest { q, artists, albums, source: metadata::source_name(&s.db).await? })
 }
 
 #[derive(Deserialize)]
@@ -4469,6 +4475,33 @@ mod slug_tests {
         for part in [r#"<input type="checkbox" value="jazz">"#, r#"<input type="checkbox" value="rock">"#, r#"data-types="rock""#] {
             assert!(page.contains(part), "{part}");
         }
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn suggests_library_before_musicbrainz(db: PgPool) {
+        let (artist, album) = add_album(&db, true, false, true).await;
+        sqlx::query("UPDATE artists SET name = 'Blur' WHERE id = $1").bind(artist).execute(&db).await.unwrap();
+        // Five earlier albums by Blur must not push out the one named after the search.
+        sqlx::query("INSERT INTO release_groups (mbid, artist_id, title) SELECT gen_random_uuid(), $1, 'A' || n FROM generate_series(1, 5) n")
+            .bind(artist)
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE release_groups SET title = 'The Blur' WHERE id = $1").bind(album).execute(&db).await.unwrap();
+        let suggest = async |q: &str| {
+            let query = Query(SearchQuery { q: q.into(), kind: String::new() });
+            let Ok(res) = suggest_artists(User { username: "u".into() }, State(AppState { db: db.clone() }), query).await else { panic!("no suggestions") };
+            String::from_utf8(axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap()
+        };
+        let page = suggest("blur").await;
+        let at = |part: String| page.find(&part).unwrap_or_else(|| panic!("{part} is missing: {page}"));
+        assert!(at(format!("/artists/{artist}-blur")) < at(format!("/albums/{album}-the-blur")));
+        assert!(at(format!("/albums/{album}-the-blur")) < at("/artists?q=blur".into()));
+        assert_eq!(page.matches("href=\"/albums/").count(), 5);
+        // Nothing in the library: only the two MusicBrainz links. `%` is not a wildcard.
+        assert_eq!(suggest("%").await.matches("role=\"option\"").count(), 2);
+        assert!(!suggest(" ").await.contains("option"));
     }
 
     #[sqlx::test]

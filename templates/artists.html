@@ -1,24 +1,8 @@
 {% extends "base.html" %}
 {% block title %}Artists · Zuppa{% endblock %}
 {% block content %}
-<div class="level">
-  <div class="level-left"><div class="level-item"><div>
-    <h1 class="title">Artists</h1>
-    <p class="subtitle is-6 has-text-grey">{{ artists.len() }} in your collection</p>
-  </div></div></div>
-  <div class="level-right"><div class="level-item">
-    <form method="get" action="/artists" class="field has-addons">
-      <div class="control"><div class="select"><select name="kind" aria-label="Search for">
-        <option value="artist">Artists</option>
-        <option value="album"{% if album_search %} selected{% endif %}>Albums</option>
-      </select></div></div>
-      <div class="control has-icons-left dropdown is-active"><input class="input" name="q" value="{{ q }}" placeholder="Artist or album name" aria-label="Artist or album name" required autocomplete="off"
-        hx-get="/artists/suggest" hx-trigger="input changed delay:250ms, focus" hx-target="#artist-suggest" aria-controls="artist-suggest"><span class="icon is-left"><i class="fas fa-magnifying-glass"></i></span>
-        <div class="dropdown-menu" id="artist-suggest" role="menu"></div></div>
-      <div class="control"><button class="button is-primary">Search</button></div>
-    </form>
-  </div></div>
-</div>
+<h1 class="title">Artists</h1>
+<p class="subtitle is-6 has-text-grey">{{ artists.len() }} in your collection</p>
 <div hx-get="/artists/refresh/progress" hx-trigger="load" hx-swap="outerHTML"><div id="refresh-progress"></div></div>
 
 {% if let Some(e) = error %}<div class="notification is-danger" role="alert">{{ e }}</div>{% endif %}
@@ -69,7 +53,7 @@
   <div class="hero-body has-text-centered">
     <span class="icon is-large has-text-grey mb-4"><i class="fas fa-users fa-3x"></i></span>
     <p class="title is-5">No artists yet</p>
-    <p class="subtitle is-6 has-text-grey">Search {{ source }} above to add your first one.</p>
+    <p class="subtitle is-6 has-text-grey">Type a name in the search box at the top, then pick “Search artists” to add your first one.</p>
     <button type="button" class="button is-small mb-0" data-modal="custom-artist"><span class="icon"><i class="fas fa-plus"></i></span><span>Add custom artist</span></button>
   </div>
 </section>
