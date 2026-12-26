@@ -1,0 +1,10 @@
+{# What a click on an album's Monitor button changes, on any page that has one; pieces the page lacks are ignored. #}
+{% let a = albums[clicked.to_owned()] %}{% let cats = a.cats(today) %}
+<div hx-swap-oob="innerHTML:.monitor-card-{{ a.id }}">{% let place = "card" %}{% let look = "is-ghost is-fullwidth" %}{% include "monitor_button.html" %}</div>
+<div hx-swap-oob="innerHTML:.monitor-list-{{ a.id }}">{% let place = "list" %}{% let look = "is-small is-ghost" %}{% include "monitor_button.html" %}</div>
+<div hx-swap-oob="innerHTML:.monitor-page-{{ a.id }}">{% let place = "page" %}{% let look = "is-small" %}{% include "monitor_button.html" %}</div>
+<div hx-swap-oob="innerHTML:.monitor-song-{{ a.id }}">{% let on = a.monitored %}{% let album_title = a.title.as_str() %}{% include "monitor_song.html" %}</div>
+<div hx-swap-oob="innerHTML:#artist-monitored">{% include "artist_monitored.html" %}</div>
+<div hx-swap-oob="innerHTML:#artist-monitor">{% include "artist_monitor.html" %}</div>
+<div hx-swap-oob="innerHTML:#list-chips">{% let total = albums.len() %}{% include "list_chips.html" %}</div>
+<div hx-swap-oob="innerHTML:#wanted-count">{{ wanted|safe }}</div>

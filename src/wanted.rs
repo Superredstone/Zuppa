@@ -518,8 +518,13 @@ pub(crate) async fn missing(db: &PgPool) -> Result<i64, sqlx::Error> {
 
 /// Nav badge.
 async fn count(_: User, State(s): State<AppState>) -> Result<Response, AppError> {
-    let n = missing(&s.db).await?;
-    Ok(if n > 0 { format!(r#"<span class="tag is-rounded is-warning ml-1">{n}</span>"#) } else { String::new() }.into_response())
+    Ok(badge(&s.db).await?.into_response())
+}
+
+/// The sidebar badge's HTML, empty when nothing is missing.
+pub(crate) async fn badge(db: &PgPool) -> Result<String, sqlx::Error> {
+    let n = missing(db).await?;
+    Ok(if n > 0 { format!(r#"<span class="tag is-rounded is-warning ml-1">{n}</span>"#) } else { String::new() })
 }
 
 #[derive(Template)]

@@ -1,0 +1,2 @@
+{# The line under the artist's name. #}
+{{ disambiguation }}{% if monitored > 0 || monitor_new %}{% if !disambiguation.is_empty() %}<span class="mx-2">·</span>{% endif %}<span class="has-text-success is-size-7 has-text-weight-semibold"><span class="icon is-small mr-1"><i class="fas fa-eye"></i></span>{{ monitored }} of {{ albums.len() }} monitored{% if monitor_new %}, new albums too{% endif %}</span>{% else %}&nbsp;{% endif %}

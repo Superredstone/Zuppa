@@ -1527,35 +1527,66 @@ pub(crate) async fn refresh_one(db: &PgPool, id: i64) -> anyhow::Result<Option<(
     Ok(Some((added, removed)))
 }
 
-async fn artist(user: User, State(s): State<AppState>, Path(id): Path<String>, Query(refreshed): Query<Refreshed>) -> Result<Response, AppError> {
-    let Some(id) = slug_id(&id) else { return Ok(Redirect::to("/artists").into_response()) };
-    let Some((mbid, name, custom, disambiguation, monitor_new, root_folder, quality_profile, metadata_profile)) =
-        sqlx::query_as::<_, (String, String, bool, String, bool, i64, i64, i64)>(
-            "SELECT mbid::text, name, custom, disambiguation, monitor_new, root_folder_id, coalesce(quality_profile_id, 0), metadata_profile_id
-             FROM artists WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&s.db)
-        .await?
-    else {
-        return Ok(Redirect::to("/artists").into_response());
-    };
+/// The artist's own row, for its page and `toggle_monitor`.
+#[derive(sqlx::FromRow)]
+struct ArtistInfo {
+    mbid: String,
+    name: String,
+    custom: bool,
+    disambiguation: String,
+    monitor_new: bool,
+    root_folder: i64,
+    quality_profile: i64,
+    metadata_profile: i64,
+}
+
+async fn artist_info(db: &PgPool, id: i64) -> Result<Option<ArtistInfo>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT mbid::text AS mbid, name, custom, disambiguation, monitor_new, root_folder_id AS root_folder,
+                coalesce(quality_profile_id, 0) AS quality_profile, metadata_profile_id AS metadata_profile
+         FROM artists WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await
+}
+
+/// The artist's albums and what the page works out from which of them are monitored.
+struct ArtistAlbums {
+    albums: Vec<AlbumRow>,
+    chips: Vec<Chip>,
+    today: String,
+    monitor_option: &'static str,
+    monitored: usize,
+}
+
+async fn artist_albums(db: &PgPool, id: i64) -> Result<ArtistAlbums, sqlx::Error> {
     let albums: Vec<AlbumRow> = sqlx::query_as(
         "SELECT r.id, r.mbid::text AS mbid, r.title, r.primary_type, r.secondary_types, r.first_release_date, r.monitored, r.custom, count(f.id) AS files
          FROM release_groups r LEFT JOIN files f ON f.release_group_id = r.id
          WHERE r.artist_id = $1 GROUP BY r.id ORDER BY r.first_release_date, r.title",
     )
     .bind(id)
-    .fetch_all(&s.db)
+    .fetch_all(db)
     .await?;
     let monitored: Vec<i64> = albums.iter().filter(|a| a.monitored).map(|a| a.id).collect();
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    let monitor_option = current_option(&monitored, &pickable_albums(&s.db, id).await?, &today);
+    let monitor_option = current_option(&monitored, &pickable_albums(db, id).await?, &today);
     let cats: Vec<String> = albums.iter().map(|a| a.cats(&today)).collect();
     let chips = chips(
         &[("monitored", "Monitored"), ("unmonitored", "Not monitored"), ("files", "Have files"), ("missing", "Missing")],
         cats.iter().map(String::as_str),
     );
+    Ok(ArtistAlbums { albums, chips, today, monitor_option, monitored: monitored.len() })
+}
+
+async fn artist(user: User, State(s): State<AppState>, Path(id): Path<String>, Query(refreshed): Query<Refreshed>) -> Result<Response, AppError> {
+    let Some(id) = slug_id(&id) else { return Ok(Redirect::to("/artists").into_response()) };
+    let Some(ArtistInfo { mbid, name, custom, disambiguation, monitor_new, root_folder, quality_profile, metadata_profile }) = artist_info(&s.db, id).await?
+    else {
+        return Ok(Redirect::to("/artists").into_response());
+    };
+    let ArtistAlbums { albums, chips, today, monitor_option, monitored } = artist_albums(&s.db, id).await?;
     let types: std::collections::BTreeSet<&String> =
         albums.iter().flat_map(|a| std::iter::once(&a.primary_type).chain(&a.secondary_types)).filter(|t| !t.is_empty()).collect();
     let types = types.into_iter().cloned().collect();
@@ -1580,7 +1611,7 @@ async fn artist(user: User, State(s): State<AppState>, Path(id): Path<String>, Q
         quality_profile,
         metadata_profile,
         profiles: Choices::load(&s.db).await?,
-        monitored: monitored.len(),
+        monitored,
         to_review,
         has_files,
         source: metadata::source_name(&s.db).await?,
@@ -2146,10 +2177,52 @@ async fn delete_song(_: User, State(s): State<AppState>, Path(id): Path<i64>) ->
     Ok(Redirect::to(&album.map_or("/library".into(), |a| format!("/albums/{a}"))).into_response())
 }
 
+#[derive(Template)]
+#[template(path = "monitor_changed.html")]
+struct MonitorChanged {
+    id: i64,
+    name: String,
+    disambiguation: String,
+    monitor_new: bool,
+    root_folder: i64,
+    quality_profile: i64,
+    metadata_profile: i64,
+    monitor_option: &'static str,
+    monitored: usize,
+    albums: Vec<AlbumRow>,
+    chips: Vec<Chip>,
+    today: String,
+    /// The clicked one of `albums`.
+    clicked: usize,
+    /// The sidebar's Wanted badge, as HTML.
+    wanted: String,
+}
+
+/// htmx fragment: monitors the album or stops it, and updates every part of the page that shows it.
 async fn toggle_monitor(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
+    let gone = || Ok((axum::http::StatusCode::NOT_FOUND, "This album is no longer in Zuppa.").into_response());
     let artist: Option<i64> =
         sqlx::query_scalar("UPDATE release_groups SET monitored = NOT monitored WHERE id = $1 RETURNING artist_id").bind(id).fetch_optional(&s.db).await?;
-    Ok(Redirect::to(&artist.map_or("/artists".into(), |a| format!("/artists/{a}"))).into_response())
+    let Some(artist) = artist else { return gone() };
+    let Some(info) = artist_info(&s.db, artist).await? else { return gone() };
+    let ArtistAlbums { albums, chips, today, monitor_option, monitored } = artist_albums(&s.db, artist).await?;
+    let Some(clicked) = albums.iter().position(|a| a.id == id) else { return gone() };
+    render(MonitorChanged {
+        id: artist,
+        name: info.name,
+        disambiguation: info.disambiguation,
+        monitor_new: info.monitor_new,
+        root_folder: info.root_folder,
+        quality_profile: info.quality_profile,
+        metadata_profile: info.metadata_profile,
+        monitor_option,
+        monitored,
+        albums,
+        chips,
+        today,
+        clicked,
+        wanted: crate::wanted::badge(&s.db).await?,
+    })
 }
 
 #[derive(Template)]
@@ -5403,6 +5476,34 @@ mod slug_tests {
         left.sort();
         kept.sort();
         assert_eq!(left, kept);
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn monitoring_an_album_answers_with_what_changed(db: PgPool) {
+        let (_, album) = add_album(&db, false, false, true).await;
+        sqlx::query("UPDATE release_groups SET first_release_date = '2020'").execute(&db).await.unwrap();
+        let toggle = async |id: i64| {
+            let Ok(res) = toggle_monitor(User { username: "u".into() }, State(AppState { db: db.clone() }), Path(id)).await else { panic!("failed") };
+            let status = res.status();
+            (status, String::from_utf8(axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap())
+        };
+        let badge = r#"<span class="tag is-rounded is-warning ml-1">1</span>"#;
+
+        let (_, on) = toggle(album).await;
+        for place in ["card", "list", "page"] {
+            assert!(on.contains(&format!("innerHTML:.monitor-{place}-{album}")), "{on}");
+        }
+        assert_eq!(on.matches("Stop monitoring B").count(), 3, "{on}");
+        assert_eq!(on.matches(r#"data-cats="monitored|missing""#).count(), 3, "{on}");
+        assert!(on.contains("1 of 1 monitored") && on.contains(r#"data-cat="missing""#) && on.contains(badge), "{on}");
+        assert!(on.contains(r#"<span class="tag is-success">Monitored</span>"#), "{on}");
+
+        let (_, off) = toggle(album).await;
+        assert_eq!(off.matches(r#"data-cats="unmonitored""#).count(), 3, "{off}");
+        assert!(off.contains("Monitor album") && !off.contains("of 1 monitored") && !off.contains(r#"data-cat="missing""#) && !off.contains(badge), "{off}");
+
+        assert_eq!(toggle(album + 1).await.0, axum::http::StatusCode::NOT_FOUND);
     }
 
     #[sqlx::test]

@@ -16,13 +16,7 @@
     <h1 class="title">{{ album.title }}{% if album.custom %} <span class="tag">Custom</span>{% endif %}</h1>
     <p class="subtitle is-6 has-text-grey">{{ artist }} · {{ album.first_release_date.get(..4).unwrap_or(album.first_release_date.as_str()) }} · {{ album.primary_type }}</p>
     <div class="buttons">
-      <form method="post" action="/albums/{{ album.id }}/monitor">
-        {% if album.monitored %}
-        <button class="button is-small has-text-success"><span class="icon"><i class="fas fa-eye"></i></span><span>Monitored</span></button>
-        {% else %}
-        <button class="button is-small has-text-grey"><span class="icon"><i class="fas fa-eye-slash"></i></span><span>Monitor</span></button>
-        {% endif %}
-      </form>
+      <form hx-post="/albums/{{ album.id }}/monitor" hx-swap="none" hx-sync="body:queue all" class="monitor-page-{{ album.id }}">{% let a = album %}{% let place = "page" %}{% let look = "is-small" %}{% let cats = "" %}{% include "monitor_button.html" %}</form>
       <button class="button is-small is-primary" hx-post="/albums/{{ album.id }}/find" hx-target="#search-status" hx-disabled-elt="this" hx-on::before-request="this.classList.add('is-loading')" hx-on::after-request="this.classList.remove('is-loading')"><span class="icon"><i class="fas fa-bolt"></i></span><span>Find and download</span></button>
       <button class="button is-small" hx-get="/albums/{{ album.id }}/search" hx-target="#search-results" hx-indicator="this"><span class="icon"><i class="fas fa-magnifying-glass"></i></span><span>Choose a release</span></button>
       {% if to_review > 0 %}<a class="button is-small" href="/library/review?album={{ album.id }}"><span class="icon"><i class="fas fa-list-check"></i></span><span>Review matches ({{ to_review }})</span></a>{% endif %}
