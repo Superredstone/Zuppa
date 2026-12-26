@@ -400,6 +400,14 @@
       if (e.detail.target.id !== "test-result") return;
       document.querySelectorAll("#test-result .notification.is-danger").forEach(n => { toast("danger", n.textContent.trim()); n.remove(); });
     });
+    // An answer may update more places than this page has (monitor_changed.html); htmx logs an error for each one missing.
+    document.addEventListener("htmx:beforeSwap", e => {
+      const answer = document.createElement("template");
+      answer.innerHTML = e.detail.serverResponse;
+      const missing = [...answer.content.querySelectorAll("[hx-swap-oob*=':']")].filter(p => !document.querySelector(p.getAttribute("hx-swap-oob").split(":")[1]));
+      missing.forEach(p => p.remove());
+      if (missing.length) e.detail.serverResponse = answer.innerHTML;
+    });
     document.addEventListener("htmx:responseError", e => toast("danger", e.detail.xhr.responseText || "Request failed (" + e.detail.xhr.status + ")."));
     document.addEventListener("htmx:sendError", () => toast("danger", "Can't reach Zuppa. Check that it's running."));
     document.addEventListener("keydown", e => { const m = topModal(); if (e.key === "Escape" && m) closeModal(m); });
