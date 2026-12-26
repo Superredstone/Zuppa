@@ -38,7 +38,7 @@
           {% if !album.custom %}<a class="dropdown-item" href="https://musicbrainz.org/release-group/{{ album.mbid }}"><span class="icon"><i class="fas fa-up-right-from-square"></i></span><span>MusicBrainz</span></a>{% endif %}
           {% if deletable > 0 || album.custom %}<hr class="dropdown-divider">{% endif %}
           {% if deletable > 0 %}<button class="dropdown-item has-text-danger" data-action="/albums/{{ album.id }}/delete" data-name="{{ deletable }} files of {{ album.title }}{% if to_review > 0 %} (not the {{ to_review }} waiting for review){% endif %}" onclick="askDelete(this)"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete files</span></button>{% endif %}
-          {% if album.custom %}<form method="post" action="/albums/{{ album.id }}/remove" data-confirm="Remove {{ album.title }}? Files stay on disk. A download in progress will not be imported."><button class="dropdown-item has-text-danger"><span class="icon"><i class="fas fa-trash"></i></span><span>Remove</span></button></form>{% endif %}
+          {% if album.custom %}<form method="post" action="/albums/{{ album.id }}/remove" data-confirm-ok="Remove album" data-confirm="Remove {{ album.title }}? Files stay on disk. A download in progress will not be imported."><button class="dropdown-item has-text-danger"><span class="icon"><i class="fas fa-trash"></i></span><span>Remove</span></button></form>{% endif %}
         </div></div>
       </div>
     </div>
@@ -79,7 +79,7 @@
         <td></td><td><div class="buttons are-small is-flex-wrap-nowrap">
         {% endif %}
         {% if let Some(c) = self.custom_song(t) %}<button type="button" class="button" title="Edit song" aria-label="Edit {{ c.title }}" data-modal="custom-song" data-title="Edit song" data-action="/albums/{{ album.id }}/songs/{{ c.disc }}/{{ c.position }}/edit" data-name="{{ c.title }}" data-disc="{{ c.disc }}" data-position="{{ c.position }}" data-length="{{ c.length() }}" onclick="askSong(this)"><span class="icon"><i class="fas fa-pen"></i></span></button>
-        <form method="post" action="/albums/{{ album.id }}/songs/{{ c.disc }}/{{ c.position }}/remove" data-confirm="Remove {{ c.title }} from the tracklist? Its file stays on disk."><button class="button" title="Remove from tracklist" aria-label="Remove {{ c.title }} from tracklist"><span class="icon"><i class="fas fa-xmark"></i></span></button></form>{% endif %}
+        <form method="post" action="/albums/{{ album.id }}/songs/{{ c.disc }}/{{ c.position }}/remove" data-confirm-ok="Remove song" data-confirm="Remove {{ c.title }} from the tracklist? Its file stays on disk."><button class="button" title="Remove from tracklist" aria-label="Remove {{ c.title }} from tracklist"><span class="icon"><i class="fas fa-xmark"></i></span></button></form>{% endif %}
         </div></td>
       </tr>
       {% endfor %}

@@ -323,9 +323,14 @@
       (stops.at(e.shiftKey ? -1 : 0) || m).focus();
     });
     // One dialog for every confirmation: forms with data-confirm and htmx hx-confirm.
+    // data-confirm-ok next to it names the button, which is red unless data-confirm-safe is there too.
     let confirmed = null;
-    function askConfirm(text, opener, ok) {
+    function askConfirm(text, from, opener, ok) {
       document.getElementById("confirm-text").textContent = text;
+      const b = document.getElementById("confirm-ok"), safe = "confirmSafe" in from.dataset;
+      b.textContent = from.dataset.confirmOk;
+      b.classList.toggle("is-danger", !safe);
+      b.classList.toggle("is-primary", safe);
       confirmed = ok;
       openModal(document.getElementById("confirm-modal"), opener);
     }
@@ -337,12 +342,12 @@
       const f = e.target;
       if (!f.dataset.confirm) return;
       e.preventDefault();
-      askConfirm(f.dataset.confirm, e.submitter || f, () => f.submit());
+      askConfirm(f.dataset.confirm, f, e.submitter || f, () => f.submit());
     });
     document.addEventListener("htmx:confirm", e => {
       if (!e.detail.question) return;
       e.preventDefault();
-      askConfirm(e.detail.question, e.detail.triggeringEvent?.submitter || e.detail.elt, () => e.detail.issueRequest(true));
+      askConfirm(e.detail.question, e.detail.elt, e.detail.triggeringEvent?.submitter || e.detail.elt, () => e.detail.issueRequest(true));
     });
     // Action feedback as toasts: <template data-toast="success|danger"> in a page, and failed htmx requests.
     function toast(level, text) {

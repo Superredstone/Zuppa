@@ -16,7 +16,7 @@
         <td>
           <div class="buttons is-right">
             <a class="button is-small" href="/setup/indexers?edit={{ i.id }}"><span class="icon"><i class="fas fa-pen"></i></span><span>Edit</span></a>
-            <form method="post" action="/setup/indexers/{{ i.id }}/delete" data-confirm="Remove {{ i.name }}?"><button class="button is-small is-danger is-light"><span class="icon"><i class="fas fa-trash"></i></span><span>Remove</span></button></form>
+            <form method="post" action="/setup/indexers/{{ i.id }}/delete" data-confirm-ok="Remove indexer" data-confirm="Remove {{ i.name }}?"><button class="button is-small is-danger is-light"><span class="icon"><i class="fas fa-trash"></i></span><span>Remove</span></button></form>
           </div>
         </td>
       </tr>

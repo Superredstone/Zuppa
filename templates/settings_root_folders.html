@@ -31,7 +31,7 @@
             <button class="button is-small" hx-get="/settings/root-folders/{{ r.id }}" hx-target="#root-slot"><span class="icon"><i class="fas fa-pen"></i></span><span>Edit</span></button>
             {% if r.id != crate::library::MAIN_ROOT %}
             <button class="button is-small is-danger is-light" hx-post="/settings/root-folders/{{ r.id }}/delete" hx-target="#root-error"
-                    hx-confirm="Remove {{ r.name }}? {% if r.files > 0 %}Zuppa forgets the {{ r.files }} files in it and any matches you confirmed, so their albums can show as missing. {% endif %}The music stays on disk."><span class="icon"><i class="fas fa-trash"></i></span><span>Remove</span></button>
+                    data-confirm-ok="Remove folder" hx-confirm="Remove {{ r.name }}? {% if r.files > 0 %}Zuppa forgets the {{ r.files }} files in it and any matches you confirmed, so their albums can show as missing. {% endif %}The music stays on disk."><span class="icon"><i class="fas fa-trash"></i></span><span>Remove</span></button>
             {% endif %}
           </div>
         </td>

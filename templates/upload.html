@@ -54,7 +54,7 @@
     </div>
     <div class="buttons are-small">
       {% if u.files > 0 %}<a class="button" href="/upload/{{ u.batch }}"><span class="icon"><i class="fas fa-arrow-right"></i></span><span>Continue</span></a>{% endif %}
-      <form method="post" action="/upload/{{ u.batch }}/delete" data-confirm="Delete this upload? Its songs are not in your library yet, so you would have to upload them again.">
+      <form method="post" action="/upload/{{ u.batch }}/delete" data-confirm-ok="Delete upload" data-confirm="Delete this upload? Its songs are not in your library yet, so you would have to upload them again.">
         <button class="button is-danger is-light"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete</span></button>
       </form>
     </div>

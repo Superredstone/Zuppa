@@ -31,7 +31,7 @@
                 {% if !r.built_in %}<a class="button is-small" href="/settings/appearance/theme?id={{ r.id|urlencode }}"><span class="icon"><i class="fas fa-pen"></i></span><span>Edit</span></a>{% endif %}
                 <a class="button is-small" href="/settings/appearance/theme?id={{ r.id|urlencode }}&amp;copy=true"><span class="icon"><i class="fas fa-copy"></i></span><span>Customize</span></a>
                 {% endif %}
-                {% if !r.built_in %}<button type="button" class="button is-small is-danger is-light" name="id" value="{{ r.id }}" hx-post="/settings/appearance/delete" hx-params="id" hx-confirm="Delete {{ r.id }}? The file can't be recovered.{% if r.active %} Zuppa goes back to its own look.{% endif %}"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete</span></button>{% endif %}
+                {% if !r.built_in %}<button type="button" class="button is-small is-danger is-light" name="id" value="{{ r.id }}" hx-post="/settings/appearance/delete" hx-params="id" data-confirm-ok="Delete theme" hx-confirm="Delete {{ r.id }}? The file can't be recovered.{% if r.active %} Zuppa goes back to its own look.{% endif %}"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete</span></button>{% endif %}
               </div>
             </td>
           </tr>

@@ -14,7 +14,7 @@
   <label class="label" for="key">API key</label>
   <div class="field has-addons mb-0">
     <div class="control is-expanded"><input class="input is-family-monospace" id="key" value="{{ api_key }}" readonly onfocus="this.select()"></div>
-    <div class="control"><form method="post" action="/settings/lidarr/key" data-confirm="Make a new API key? Programs using it, Prowlarr included, stop working until you give them the new one."><button class="button"><span class="icon"><i class="fas fa-rotate"></i></span><span>New key</span></button></form></div>
+    <div class="control"><form method="post" action="/settings/lidarr/key" data-confirm-ok="Make new key" data-confirm="Make a new API key? Programs using it, Prowlarr included, stop working until you give them the new one."><button class="button"><span class="icon"><i class="fas fa-rotate"></i></span><span>New key</span></button></form></div>
   </div>
   <p class="help"><strong>This key gives full control of your library:</strong> programs that have it can add and remove artists and start downloads. They can't delete music files.</p>
 </div>

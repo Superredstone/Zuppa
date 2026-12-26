@@ -53,7 +53,7 @@
       {% if !p.is_default && p.artists + p.root_folders == 0 %}
       <div class="buttons is-right mt-4">
         <button class="button is-small is-danger is-light" hx-post="/settings/quality/{{ p.id }}/delete" hx-target="#profiles"
-                hx-confirm="Delete {{ p.name }}?"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete</span></button>
+                data-confirm-ok="Delete profile" hx-confirm="Delete {{ p.name }}?"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete</span></button>
       </div>
       {% endif %}
     </div>

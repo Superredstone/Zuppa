@@ -240,6 +240,16 @@ fn header(name: axum::http::HeaderName, value: &'static str) -> tower_http::set_
 #[cfg(test)]
 mod tests {
     #[test]
+    fn confirmations_name_their_action() {
+        for file in std::fs::read_dir("templates").unwrap() {
+            let path = file.unwrap().path();
+            let html = std::fs::read_to_string(&path).unwrap();
+            let asks = html.matches(r#"hx-confirm=""#).count() + html.matches(r#"data-confirm=""#).count();
+            assert_eq!(asks, html.matches(r#"data-confirm-ok=""#).count(), "{}: a confirmation without data-confirm-ok", path.display());
+        }
+    }
+
+    #[test]
     fn dialogs_are_accessible() {
         for file in std::fs::read_dir("templates").unwrap() {
             let path = file.unwrap().path();

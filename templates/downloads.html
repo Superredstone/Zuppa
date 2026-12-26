@@ -19,7 +19,7 @@
   <p class="mb-2"><strong>{{ u.targets.len() }}</strong> new files replace <strong>{{ u.old.len() }}</strong> current ones. Nothing in your library changes until you click Replace.</p>
   {% if u.unsure > 0 %}<p class="mb-2">Unsure matches that stay: {{ u.unsure }}. If they belong to this album, <a href="/library/review?album={{ u.album_id }}">review them</a> first, so that Replace can replace them too.</p>{% endif %}
   <div class="buttons mb-2">
-    <form method="post" action="/downloads/{{ u.id }}/replace" data-confirm="Delete the {{ u.old.len() }} current files of this album and put the {{ u.targets.len() }} new ones in their place?">
+    <form method="post" action="/downloads/{{ u.id }}/replace" data-confirm-ok="Replace files" data-confirm="Delete the {{ u.old.len() }} current files of this album and put the {{ u.targets.len() }} new ones in their place?">
       <button class="button is-success"><span class="icon"><i class="fas fa-check"></i></span><span>Replace</span></button>
     </form>
     <form method="post" action="/downloads/{{ u.id }}/discard">

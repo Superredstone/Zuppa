@@ -19,7 +19,7 @@
         <td>
           <div class="buttons is-right">
             <button type="button" class="button is-small" data-modal="edit-{{ t.id }}"><span class="icon"><i class="fas fa-pen"></i></span><span>Edit</span></button>
-            <form method="post" action="/settings/tags/{{ t.id }}/delete" data-confirm="Delete {{ t.label }}?{% if t.artists > 0 || !t.indexers.is_empty() || !t.root_folders.is_empty() %} It is taken off every artist, indexer and root folder that has it.{% endif %}{% if !t.indexers.is_empty() %} An indexer left without tags is searched for every artist.{% endif %}{% if !t.root_folders.is_empty() %} Artists added to {{ t.root_folders.join(", ") }} later no longer get it.{% endif %}"><button class="button is-small is-danger is-light"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete</span></button></form>
+            <form method="post" action="/settings/tags/{{ t.id }}/delete" data-confirm-ok="Delete tag" data-confirm="Delete {{ t.label }}?{% if t.artists > 0 || !t.indexers.is_empty() || !t.root_folders.is_empty() %} It is taken off every artist, indexer and root folder that has it.{% endif %}{% if !t.indexers.is_empty() %} An indexer left without tags is searched for every artist.{% endif %}{% if !t.root_folders.is_empty() %} Artists added to {{ t.root_folders.join(", ") }} later no longer get it.{% endif %}"><button class="button is-small is-danger is-light"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete</span></button></form>
           </div>
         </td>
       </tr>
