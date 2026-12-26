@@ -50,7 +50,9 @@
     .modal-card { box-shadow: none; border: 1px solid var(--bulma-border-weak); border-radius: var(--bulma-radius-large); }
     .modal-card-head, .modal-card-foot { background-color: var(--bulma-scheme-main); border: 0; box-shadow: none; }
     .modal-card-head { padding-bottom: 0.5rem; }
+    .modal-card-body { padding-top: 0.5rem; }
     .modal-card-foot { padding-top: 0.75rem; }
+    .progress.htmx-indicator:not(.htmx-request) { display: none; } /* htmx only makes it invisible, which leaves a gap */
     .modal-card-title { font-size: 1.25rem; font-weight: 600; }
     .modal-card.is-wide { width: 90vw; max-width: 1200px; }
     .app-sidebar { min-height: calc(100vh - 3.5rem); border-right: 1px solid var(--bulma-border-weak); }
