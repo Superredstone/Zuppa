@@ -1,0 +1,19 @@
+{% if offline %}<p class="has-text-grey mb-4">A download client can't be reached. See <a id="active-offline" href="/downloads">Downloads</a>.</p>{% endif %}
+{% if !items.is_empty() %}
+<h2 class="title is-5">Downloading now</h2>
+<div class="table-container mb-2" tabindex="-1">
+  <table class="table is-fullwidth is-hoverable">
+    <tbody>
+    {% for (t, d) in items %}
+      <tr>
+        <td><a id="active-album-{{ d.id }}" href="/albums/{{ d.album_id }}">{{ d.album }}</a> <span class="has-text-grey">by</span> <a id="active-artist-{{ d.id }}" href="/artists/{{ d.artist_id }}">{{ d.artist }}</a></td>
+        <td><span class="tag {% if t.done() %}is-success{% else if t.status() == "Error" %}is-danger{% else %}is-info{% endif %}">{{ t.status() }}</span></td>
+        <td class="is-hidden-mobile" style="width:12rem"><progress class="progress is-small {% if t.done() %}is-success{% else %}is-primary{% endif %}" value="{{ t.percent() }}" max="100" aria-label="Progress of {{ d.album }}">{{ t.percent() }}%</progress></td>
+        <td class="has-text-grey has-text-right" style="white-space:nowrap">{% if t.done() %}<span class="is-hidden-mobile">Waiting for import</span>{% else %}{{ t.percent() }}%<span class="is-hidden-mobile"> · {{ crate::downloads::human_eta(*t.eta) }}</span>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+<p class="mb-5"><a id="active-all" href="/downloads">All downloads{% if more > 0 %} ({{ more }} more){% endif %}</a></p>
+{% endif %}

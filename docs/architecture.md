@@ -60,7 +60,7 @@ Wanted albums and the review queue are not tables: they are queries over monitor
 
 ## UI pages (htmx partials)
 
-Home · Artists · Artist detail (album monitor toggles) · Album detail (tracklist, search, add from link) · Wanted (missing, upgrades, incomplete) · Calendar · Suggestions (similar artists) · Library · **Review queue** · Rename · Retag · Downloads (live status via `hx-trigger="every 3s"`) · Settings (paths, rename template, download clients, indexers, formats, quality profiles, notifications, media servers, API keys, MCP access) · Logs.
+Home (needs attention, active downloads, recent imports, upcoming releases, counters) · Artists · Artist detail (album monitor toggles) · Album detail (tracklist, search, add from link) · Wanted (missing, upgrades, incomplete) · Calendar · Suggestions (similar artists) · Library · **Review queue** · Rename · Retag · Downloads (live status via `hx-trigger="every 3s"`) · Settings (paths, rename template, download clients, indexers, formats, quality profiles, notifications, media servers, API keys, MCP access) · Logs.
 
 ## Design notes
 

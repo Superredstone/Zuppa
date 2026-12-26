@@ -504,16 +504,21 @@ async fn monitor(_: User, State(s): State<AppState>, Path(id): Path<i64>, Query(
     row(&s.db, id, None, t.name()).await
 }
 
-/// Nav badge: albums that could be searched for now.
-async fn count(_: User, State(s): State<AppState>) -> Result<Response, AppError> {
-    let n: i64 = sqlx::query_scalar(
+/// Albums that could be searched for now.
+pub(crate) async fn missing(db: &PgPool) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
         "SELECT count(*) FROM release_groups r WHERE monitored
            AND first_release_date <> '' AND first_release_date <= to_char(now(), 'YYYY-MM-DD')
            AND NOT EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id)
            AND NOT EXISTS (SELECT 1 FROM downloads d WHERE d.release_group_id = r.id AND d.state <> 'failed')",
     )
-    .fetch_one(&s.db)
-    .await?;
+    .fetch_one(db)
+    .await
+}
+
+/// Nav badge.
+async fn count(_: User, State(s): State<AppState>) -> Result<Response, AppError> {
+    let n = missing(&s.db).await?;
     Ok(if n > 0 { format!(r#"<span class="tag is-rounded is-warning ml-1">{n}</span>"#) } else { String::new() }.into_response())
 }
 
@@ -572,6 +577,22 @@ mod tests {
     }
 
     use super::*;
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn missing_skips_unreleased_and_running(db: PgPool) {
+        sqlx::raw_sql(
+            "INSERT INTO artists (id, mbid, name, sort_name) VALUES (1, gen_random_uuid(), 'A', 'A');
+             INSERT INTO release_groups (id, artist_id, mbid, title, monitored, first_release_date) VALUES
+               (1, 1, gen_random_uuid(), 'Missing', true, '2000'), (2, 1, gen_random_uuid(), 'Unreleased', true, '9000-01-01'),
+               (3, 1, gen_random_uuid(), 'Downloading', true, '2000'), (4, 1, gen_random_uuid(), 'Unmonitored', false, '2000');
+             INSERT INTO downloads (release_group_id, title) VALUES (3, 'x');",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        assert_eq!(missing(&db).await.unwrap(), 1);
+    }
 
     fn row(date: &str) -> Row {
         Row {

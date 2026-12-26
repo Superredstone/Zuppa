@@ -23,6 +23,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/downloads", get(page))
         .route("/downloads/list", get(list))
+        .route("/downloads/active", get(active))
         .route("/downloads/{id}/import", get(import_preview).post(import_anyway))
         .route("/downloads/{id}/remove", post(remove))
         .route("/downloads/{id}/retry", post(retry))
@@ -169,7 +170,7 @@ async fn replace_files(db: &PgPool, id: i64) -> anyhow::Result<()> {
     let mut tx = db.begin().await?;
     sqlx::query("DELETE FROM files WHERE path = ANY($1)").bind(&old).execute(&mut *tx).await?;
     pin(&mut *tx, &targets, rg).await?;
-    sqlx::query("UPDATE downloads SET state = 'imported', message = $2, staged = '{}' WHERE id = $1")
+    sqlx::query("UPDATE downloads SET state = 'imported', imported_at = now(), message = $2, staged = '{}' WHERE id = $1")
         .bind(id)
         .bind(format!("Upgrade replaced {} files with {}", old.len(), targets.len()))
         .execute(&mut *tx)
@@ -400,6 +401,52 @@ pub(crate) async fn tracked(db: &PgPool) -> anyhow::Result<(Vec<(Torrent, Option
         })
         .collect();
     Ok((all, rows.into_values().collect(), errors))
+}
+
+#[derive(Template)]
+#[template(path = "downloads_active.html")]
+struct ActiveDownloads {
+    items: Vec<(Torrent, DownloadRow)>,
+    /// How many more there are than `items`.
+    more: usize,
+    /// A client could not be reached.
+    offline: bool,
+}
+
+/// htmx fragment of the home page: the newest downloads that are not in the library yet.
+async fn active(_: User, State(s): State<AppState>) -> Result<Response, AppError> {
+    const MAX: usize = 5;
+    let (held, _, errors) = tracked(&s.db).await?;
+    // With no client set up there is an error too, but nothing is wrong.
+    let offline = !errors.is_empty() && !ClientRow::enabled(&s.db).await?.is_empty();
+    let mut items: Vec<_> = held.into_iter().filter_map(|(t, d)| Some((t, d.filter(|d| d.state == "downloading")?))).collect();
+    items.sort_by_key(|(_, d)| std::cmp::Reverse(d.id));
+    let more = items.len().saturating_sub(MAX);
+    items.truncate(MAX);
+    render(ActiveDownloads { items, more, offline })
+}
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct RecentImport {
+    pub(crate) id: i64,
+    pub(crate) mbid: String,
+    pub(crate) title: String,
+    pub(crate) artist_id: i64,
+    pub(crate) artist: String,
+}
+
+/// The last `max` albums that got an import, newest first, each once.
+pub(crate) async fn recent_imports(db: &PgPool, max: i64) -> Result<Vec<RecentImport>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT r.id, r.mbid::text AS mbid, r.title, a.id AS artist_id, a.name AS artist
+         FROM (SELECT release_group_id, max(imported_at) AS at FROM downloads WHERE state = 'imported' AND imported_at IS NOT NULL
+               GROUP BY release_group_id) d
+         JOIN release_groups r ON r.id = d.release_group_id JOIN artists a ON a.id = r.artist_id
+         ORDER BY d.at DESC, r.id DESC LIMIT $1",
+    )
+    .bind(max)
+    .fetch_all(db)
+    .await
 }
 
 /// The 50 newest downloads for MCP, with live progress from the clients. A filter (the page's syntax)
@@ -1132,7 +1179,12 @@ pub(crate) async fn download_failed(db: &PgPool, id: i64, why: String) -> anyhow
 /// Saves what became of a download and tells everyone who cares.
 async fn record(db: &PgPool, id: i64, state: &str, message: String) -> anyhow::Result<()> {
     tracing::info!("download {id}: {state}: {message}");
-    sqlx::query("UPDATE downloads SET state = $2, message = $3 WHERE id = $1").bind(id).bind(state).bind(&message).execute(db).await?;
+    sqlx::query("UPDATE downloads SET state = $2, message = $3, imported_at = CASE WHEN $2 = 'imported' THEN now() ELSE imported_at END WHERE id = $1")
+        .bind(id)
+        .bind(state)
+        .bind(&message)
+        .execute(db)
+        .await?;
     if state == "imported" {
         crate::jobs::enqueue_once(db, "library_scan", serde_json::Value::Null).await?;
         crate::notify::library_changed(db);
@@ -1663,6 +1715,27 @@ mod tests {
         assert_eq!(super::search_album_now(&db, rg).await.unwrap(), crate::library::NO_FIT);
         let note: Option<String> = sqlx::query_scalar("SELECT last_search_note FROM release_groups WHERE id = $1").bind(rg).fetch_one(&db).await.unwrap();
         assert_eq!(note.as_deref(), Some(crate::library::NO_FIT));
+    }
+
+    #[sqlx::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn recent_imports_list_each_album_once(db: sqlx::PgPool) {
+        sqlx::raw_sql(
+            "INSERT INTO artists (id, mbid, name, sort_name) VALUES (1, gen_random_uuid(), 'A', 'A');
+             INSERT INTO release_groups (id, artist_id, mbid, title) SELECT i, 1, gen_random_uuid(), 'Album ' || i FROM generate_series(1, 3) i;
+             INSERT INTO downloads (id, release_group_id, title, state, imported_at) VALUES
+               (1, 1, 'x', 'imported', now() - interval '3 days'), (2, 2, 'x', 'imported', now() - interval '2 days'),
+               (3, 1, 'x', 'downloading', NULL), (4, 3, 'x', 'downloading', NULL);",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let ids = |r: Vec<super::RecentImport>| r.into_iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(ids(super::recent_imports(&db, 6).await.unwrap()), [2, 1]);
+        super::record(&db, 4, "review", String::new()).await.unwrap();
+        super::record(&db, 3, "imported", String::new()).await.unwrap();
+        assert_eq!(ids(super::recent_imports(&db, 6).await.unwrap()), [1, 2]);
+        assert_eq!(ids(super::recent_imports(&db, 1).await.unwrap()), [1]);
     }
 
     /// An album grabbed, unmonitored or removed after the list was made is left out when its turn comes.
@@ -2199,7 +2272,7 @@ mod tests {
         left.sort();
         assert_eq!(left, ["1.mp3", "CD 02"]);
         assert!(!stage.exists());
-        let state: String = sqlx::query_scalar("SELECT state FROM downloads WHERE id = $1").bind(id).fetch_one(&db).await.unwrap();
+        let state: String = sqlx::query_scalar("SELECT state FROM downloads WHERE id = $1 AND imported_at IS NOT NULL").bind(id).fetch_one(&db).await.unwrap();
         let rows: Vec<String> = sqlx::query_scalar("SELECT path FROM files ORDER BY path").fetch_all(&db).await.unwrap();
         assert_eq!((state.as_str(), rows), ("imported", targets.to_vec()));
         std::fs::remove_dir_all(&root).unwrap();

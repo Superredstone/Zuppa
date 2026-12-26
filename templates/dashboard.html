@@ -4,30 +4,70 @@
 <h1 class="title">Welcome to Zuppa</h1>
 <p class="subtitle is-6 has-text-grey">Your music, organized.</p>
 
+<h2 class="title is-5 mt-5">Needs attention</h2>
+{% if todo.is_empty() %}
+<div class="notification is-success"><span class="icon"><i class="fas fa-check"></i></span> Nothing needs your attention.</div>
+{% else %}
 <div class="columns is-multiline">
-  {% for (icon, label, value, href) in tiles %}
-  <div class="column is-4-tablet is-2-desktop">
-    <a class="box has-text-centered" href="{{ href }}">
-      <span class="icon is-medium has-text-primary"><i class="fas {{ icon }} fa-lg"></i></span>
-      <p class="title is-4 mt-2">{{ value }}</p>
-      <p class="heading has-text-grey">{{ label }}</p>
+  {% for (icon, label, count, href, color) in todo %}
+  <div class="column is-6-tablet">
+    <a class="notification {{ color }} is-flex is-align-items-center" href="{{ href }}">
+      <span class="icon is-medium mr-3"><i class="fas {{ icon }} fa-lg"></i></span>
+      <span class="is-flex-grow-1">{{ label }}</span>
+      <span class="tag is-medium {{ color }}">{{ count }}</span>
     </a>
   </div>
   {% endfor %}
 </div>
+{% endif %}
 
-<h2 class="title is-5">Needs attention</h2>
-<div class="columns is-multiline">
-  {% for (icon, label, count, href, color) in todo %}
-  <div class="column is-6-tablet">
-    <a class="notification {% if *count > 0 %}{{ color }}{% endif %} is-flex is-align-items-center" href="{{ href }}">
-      <span class="icon is-medium mr-3"><i class="fas {{ icon }} fa-lg"></i></span>
-      <span class="is-flex-grow-1">{{ label }}</span>
-      {% if *count > 0 %}
-      <span class="tag is-medium {{ color }}">{{ count }}</span>
-      {% else %}
-      <span class="icon has-text-success"><i class="fas fa-check"></i></span>
-      {% endif %}
+<div id="active-downloads" hx-get="/downloads/active" hx-trigger="load, every 5s"></div>
+
+{% if !recent.is_empty() %}
+<h2 class="title is-5">Recently imported</h2>
+<div class="columns is-multiline is-mobile mb-5">
+  {% for a in recent %}
+  {% let url = format!("/albums/{}-{}", a.id, crate::library::slug(&a.title)) %}
+  <div class="column is-half-mobile is-one-third-tablet is-2-desktop">
+    <div class="card is-equal">
+      <div class="card-image">
+        <a href="{{ url }}" aria-label="{{ a.title }}"><figure class="image is-square"><img data-src="/covers/{{ a.mbid }}" alt=""></figure></a>
+      </div>
+      <div class="card-content p-3">
+        <p class="has-text-weight-semibold is-size-6 one-line" title="{{ a.title }}"><a href="{{ url }}">{{ a.title }}</a></p>
+        <p class="is-size-7 one-line" title="{{ a.artist }}"><a class="has-text-grey" href="/artists/{{ a.artist_id }}">{{ a.artist }}</a></p>
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
+{% if !upcoming.is_empty() %}
+<h2 class="title is-5">Coming soon</h2>
+<div class="table-container mb-2">
+  <table class="table is-fullwidth is-hoverable">
+    <tbody>
+    {% for i in upcoming %}
+      <tr>
+        <td class="has-text-weight-semibold" style="width:8rem">{{ i.when }}</td>
+        <td><a href="/albums/{{ i.id }}">{{ i.title }}</a> <span class="has-text-grey">by</span> <a href="/artists/{{ i.artist_id }}">{{ i.artist }}</a></td>
+        <td class="has-text-grey has-text-right" style="white-space:nowrap">{{ i.until }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+<p class="mb-5"><a href="/calendar">Full calendar</a></p>
+{% endif %}
+
+<h2 class="title is-5">Your library</h2>
+<div class="columns is-multiline is-mobile">
+  {% for (icon, label, value, href) in tiles %}
+  <div class="column is-half-mobile is-4-tablet is-2-desktop">
+    <a class="box p-3 has-text-centered" href="{{ href }}">
+      <p class="has-text-weight-semibold"><span class="icon has-text-primary"><i class="fas {{ icon }}"></i></span> {{ value }}</p>
+      <p class="is-size-7 has-text-grey">{{ label }}</p>
     </a>
   </div>
   {% endfor %}

@@ -150,8 +150,10 @@ struct Dashboard {
     imported: i64,
     /// (icon, label, value, link)
     tiles: Vec<(&'static str, &'static str, String, &'static str)>,
-    /// (icon, label, count, link, Bulma color)
+    /// What waits for the user: (icon, label, count, link, Bulma color)
     todo: Vec<(&'static str, &'static str, i64, &'static str, &'static str)>,
+    recent: Vec<downloads::RecentImport>,
+    upcoming: Vec<calendar::Item>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -159,12 +161,10 @@ struct Stats {
     artists: i64,
     albums: i64,
     monitored: i64,
-    wanted: i64,
     files: i64,
     bytes: i64,
     matched: i64,
     to_review: i64,
-    downloading: i64,
     to_check: i64,
     upgrades: i64,
     imported: i64,
@@ -175,13 +175,10 @@ async fn dashboard(user: auth::User, State(s): State<AppState>) -> Result<Respon
         "SELECT (SELECT count(*) FROM artists) AS artists,
                 (SELECT count(*) FROM release_groups) AS albums,
                 (SELECT count(*) FROM release_groups WHERE monitored) AS monitored,
-                (SELECT count(*) FROM release_groups r WHERE monitored
-                   AND NOT EXISTS (SELECT 1 FROM files f WHERE f.release_group_id = r.id)) AS wanted,
                 (SELECT count(*) FROM files) AS files,
                 (SELECT coalesce(sum(size), 0)::BIGINT FROM files) AS bytes,
                 (SELECT count(*) FROM files WHERE release_group_id IS NOT NULL) AS matched,
                 (SELECT count(*) FROM files WHERE (release_group_id IS NOT NULL AND match_confidence < $1) OR (release_group_id IS NULL AND NOT ignored)) AS to_review,
-                (SELECT count(*) FROM downloads WHERE state = 'downloading') AS downloading,
                 (SELECT count(*) FROM downloads d WHERE {}) AS to_check,
                 (SELECT count(*) FROM downloads WHERE state = 'upgrade') AS upgrades,
                 (SELECT count(*) FROM downloads WHERE state = 'imported') AS imported",
@@ -199,15 +196,17 @@ async fn dashboard(user: auth::User, State(s): State<AppState>) -> Result<Respon
         ("fa-hard-drive", "Library size", downloads::human_bytes(stats.bytes), "/library"),
         ("fa-link", "Matched files", stats.matched.to_string(), "/library"),
     ];
-    let todo = vec![
+    let mut todo = vec![
         ("fa-pen-to-square", "Files to rename", to_rename, "/library/preview", "is-info"),
         ("fa-list-check", "Files to review", stats.to_review, "/library/review", "is-warning"),
-        ("fa-download", "Downloading", stats.downloading, "/downloads", "is-link"),
         ("fa-arrow-up", "Upgrades to confirm", stats.upgrades, "/downloads", "is-success"),
         ("fa-triangle-exclamation", "Downloads to check", stats.to_check, "/downloads", "is-danger"),
-        ("fa-magnifying-glass", "Wanted albums", stats.wanted, "/wanted", "is-primary"),
+        ("fa-magnifying-glass", "Wanted albums", wanted::missing(&s.db).await?, "/wanted", "is-primary"),
     ];
-    render(Dashboard { user: Some(user), imported: stats.imported, tiles, todo })
+    todo.retain(|t| t.2 > 0);
+    let recent = downloads::recent_imports(&s.db, 6).await?;
+    let upcoming = calendar::soon(&s.db, 6).await?;
+    render(Dashboard { user: Some(user), imported: stats.imported, tiles, todo, recent, upcoming })
 }
 
 async fn health(State(s): State<AppState>) -> Result<&'static str, AppError> {

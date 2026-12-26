@@ -73,15 +73,41 @@ async fn token(db: &PgPool) -> Result<String, sqlx::Error> {
 }
 
 pub struct Item {
-    id: i64,
-    title: String,
+    pub id: i64,
+    pub title: String,
     kind: String,
-    artist_id: i64,
-    artist: String,
+    pub artist_id: i64,
+    pub artist: String,
     /// "Fri 9 Jan" for dated rows, "March 2027" / "2027" for the rest.
-    when: String,
+    pub when: String,
     /// "in 12 days", empty for undated rows.
-    until: String,
+    pub until: String,
+}
+
+impl Item {
+    fn new(r: Row, today: NaiveDate) -> Self {
+        let (when, until) = match full_date(&r.date) {
+            Some(d) => {
+                let until = match (d - today).num_days() {
+                    0 => "today".into(),
+                    1 => "tomorrow".into(),
+                    n => format!("in {n} days"),
+                };
+                (d.format("%a %-d %b").to_string(), until)
+            }
+            None => {
+                let when = NaiveDate::parse_from_str(&format!("{}-01", r.date), "%Y-%m-%d").map_or(r.date, |d| d.format("%B %Y").to_string());
+                (when, String::new())
+            }
+        };
+        Self { id: r.id, title: r.title, kind: r.primary_type, artist_id: r.artist_id, artist: r.artist, when, until }
+    }
+}
+
+/// The next `max` albums with a full release date, for the home page.
+pub(crate) async fn soon(db: &PgPool, max: usize) -> Result<Vec<Item>, sqlx::Error> {
+    let today = Utc::now().date_naive();
+    Ok(rows(db, today).await?.into_iter().filter(|r| full_date(&r.date).is_some()).take(max).map(|r| Item::new(r, today)).collect())
 }
 
 #[derive(Template)]
@@ -99,26 +125,16 @@ async fn page(user: User, State(s): State<AppState>, headers: HeaderMap) -> Resu
     let mut months: Vec<(String, Vec<Item>)> = Vec::new();
     let mut undated = Vec::new();
     for r in rows(&s.db, today).await? {
-        let mut i =
-            Item { id: r.id, title: r.title, kind: r.primary_type, artist_id: r.artist_id, artist: r.artist, when: String::new(), until: String::new() };
-        match full_date(&r.date) {
-            Some(d) => {
-                i.when = d.format("%a %-d %b").to_string();
-                i.until = match (d - today).num_days() {
-                    0 => "today".into(),
-                    1 => "tomorrow".into(),
-                    n => format!("in {n} days"),
-                };
-                let month = d.format("%B %Y").to_string();
-                match months.last_mut() {
-                    Some((m, items)) if *m == month => items.push(i),
-                    _ => months.push((month, vec![i])),
-                }
-            }
-            None => {
-                i.when = NaiveDate::parse_from_str(&format!("{}-01", r.date), "%Y-%m-%d").map_or(r.date.clone(), |d| d.format("%B %Y").to_string());
-                undated.push(i);
-            }
+        let date = full_date(&r.date);
+        let i = Item::new(r, today);
+        let Some(d) = date else {
+            undated.push(i);
+            continue;
+        };
+        let month = d.format("%B %Y").to_string();
+        match months.last_mut() {
+            Some((m, items)) if *m == month => items.push(i),
+            _ => months.push((month, vec![i])),
         }
     }
     let feed = format!("{}/calendar.ics?token={}", base_url(&headers), token(&s.db).await?);
