@@ -18,11 +18,7 @@
       </td>
       <td class="has-text-right">
         {% if let Some(a) = s.album_id %}
-        {% if s.monitored %}
-        <span class="tag is-success">Monitored</span>
-        {% else %}
-        <form method="post" action="/albums/{{ a }}/monitor"><button class="button is-small" aria-label="Monitor {{ s.album }}"><span class="icon"><i class="fas fa-eye"></i></span><span>Monitor album</span></button></form>
-        {% endif %}
+        <form hx-post="/albums/{{ a }}/monitor" hx-swap="none" hx-sync="body:queue all" class="monitor-song-{{ a }}">{% let on = s.monitored %}{% let album_title = s.album.as_str() %}{% include "monitor_song.html" %}</form>
         {% endif %}
       </td>
     </tr>

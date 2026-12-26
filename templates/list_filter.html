@@ -1,4 +1,4 @@
-{# Text, chip and type filter (several types at once: items with any of them) for the page's `.filter-item`s (data-text, data-cats, data-types; the last two "|"-separated). Needs `noun`, `chips`, `types`, `type_noun` ("types" or "tags"), `total` and a #no-match. #}
+{# Text, chip and type filter (several types at once: items with any of them) for the page's `.filter-item`s (data-text, data-cats, data-types; the last two "|"-separated; data-cats may be on an element inside). Needs `noun`, `chips`, `types`, `type_noun` ("types" or "tags"), `total` and a #no-match. #}
 <div class="is-flex is-flex-wrap-wrap is-align-items-center is-gap-2">
   <div class="control has-icons-left">
     <input class="input is-small" type="search" id="list-filter" placeholder="Filter {{ noun }}" aria-label="Filter {{ noun }}" autocomplete="off">
@@ -13,32 +13,31 @@
     </div></div>
   </div>
   {% endif %}
-  <div class="buttons mb-0" role="group" aria-label="Show">
-    <button type="button" class="button is-small is-rounded chip mb-0" data-cat="">All <span class="tag is-rounded ml-2">{{ total }}</span></button>
-    {% for (cat, label, n) in chips %}{% if *n > 0 %}
-    <button type="button" class="button is-small is-rounded chip mb-0" data-cat="{{ cat }}">{{ label }} <span class="tag is-rounded ml-2">{{ n }}</span></button>
-    {% endif %}{% endfor %}
+  <div class="buttons mb-0" id="list-chips" role="group" aria-label="Show">
+    {% include "list_chips.html" %}
   </div>
 </div>
 <script>
   document.addEventListener("DOMContentLoaded", () => {
     const input = document.getElementById("list-filter"), picker = document.getElementById("list-types");
     const boxes = picker ? [...picker.querySelectorAll("input")] : [], opener = picker?.querySelector("button");
-    const chips = [...document.querySelectorAll(".chip")];
-    // Kept per page, as the Monitor buttons reload it; the slug after the id comes and goes.
+    const bar = document.getElementById("list-chips");
+    // Kept per page, for coming back to it; the slug after the id comes and goes.
     const key = "filter:" + location.pathname.split("-")[0];
     let f = { q: "", cat: "", types: [] };
     try { f = { ...f, ...JSON.parse(sessionStorage.getItem(key)) }; } catch (e) {}
-    // A saved chip or type may be gone, e.g. after the last missing album stopped being monitored.
-    if (!chips.some(c => c.dataset.cat === f.cat)) f.cat = "";
+    // A saved type may be gone.
     f.types = f.types.filter(t => boxes.some(b => b.value === t));
     input.value = f.q;
     boxes.forEach(b => b.checked = f.types.includes(b.value));
     const apply = () => {
+      const chips = [...bar.children];
+      // The chip may be gone, e.g. after the last missing album stopped being monitored.
+      if (!chips.some(c => c.dataset.cat === f.cat)) f.cat = "";
       const q = f.q.trim().toLowerCase();
       let any = false;
       document.querySelectorAll(".filter-item").forEach(i => {
-        const ok = i.dataset.text.includes(q) && (!f.cat || i.dataset.cats.split("|").includes(f.cat))
+        const ok = i.dataset.text.includes(q) && (!f.cat || (i.querySelector("[data-cats]") || i).dataset.cats.split("|").includes(f.cat))
           && (!f.types.length || i.dataset.types.split("|").some(t => f.types.includes(t)));
         i.classList.toggle("is-hidden", !ok);
         any ||= ok;
@@ -55,7 +54,9 @@
     };
     input.addEventListener("input", () => { f.q = input.value; apply(); });
     picker?.addEventListener("change", () => { f.types = boxes.filter(b => b.checked).map(b => b.value); apply(); });
-    chips.forEach(c => c.addEventListener("click", () => { f.cat = c.dataset.cat; apply(); }));
+    bar.addEventListener("click", e => { const c = e.target.closest(".chip"); if (c) { f.cat = c.dataset.cat; apply(); } });
+    // A Monitor button brought new chips; the All chip is always there, so this runs once.
+    document.addEventListener("htmx:load", e => { if (e.target.matches('#list-chips [data-cat=""]')) apply(); });
     apply();
   });
 </script>

@@ -1,0 +1,5 @@
+{# Needs `chips` and `total`. #}
+<button type="button" class="button is-small is-rounded chip mb-0" data-cat="">All <span class="tag is-rounded ml-2">{{ total }}</span></button>
+{% for (cat, label, n) in chips %}{% if *n > 0 %}
+<button type="button" class="button is-small is-rounded chip mb-0" data-cat="{{ cat }}">{{ label }} <span class="tag is-rounded ml-2">{{ n }}</span></button>
+{% endif %}{% endfor %}
