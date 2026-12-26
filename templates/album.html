@@ -23,18 +23,24 @@
         <button class="button is-small has-text-grey"><span class="icon"><i class="fas fa-eye-slash"></i></span><span>Monitor</span></button>
         {% endif %}
       </form>
-      <button class="button is-small" hx-post="/albums/{{ album.id }}/find" hx-target="#search-status" hx-disabled-elt="this" hx-on::before-request="this.classList.add('is-loading')" hx-on::after-request="this.classList.remove('is-loading')"><span class="icon"><i class="fas fa-bolt"></i></span><span>Automatic search</span></button>
-      <button class="button is-small" hx-get="/albums/{{ album.id }}/search" hx-target="#search-results" hx-indicator="this"><span class="icon"><i class="fas fa-magnifying-glass"></i></span><span>Interactive search</span></button>
-      <button class="button is-small" hx-get="/albums/{{ album.id }}/link" hx-target="#search-results" hx-indicator="this"><span class="icon"><i class="fas fa-link"></i></span><span>Add from link</span></button>
-      <button class="button is-small" hx-get="/albums/{{ album.id }}/covers" hx-target="#search-results" hx-indicator="this"><span class="icon"><i class="fas fa-image"></i></span><span>Change cover</span></button>
-      {% if album.files > 0 %}<a class="button is-small" href="/library/retag?album={{ album.id }}"><span class="icon"><i class="fas fa-tags"></i></span><span>Fix tags</span></a>{% endif %}
+      <button class="button is-small is-primary" hx-post="/albums/{{ album.id }}/find" hx-target="#search-status" hx-disabled-elt="this" hx-on::before-request="this.classList.add('is-loading')" hx-on::after-request="this.classList.remove('is-loading')"><span class="icon"><i class="fas fa-bolt"></i></span><span>Find and download</span></button>
+      <button class="button is-small" hx-get="/albums/{{ album.id }}/search" hx-target="#search-results" hx-indicator="this"><span class="icon"><i class="fas fa-magnifying-glass"></i></span><span>Choose a release</span></button>
       {% if to_review > 0 %}<a class="button is-small" href="/library/review?album={{ album.id }}"><span class="icon"><i class="fas fa-list-check"></i></span><span>Review matches ({{ to_review }})</span></a>{% endif %}
-      {% if album.files > to_review as i64 %}<a class="button is-small" href="/library/preview?album={{ album.id }}"><span class="icon"><i class="fas fa-file-pen"></i></span><span>Preview rename</span></a>{% endif %}
-      <button type="button" class="button is-small" data-modal="custom-song" data-title="Add song" data-action="/albums/{{ album.id }}/songs" data-disc="1" onclick="askSong(this)"><span class="icon"><i class="fas fa-plus"></i></span><span>Add song</span></button>
-      {% if !album.custom %}<a class="button is-small" href="https://musicbrainz.org/release-group/{{ album.mbid }}"><span class="icon"><i class="fas fa-up-right-from-square"></i></span><span>MusicBrainz</span></a>{% endif %}
-      {% if deletable > 0 %}<button class="button is-small is-danger is-light" data-action="/albums/{{ album.id }}/delete" data-name="{{ deletable }} files of {{ album.title }}{% if to_review > 0 %} (not the {{ to_review }} waiting for review){% endif %}" onclick="askDelete(this)"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete files</span></button>{% endif %}
-      {% if album.custom %}<button type="button" class="button is-small" data-modal="edit-album"><span class="icon"><i class="fas fa-pen"></i></span><span>Edit</span></button>
-      <form method="post" action="/albums/{{ album.id }}/remove" data-confirm="Remove {{ album.title }}? Files stay on disk. A download in progress will not be imported."><button class="button is-small is-danger is-light"><span class="icon"><i class="fas fa-trash"></i></span><span>Remove</span></button></form>{% endif %}
+      <div class="dropdown">
+        <div class="dropdown-trigger"><button type="button" class="button is-small" aria-expanded="false" aria-controls="more-menu"><span>More</span><span class="icon is-small"><i class="fas fa-angle-down"></i></span></button></div>
+        <div class="dropdown-menu" id="more-menu" role="group" aria-label="More actions"><div class="dropdown-content">
+          <button class="dropdown-item" hx-get="/albums/{{ album.id }}/link" hx-target="#search-results" hx-indicator="this"><span class="icon"><i class="fas fa-link"></i></span><span>Add from link</span></button>
+          <button class="dropdown-item" hx-get="/albums/{{ album.id }}/covers" hx-target="#search-results" hx-indicator="this"><span class="icon"><i class="fas fa-image"></i></span><span>Change cover</span></button>
+          {% if album.files > 0 %}<a class="dropdown-item" href="/library/retag?album={{ album.id }}"><span class="icon"><i class="fas fa-tags"></i></span><span>Fix tags</span></a>{% endif %}
+          {% if album.files > to_review as i64 %}<a class="dropdown-item" href="/library/preview?album={{ album.id }}"><span class="icon"><i class="fas fa-file-pen"></i></span><span>Preview rename</span></a>{% endif %}
+          <button type="button" class="dropdown-item" data-modal="custom-song" data-title="Add song" data-action="/albums/{{ album.id }}/songs" data-disc="1" onclick="askSong(this)"><span class="icon"><i class="fas fa-plus"></i></span><span>Add song</span></button>
+          {% if album.custom %}<button type="button" class="dropdown-item" data-modal="edit-album"><span class="icon"><i class="fas fa-pen"></i></span><span>Edit</span></button>{% endif %}
+          {% if !album.custom %}<a class="dropdown-item" href="https://musicbrainz.org/release-group/{{ album.mbid }}"><span class="icon"><i class="fas fa-up-right-from-square"></i></span><span>MusicBrainz</span></a>{% endif %}
+          {% if deletable > 0 || album.custom %}<hr class="dropdown-divider">{% endif %}
+          {% if deletable > 0 %}<button class="dropdown-item has-text-danger" data-action="/albums/{{ album.id }}/delete" data-name="{{ deletable }} files of {{ album.title }}{% if to_review > 0 %} (not the {{ to_review }} waiting for review){% endif %}" onclick="askDelete(this)"><span class="icon"><i class="fas fa-trash"></i></span><span>Delete files</span></button>{% endif %}
+          {% if album.custom %}<form method="post" action="/albums/{{ album.id }}/remove" data-confirm="Remove {{ album.title }}? Files stay on disk. A download in progress will not be imported."><button class="dropdown-item has-text-danger"><span class="icon"><i class="fas fa-trash"></i></span><span>Remove</span></button></form>{% endif %}
+        </div></div>
+      </div>
     </div>
   </div>
 </div>

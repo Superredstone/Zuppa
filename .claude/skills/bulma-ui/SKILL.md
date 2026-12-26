@@ -29,7 +29,7 @@ A new page gets a sidebar entry in `base.html` (right `menu-label` group) **and*
 
 ## Components (use these, in this form)
 - **Header with actions**: a page's main action (Search all, Apply, a search box) goes in a `level`: `level-left` > `level-item` holds title + subtitle, `level-right` > `level-item` the action. Toolbars and filters go below the subtitle, not in the header. A page with neither keeps the title alone.
-- **Detail pages** (artist, album): `media` with the 128x128 cover, then title, subtitle and a `buttons` row of `is-small` actions inside `media-content`, so the actions never move. Order: Monitor, searches, Refresh, MusicBrainz, Delete last. Notifications go below the header; view controls (filter tabs, grid/list toggle) come after them.
+- **Detail pages** (artist, album): `media` with the 128x128 cover, then title, subtitle and a `buttons` row of `is-small` actions inside `media-content`, so the actions never move. Visible: Monitor, the searches (one `is-primary`) and Review matches when something waits; everything else goes in the More `dropdown`, Delete last after a `dropdown-divider`. base.html opens and closes any `dropdown` with a `dropdown-trigger` button. Notifications go below the header; view controls (filter tabs, grid/list toggle) come after them.
 - **Grouped panel**: `box`, with a `<p class="heading mb-3">` label.
 - **Tables**: `<div class="table-container"><table class="table is-fullwidth is-hoverable">`. Long paths/ids: `text-break`; fixed column widths: `table-fixed`.
 - **Secondary text**: `has-text-grey`, small meta `is-size-7 has-text-grey`.

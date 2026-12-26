@@ -55,21 +55,6 @@
     };
     input.addEventListener("input", () => { f.q = input.value; apply(); });
     picker?.addEventListener("change", () => { f.types = boxes.filter(b => b.checked).map(b => b.value); apply(); });
-    const open = on => {
-      if (!picker) return;
-      picker.classList.remove("is-right");
-      picker.classList.toggle("is-active", on);
-      opener.setAttribute("aria-expanded", on);
-      // On a narrow screen the menu may not fit to the right.
-      if (on && picker.lastElementChild.getBoundingClientRect().right > document.documentElement.clientWidth) picker.classList.add("is-right");
-    };
-    opener?.addEventListener("click", () => open(!picker.classList.contains("is-active")));
-    document.addEventListener("click", e => { if (!picker?.contains(e.target)) open(false); });
-    document.addEventListener("keydown", e => {
-      if (e.key !== "Escape" || !picker?.classList.contains("is-active")) return;
-      open(false);
-      opener.focus();
-    });
     chips.forEach(c => c.addEventListener("click", () => { f.cat = c.dataset.cat; apply(); }));
     apply();
   });

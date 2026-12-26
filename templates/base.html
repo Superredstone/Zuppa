@@ -43,6 +43,8 @@
     .card:has(.pick input:checked) { outline: 3px solid var(--bulma-link); }
     tr:has(.pick input:checked) { background-color: hsla(var(--bulma-link-h), var(--bulma-link-s), var(--bulma-link-l), 0.15); }
     .table-fixed { table-layout: fixed; }
+    .media-content:has(.dropdown) { overflow: visible; min-width: 0; } /* Bulma scrolls it on phones, which cuts off the menu */
+    button.dropdown-item { font-weight: inherit; } /* else the browser uses the desktop's button font, which may be bold */
     /* flat modals: one surface, thin border, no shadow, soft blurred backdrop */
     .modal-background { background-color: hsla(var(--bulma-scheme-h), var(--bulma-scheme-s), 10%, 0.5); backdrop-filter: blur(3px); }
     .modal-card { box-shadow: none; border: 1px solid var(--bulma-border-weak); border-radius: var(--bulma-radius-large); }
@@ -244,6 +246,24 @@
       a.setAttribute("aria-current", "page");
       if (a.closest("#settings-nav")) document.getElementById("settings-current").innerHTML = a.innerHTML;
     });
+    // Dropdowns with a .dropdown-trigger button: it opens the menu; a click outside or on an action, or Escape, closes it.
+    function openDropdown(d, on) {
+      const opener = d.querySelector(".dropdown-trigger button"), menu = d.querySelector(".dropdown-menu");
+      d.classList.remove("is-right");
+      d.classList.toggle("is-active", on);
+      opener.setAttribute("aria-expanded", on);
+      // On a narrow screen the menu may not fit to the right.
+      if (on && menu.getBoundingClientRect().right > document.documentElement.clientWidth) d.classList.add("is-right");
+    }
+    const openDropdowns = () => document.querySelectorAll(".dropdown.is-active:has(> .dropdown-trigger)");
+    document.addEventListener("click", e => {
+      const d = e.target.closest(".dropdown-trigger button")?.closest(".dropdown"), on = d && !d.classList.contains("is-active");
+      openDropdowns().forEach(o => { if (!o.contains(e.target) || e.target.closest("a, button")) openDropdown(o, false); });
+      if (on) openDropdown(d, true);
+    });
+    document.addEventListener("keydown", e => {
+      if (e.key === "Escape") openDropdowns().forEach(d => { openDropdown(d, false); d.querySelector(".dropdown-trigger button").focus(); });
+    });
     // Dialogs: scripts open and close them with openModal and closeModal, which also move the keyboard focus.
     const topModal = () => [...document.querySelectorAll(".modal.is-active")].at(-1);
     const usable = e => e.isConnected && !e.matches(":disabled") && e.checkVisibility({ visibilityProperty: true });
@@ -251,6 +271,8 @@
     function openModal(m, opener = document.activeElement) {
       // Where the focus goes back to: the opener, else what is left around it, else the same for the dialog it was in.
       m.returnTo = [];
+      // A menu closes when one of its actions is picked: go back to its button.
+      opener = opener?.closest(".dropdown")?.querySelector(".dropdown-trigger button") || opener;
       for (let e = opener; e && e !== document.body; e = e.parentElement) {
         m.returnTo.push(e);
         if (e.matches(".modal")) { m.returnTo.push(...e.returnTo || []); break; }

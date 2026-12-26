@@ -14,8 +14,8 @@ Torrents you added to qBittorrent yourself can be imported too: **Downloads → 
 
 Add a **yt-dlp (YouTube Music)** client under **Settings > Download clients**; it needs no address or login, and Zuppa's image has everything it uses. Then, on an album's page:
 
-- **Search** lists matching YouTube Music albums, as AAC (about 128 kbps).
-- **Add from link** downloads one song or a whole album from a pasted YouTube or YouTube Music link. You see what the link is before it downloads. A song joins the album's other files; if the album already has that song, or a whole album would replace files, it waits for you on the Downloads page.
+- **Choose a release** lists matching YouTube Music albums, as AAC (about 128 kbps).
+- **More > Add from link** downloads one song or a whole album from a pasted YouTube or YouTube Music link. You see what the link is before it downloads. A song joins the album's other files; if the album already has that song, or a whole album would replace files, it waits for you on the Downloads page.
 
 Automatic search only picks YouTube for artists whose quality profile allows AAC, which the default profile doesn't. Downloads run one at a time.
 

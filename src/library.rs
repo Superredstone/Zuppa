@@ -1766,7 +1766,7 @@ struct FindResult {
     sent: bool,
 }
 
-/// The album page's "Automatic search": searches now and says what happened instead of leaving the page.
+/// The album page's "Find and download": searches now and says what happened instead of leaving the page.
 async fn find_album(_: User, State(s): State<AppState>, Path(id): Path<i64>) -> Result<Response, AppError> {
     let note = crate::downloads::search_album_now(&s.db, id).await.unwrap_or_else(|e| format!("Search failed: {e:#}"));
     render(FindResult { sent: note.starts_with("Sent"), note })
